@@ -261,7 +261,7 @@ make_link() {
   # xmux: до 8 параллельных соединений вместо одного.
   local extra='{"xmux":{"maxConnections":8,"cMaxReuseTimes":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000"}}'
   printf 'vless://%s@%s:%s?encryption=none&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=xhttp&path=%s&mode=stream-up&extra=%s#%s\n' \
-    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$(urlencode "$extra")" "$(urlencode "$TITLE")"
+    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$(urlencode "$extra")" "$(urlencode "LastVN | VLESS + Reality ⚡")"
 }
 
 
@@ -280,7 +280,7 @@ make_split_json() {
   source "$STATE"
   jq -n --arg w "$SPLIT_WORKER" --arg id "$uuid" --arg ip "$SERVER_IP" --argjson sp "$SPLIT_PORT" \
         --arg sni "$SNI" --arg pk "$PUBLIC_KEY" --arg sid "$SHORT_ID" --arg path "$XHTTP_PATH" --arg title "$TITLE" '{
-    remarks: ($title + " ⚡ split"),
+    remarks: ("LastVN | Split ⚡"),
     log: {loglevel: "warning"},
     inbounds: [{tag: "socks", listen: "127.0.0.1", port: 10808, protocol: "socks", settings: {udp: true},
                 sniffing: {enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true}}],
@@ -336,7 +336,7 @@ EOF
   mkdir -p "$logdir"
   cat > "$NGINX_CONF" <<EOF
 # LastVN: сервер подписок (Happ, INCY, v2rayNG, Hiddify и др.)
-log_format lastvn_speed '\$time_iso8601 ip=\$remote_addr down=\$arg_d up=\$arg_u note="\$arg_n" ua="\$http_user_agent"';
+log_format lastvn_speed '\$time_iso8601 ip=\$remote_addr down=\$arg_d up=\$arg_u note="\$arg_n"';
 
 server {
     listen $sub_port;

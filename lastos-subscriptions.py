@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import unquote, parse_qs, quote, urlencode, urlsplit
 
 try:
     from lastvn_aeza_split import split_profile
@@ -51,7 +51,6 @@ NGINX = Path("/etc/nginx/conf.d/lastvn-ws.conf")
 UNIT = Path("/etc/systemd/system/lastvn-subscription.service")
 SOCKET = Path("/run/lastvn-subscription/http.sock")
 ROUTE = re.compile(r"/sub/([a-f0-9]{32})(-split)?")
-SUBSCRIPTION_APP = re.compile(r"\b(?:happ|incy)\b", re.IGNORECASE)
 GIB = 1024**3
 TRANSPORT_TAGS = ("lastvn-tcp", "lastvn-tls-ws", "lastvn-tls-grpc", "lastvn-hysteria")
 WS_LOCAL, GRPC_LOCAL = 16201, 16202
@@ -272,6 +271,19 @@ def hysteria_profile(user, settings):
     }, ensure_ascii=False, indent=2).encode()
 
 
+def channel_name(label):
+    label = label.rstrip(" ⚡")
+    name = label.rsplit("|", 1)[-1].strip().casefold()
+    return label + (" ⚡⚡⚡" if name in ("ws", "vision") else " ⚡")
+
+
+def channel_link(link):
+    if not link.startswith("vless://"):
+        return link
+    base, _, name = link.partition("#")
+    return base + "#" + quote(channel_name(unquote(name)), safe="")
+
+
 def branded_profile(data, split, settings):
     if split:
         document = json.loads(data)
@@ -283,7 +295,7 @@ def branded_profile(data, split, settings):
     ]
     if settings:
         renamed.extend(transport_links(direct_profile(data), settings))
-    return base64.b64encode("\n".join(renamed).encode())
+    return base64.b64encode("\n".join(map(channel_link, renamed)).encode())
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -294,11 +306,16 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def answer(self, status, body, content_type, headers=()):
+        if status == 200 and content_type == "application/json":
+            profile = json.loads(body)
+            if isinstance(profile, dict) and isinstance(profile.get("remarks"), str):
+                profile["remarks"] = channel_name(profile["remarks"])
+                body = json.dumps(profile, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "private, no-store")
-        self.send_header("Vary", "Accept, Sec-Fetch-Mode, User-Agent")
+        self.send_header("Vary", "Accept, Sec-Fetch-Mode")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -352,10 +369,9 @@ class Handler(BaseHTTPRequestHandler):
                         (("Content-Disposition", 'attachment; filename="LastVN-Hysteria.json"'),))
             return
         manually = location.query == "format=profile"
-        app_request = SUBSCRIPTION_APP.search(self.headers.get("User-Agent", "")) is not None
         accept_html = "text/html" in self.headers.get("Accept", "")
         navigation = self.headers.get("Sec-Fetch-Mode", "") in ("", "navigate")
-        if not manually and not app_request and accept_html and navigation:
+        if not manually and accept_html and navigation:
             has_ru_split = False
             if not split and (relay := relay_address()) is not None:
                 try:
@@ -372,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
             # Keep nonstandard legacy profiles importable.
             pass
         metadata = app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split=bool(split))
-        if app_request and not split:
+        if not manually and not split:
             try:
                 links = decoded_profiles(profile.strip())
             except (ValueError, UnicodeError):

@@ -11,6 +11,47 @@ import sys
 import time
 
 
+def draw_qr_pixels(matrices):
+    """Draw square modules in the active Linux VNC framebuffer below the labels."""
+    import fcntl
+    import mmap
+    import struct
+    try:
+        tty = os.ttyname(0)
+        if not tty.startswith("/dev/tty") or not tty[8:].isdigit():
+            return False
+        if Path("/sys/class/tty/tty0/active").read_text().strip() != Path(tty).name:
+            return False
+        with open("/dev/fb0", "r+b", buffering=0) as device:
+            info = fcntl.ioctl(device, 0x4600, bytes(160))  # FBIOGET_VSCREENINFO
+            w, h, _, _, xoff, yoff, bits, gray = struct.unpack_from("=8I", info)
+            if gray or bits not in (16, 24, 32):
+                return False
+            stride = int(Path("/sys/class/graphics/fb0/stride").read_text())
+            cell = bits // 8
+            if (xoff + w) * cell > stride:
+                return False
+            rgb = [struct.unpack_from("=3I", info, offset) for offset in (32, 44, 56)]
+            white = sum(((1 << length) - 1) << start for start, length, _ in rgb).to_bytes(cell, sys.byteorder)
+            black = bytes(cell)
+            scale = min((w // 2 - 8) // max(map(len, matrices)), (h - 80) // max(map(len, matrices)))
+            if scale < 2:
+                return False
+            with mmap.mmap(device.fileno(), stride * (yoff+h), access=mmap.ACCESS_WRITE) as pixels:
+                for index, matrix in enumerate(matrices):
+                    left = xoff + index * (w//2) + (w//2 - len(matrix)*scale)//2
+                    top = yoff + (h - len(matrix)*scale)//2
+                    for y, row in enumerate(matrix):
+                        line = b"".join((black if dark else white)*scale for dark in row)
+                        start = (top + y*scale)*stride + left*cell
+                        for dy in range(scale):
+                            offset = start + dy*stride
+                            pixels[offset:offset+len(line)] = line
+        return True
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
 SERVICES = (
     ("LastVN Direct", "xray.service"),
     ("LastVN WebSocket", "lastvn-ws.service"),
@@ -178,7 +219,6 @@ class LastOS:
 
     def draw_security(self, height):
         self.put(8, 2, "БЕЗОПАСНОСТЬ", curses.A_BOLD)
-        self.put(10, 2, "A  User-Agent запросов подписок")
         self.put(11, 2, "W  Показать ключ WebSocket")
         self.put(12, 2, "R  Заменить ключи и отключить старые входы")
         self.put(height - 4, 2, self.message)
@@ -232,7 +272,7 @@ class LastOS:
                     self.message = "Ключ отозван. Нажми K, чтобы выпустить новый."
                     return
                 _, output = command(ADMIN, "link", name)
-                self.show_output(f"Ключ · {name}", output)
+                self.show_credentials(f"Ключ · {name}", output)
             elif key in (ord("t"), ord("T")) and self.users:
                 name, status = self.users[self.user_selection]
                 if status == "active":
@@ -245,15 +285,12 @@ class LastOS:
                 name = self.prompt("Новый пользователь", "Ник (латиница, цифры, _ . -)")
                 if name:
                     code, output = command(ADMIN, "add", name, timeout=None)
-                    self.show_output("Результат создания пользователя", output)
+                    self.show_credentials("Результат создания пользователя", output)
                     self.refresh_users()
                     if code == 0:
                         self.edit_limits(name)
             return
-        if key in (ord("a"), ord("A")):
-            _, output = command(ADMIN, "agents")
-            self.show_output("Устройства · User-Agent подписок", output)
-        elif key in (ord("w"), ord("W")):
+        if key in (ord("w"), ord("W")):
             _, output = command(ADMIN, "ws-link")
             self.show_output("Ключ WebSocket", output)
         elif key in (ord("r"), ord("R")):
@@ -277,8 +314,72 @@ class LastOS:
             self.message = "Отменено."
             return
         _, output = command(ADMIN, verb, name, timeout=None)
-        self.show_output(f"{prompt} · {name}", output)
+        self.show_credentials(f"{prompt} · {name}", output)
         self.refresh_users()
+
+    def show_credentials(self, title, output):
+        urls = [next((line.strip() for line in output.splitlines() if line.strip().startswith(prefix)), "")
+                for prefix in ("https://", "vless://")]
+        if not all(urls):
+            return self.show_output(title, output)
+        try:
+            import qrcode
+            pictures = []
+            matrices = []
+            for url in urls:
+                qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, border=4)
+                qr.add_data(url)
+                matrix = qr.get_matrix()
+                width = len(matrix)
+                matrices.append(matrix)
+                matrix = matrix + [[False] * width]
+                pictures.append(["".join(" ▀▄█"[a + 2*b] for a, b in zip(top, bottom))
+                                 for top, bottom in zip(matrix[::2], matrix[1::2])])
+        except (ImportError, ValueError):
+            return self.show_output(title, output)
+        labels = ("Подписка", "Ключ VLESS")
+        index = 0
+        self.screen.timeout(-1)
+        try:
+            while True:
+                h, w = self.screen.getmaxyx()
+                self.screen.erase()
+                both = sum(len(pic[0]) for pic in pictures) + 5 <= w and max(map(len, pictures)) + 2 <= h
+                if not both:
+                    self.put(0, 1, labels[0])
+                    self.put(0, w//2 + 1, labels[1])
+                    self.put(h-1, 0, "T Ссылки   Esc Назад")
+                    self.screen.refresh()
+                    both_pixels = draw_qr_pixels(matrices)
+                    if not both_pixels:
+                        self.screen.erase()
+                else:
+                    both_pixels = False
+                column = 1
+                for i in (() if both_pixels else (0, 1) if both else (index,)):
+                    picture = pictures[i]
+                    self.put(0, column, labels[i])
+                    if len(picture) + 2 <= h and len(picture[0]) + column < w:
+                        for row, line in enumerate(picture, 1):
+                            self.put(row, column, line, self.colors.get("qr", curses.A_REVERSE))
+                    else:
+                        self.put(2, 1, f"Нужно терминальных ячеек: {len(picture[0])+2} × {len(picture)+2}")
+                    column += len(picture[0]) + 2
+                if not both_pixels:
+                    self.put(h-1, 0, "Tab Другой QR   T Ссылки   Esc Назад")
+                self.screen.refresh()
+                key = self.screen.getch()
+                if both_pixels:
+                    self.screen.clearok(True)
+                if key in (27, ord("q"), ord("Q")):
+                    return
+                if key == 9:
+                    index = 1 - index
+                if key in (ord("t"), ord("T")):
+                    self.show_output(title, output)
+                    self.screen.timeout(-1)
+        finally:
+            self.screen.timeout(500)
 
     def show_output(self, title, output):
         lines = [
@@ -348,7 +449,8 @@ class LastOS:
             curses.init_pair(1, curses.COLOR_CYAN, curses.COLOR_BLACK)
             curses.init_pair(2, curses.COLOR_GREEN, curses.COLOR_BLACK)
             curses.init_pair(3, curses.COLOR_RED, curses.COLOR_BLACK)
-            self.colors = {"title": curses.color_pair(1), "active": curses.color_pair(2),
+            curses.init_pair(4, curses.COLOR_BLACK, curses.COLOR_WHITE)
+            self.colors = {"qr": curses.color_pair(4), "title": curses.color_pair(1), "active": curses.color_pair(2),
                            "failed": curses.color_pair(3)}
         self.screen.keypad(True)
         self.screen.timeout(500)
