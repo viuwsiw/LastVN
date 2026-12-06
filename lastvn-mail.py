@@ -105,14 +105,35 @@ def online(address):
     raw = subprocess.check_output([XRAY, "api", "statsgetallonlineusers", "--server="+address,
                                    "--timeout=3"], timeout=5, stderr=subprocess.DEVNULL)
     names = json.loads(raw).get("users", [])
+    if names is None:
+        names = []
     if not isinstance(names, list):
         raise ValueError("Unexpected Xray stats response")
     found = set()
     for name in names:
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name):
+            found.add(name)
+            continue
         if not isinstance(name, str) or not name.startswith("user>>>") or not name.endswith(">>>online"):
             raise ValueError("Unexpected Xray online identifier")
         found.add(name[7:-9])
     return found
+
+
+def traffic_activity(address, baseline):
+    raw = subprocess.check_output([XRAY, "api", "statsquery", "--server=" + address,
+                                   "-pattern", "user>>>", "--timeout=2"], timeout=3,
+                                  stderr=subprocess.DEVNULL)
+    counters = {}
+    for stat in json.loads(raw).get("stat") or []:
+        parts = stat["name"].split(">>>")
+        if len(parts) == 4 and parts[0] == "user" and parts[2] == "traffic":
+            counters[(parts[1], parts[3])] = int(stat.get("value", 0))
+    previous = baseline.get(address)
+    baseline[address] = counters
+    if previous is None:
+        return set()
+    return {key[0] for key, value in counters.items() if value > previous.get(key, 0)}
 
 
 def route_map(config):
@@ -141,8 +162,17 @@ def publish_routes():
     # Only export per-key port numbers. Keep the Xray configuration root-only.
     group = grp.getgrnam("lastvn-mail-read").gr_gid
     ROUTES.parent.mkdir(mode=0o711, exist_ok=True)
+    ROUTES.parent.chmod(0o711)
     config = json.loads(CONFIG.read_bytes())
-    write(ROUTES, json.dumps(route_map(config)), 0o640, (0, group))
+    ports = route_map(config)
+    def keys(document):
+        return sorted({u["email"] for i in document.get("inbounds", [])
+                       for u in i.get("settings", {}).get("clients", []) if u.get("email")})
+    ws = Path("/etc/lastvn-ws/config.json")
+    scopes = {"xray": keys(config), "meters": sorted(set(ports.values())),
+              "ws": keys(json.loads(ws.read_bytes())) if ws.is_file() else []}
+    write(ROUTES.with_name("sources.json"), json.dumps(scopes), 0o640, (0, group))
+    write(ROUTES, json.dumps(ports), 0o640, (0, group))
 
 
 def meter_online():
@@ -184,7 +214,7 @@ class Disconnects:
             session.missing_at = ""
             session.missing_since = 0
 
-    def update(self, users, now, stamp):
+    def update(self, users, now, stamp, uncertain=()):
         for name in users:
             session = self.seen.get(name)
             if session is None or session.missing_at:
@@ -192,6 +222,9 @@ class Disconnects:
         expired = []
         for name, session in list(self.seen.items()):
             if name in users:
+                continue
+            if uncertain is None or name in uncertain:
+                session.missing_at = ""
                 continue
             if not session.missing_at:
                 session.missing_at = stamp
@@ -251,26 +284,40 @@ def watch():
         worker = threading.Thread(target=deliver, args=(cfg,), daemon=True)
         worker.start()
         samples = {}
+        baseline = {}
         polling_error = False
         epoch = None
         state = Disconnects()
         while worker.is_alive():
+            moving = set()
             started = time.monotonic()
             try:
-                generation = subprocess.check_output(["systemctl", "show", "xray", "-p", "InvocationID", "--value"],
-                                                     text=True, timeout=5).strip()
-                if not generation:
-                    raise ValueError("Xray inactive")
-                if generation != epoch:
+                try:
+                    generation = subprocess.check_output(
+                        ["systemctl", "show", "xray", "-p", "InvocationID", "--value"],
+                        text=True, timeout=2, stderr=subprocess.DEVNULL).strip()
+                except (subprocess.SubprocessError, OSError):
+                    generation = ""
+                if generation and generation != epoch:
                     epoch, state = generation, Disconnects()
                     samples.clear()
+                    baseline.clear()
                 users = active_keys(cfg, samples)
+                for addr in filter(None, (cfg["api"], cfg.get("ws_api"))):
+                    try:
+                        moving.update(traffic_activity(addr, baseline))
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        baseline.pop(addr, None)
+                # A transfer can keep a known session alive. Silence alone cannot prove
+                # that a key seen only through byte counters has disconnected.
+                users.update(moving.intersection(state.seen))
                 if polling_error:
                     print("Опрос Xray восстановлен.", flush=True)
                     polling_error = False
                 stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 with db:
-                    for nick, first_seen, missing_at in state.update(users, time.monotonic(), stamp):
+                    uncertain = uncertain_keys(samples)
+                    for nick, first_seen, missing_at in state.update(users, time.monotonic(), stamp, uncertain):
                         db.execute("INSERT INTO pending(id,nick,stamp,first_seen,missing_at) VALUES(?,?,?,?,?)",
                                    (make_msgid(), nick, stamp, first_seen, missing_at))
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
@@ -278,7 +325,7 @@ def watch():
                     print("Не удалось опросить Xray:", type(exc).__name__, file=sys.stderr, flush=True)
                 polling_error = True
                 state.interrupted()
-            snapshot(samples, state, datetime.now(timezone.utc).isoformat(timespec="seconds"), polling_error)
+            snapshot(samples, state, datetime.now(timezone.utc).isoformat(timespec="seconds"), polling_error, moving)
             time.sleep(max(0.1, POLL_SECONDS - (time.monotonic() - started)))
         raise RuntimeError("Mail worker stopped")
 
@@ -313,7 +360,7 @@ def configure(config, listen="127.0.0.1:19085"):
         if not client.get("email") and client.get("id") in names:
             client["email"] = names[client["id"]]
     for level in {"0", *(str(user.get("level", 0)) for user in clients)}:
-        levels.setdefault(level, {})["statsUserOnline"] = True
+        levels.setdefault(level, {}).update(statsUserOnline=True, statsUserUplink=True, statsUserDownlink=True)
     return api["listen"]
 
 
@@ -406,8 +453,13 @@ def active_keys(cfg, samples=None):
             previous, failed = samples.get(source, (set(), False))
             if not failed:
                 print(f"Источник {source} недоступен: {type(error).__name__}", file=sys.stderr, flush=True)
-            samples[source] = previous, True
-            combined.update(previous)
+            if isinstance(error, subprocess.CalledProcessError):
+                reason = f"команда {Path(error.cmd[0]).name}, код {error.returncode}"
+            elif isinstance(error, subprocess.TimeoutExpired):
+                reason = "истекло время ожидания"
+            else:
+                reason = str(error)[:160]
+            samples[source] = previous, reason or type(error).__name__
         else:
             if samples is not None:
                 samples[source] = current, False
@@ -508,16 +560,28 @@ def set_device(nick, label):
     print(f"{nick} — {label}")
 
 
-def snapshot(samples, state, stamp, error=False):
+def uncertain_keys(samples):
+    failed = [source for source, (_, err) in samples.items() if err]
+    if not failed:
+        return set()
+    try:
+        scopes = json.loads(ROUTES.with_name("sources.json").read_bytes())
+        return {nick for source in failed for nick in (*scopes[source], *samples[source][0])}
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def snapshot(samples, state, stamp, error=False, moving=()):
     live = set()
     failed = []
     for source, (names, unavailable) in samples.items():
         if unavailable:
-            failed.append(source)
+            failed.append(f"{source} ({unavailable})")
         else:
             live.update(names)
     missing = {name: session.missing_at for name, session in state.seen.items() if session.missing_at}
-    data = {"stamp": stamp, "online": sorted(live) if not error else [],
+    uncertain = None if error else uncertain_keys(samples)
+    data = {"moving": sorted(moving), "uncertain": sorted(uncertain) if uncertain is not None else None, "stamp": stamp, "online": sorted(live) if not error else [],
             "missing": missing, "failed": ["опрос Xray"] if error else failed}
     write(SNAPSHOT, json.dumps(data), 0o600)
 
@@ -536,12 +600,14 @@ def show_status(keys):
     elif data["failed"]:
         print("Недоступные источники:", ", ".join(data["failed"]))
     labels = device_labels()
-    for name in sorted(keys | set(data["online"]) | set(data["missing"])):
+    for name in sorted(keys | set(data["online"]) | set(data["missing"]) | set(data.get("moving", []))):
         if stale:
             status = "нет свежих данных"
+        elif name in data.get("moving", []):
+            status = "онлайн — идёт передача данных"
         elif name in data["online"]:
             status = "онлайн"
-        elif data["failed"]:
+        elif data["failed"] and (data.get("uncertain") is None or name in data["uncertain"]):
             status = "нет полных данных"
         elif name in data["missing"]:
             elapsed = max(0, int((stamp - datetime.fromisoformat(data["missing"][name])).total_seconds()))
