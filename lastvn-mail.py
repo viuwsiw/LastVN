@@ -13,7 +13,8 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from pathlib import Path
@@ -87,35 +88,72 @@ def online(address):
     return found
 
 
+POLL_SECONDS = 3
+CONFIRM_SECONDS = 120
+MOSCOW = timezone(timedelta(hours=3))
+
+
+@dataclass
+class Session:
+    first_seen: str
+    missing_at: str = ""
+    missing_since: float = 0
+
+
 class Disconnects:
     def __init__(self):
         self.seen = {}
 
-    def update(self, users, now):
+    def update(self, users, now, stamp):
         for name in users:
-            self.seen[name] = None
+            session = self.seen.get(name)
+            if session is None or session.missing_at:
+                self.seen[name] = Session(stamp)
         expired = []
-        for name, since in list(self.seen.items()):
+        for name, session in list(self.seen.items()):
             if name in users:
                 continue
-            if since is None:
-                self.seen[name] = now
-            elif now - since >= 120:
-                expired.append(name)
+            if not session.missing_at:
+                session.missing_at = stamp
+                session.missing_since = now
+            elif now - session.missing_since >= CONFIRM_SECONDS:
+                expired.append((name, session.first_seen, session.missing_at))
                 del self.seen[name]
         return expired
+
+
+def report(nick, stamp, first_seen=None, missing_at=None):
+    def local(value):
+        return datetime.fromisoformat(value).astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M:%S")
+
+    lines = [f"Клиент «{nick}», сервер в Нидерландах.", "Время московское.", ""]
+    if first_seen and missing_at:
+        lines.extend([f"{local(first_seen)} — сервер увидел активное соединение.",
+                      f"{local(missing_at)} — последнее соединение исчезло."])
+    else:
+        lines.append("Для этого события сохранилось только время подтверждения.")
+    lines.append(f"{local(stamp)} — отключение подтверждено: соединений не было две минуты.")
+    return "\n".join(lines)
+
+
+def prepare_queue(db):
+    db.execute("CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, nick TEXT, stamp TEXT)")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(pending)")}
+    for name in ("first_seen", "missing_at"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE pending ADD COLUMN {name} TEXT")
+    db.commit()
 
 
 def deliver(cfg):
     with sqlite3.connect(DB) as db:
         while True:
-            row = db.execute("SELECT id, nick, stamp FROM pending ORDER BY rowid LIMIT 1").fetchone()
+            row = db.execute("SELECT id, nick, stamp, first_seen, missing_at FROM pending ORDER BY rowid LIMIT 1").fetchone()
             if row:
-                identifier, nick, stamp = row
+                identifier, nick, stamp, first_seen, missing_at = row
                 try:
                     send(cfg, "LastVN — клиент отключился: " + nick,
-                         f"Клиент: {nick}\nСервер: NL\nОтключение подтверждено: {stamp}\n"
-                         "Xray не видит активных соединений этого ключа минимум две минуты.", identifier)
+                         report(nick, stamp, first_seen, missing_at), identifier)
                 except (OSError, smtplib.SMTPException) as exc:
                     print("SMTP retry in 5 minutes:", type(exc).__name__, file=sys.stderr, flush=True)
                     time.sleep(300)
@@ -129,12 +167,13 @@ def deliver(cfg):
 def watch():
     cfg = read_cfg()
     with sqlite3.connect(DB) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY, nick TEXT, stamp TEXT)")
+        prepare_queue(db)
         worker = threading.Thread(target=deliver, args=(cfg,), daemon=True)
         worker.start()
         epoch = None
         state = Disconnects()
         while worker.is_alive():
+            started = time.monotonic()
             try:
                 generation = subprocess.check_output(["systemctl", "show", "xray", "-p", "InvocationID", "--value"],
                                                      text=True, timeout=5).strip()
@@ -145,11 +184,12 @@ def watch():
                 users = online(cfg["api"])
                 stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 with db:
-                    for nick in state.update(users, time.monotonic()):
-                        db.execute("INSERT INTO pending VALUES(?,?,?)", (make_msgid(), nick, stamp))
+                    for nick, first_seen, missing_at in state.update(users, time.monotonic(), stamp):
+                        db.execute("INSERT INTO pending(id,nick,stamp,first_seen,missing_at) VALUES(?,?,?,?,?)",
+                                   (make_msgid(), nick, stamp, first_seen, missing_at))
             except (subprocess.SubprocessError, OSError, ValueError):
                 state = Disconnects()
-            time.sleep(30)
+            time.sleep(max(0.1, POLL_SECONDS - (time.monotonic() - started)))
         raise RuntimeError("Mail worker stopped")
 
 
@@ -183,7 +223,7 @@ def configure(config):
     return api["listen"]
 
 
-def install(mail):
+def install(mail, new_password=False):
     if os.geteuid():
         raise ValueError("Run as root")
     if not re.fullmatch(r"[A-Za-z0-9_.+-]+@yandex\.ru", mail):
@@ -191,9 +231,13 @@ def install(mail):
     orig = CONFIG.read_bytes()
     config = json.loads(orig)
     address = configure(config)
-    cfg = {"mail":mail,"api":address,"password":getpass.getpass("Пароль приложения Яндекса (для Почты): ")}
-    with connect(cfg):
-        pass
+    saved = MAIL / "smtp.json"
+    cfg = json.loads(saved.read_bytes()) if saved.is_file() else {}
+    if new_password or cfg.get("mail") != mail or not cfg.get("password"):
+        cfg = {"mail": mail, "password": getpass.getpass("Пароль приложения Яндекса (для Почты): ")}
+        with connect(cfg):
+            pass
+    cfg["api"] = address
     with tempfile.NamedTemporaryFile(mode="w",suffix=".json") as tmp:
         json.dump(config,tmp)
         tmp.flush()
@@ -230,14 +274,19 @@ def install(mail):
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action",required=True)
-    commands.add_parser("install").add_argument("mail")
+    installer = commands.add_parser("install")
+    installer.add_argument("mail")
+    installer.add_argument("--new-password", action="store_true")
     commands.add_parser("test")
     commands.add_parser("watch")
     args = parser.parse_args()
     if args.action == "install":
-        install(args.mail)
+        install(args.mail, args.new_password)
     elif args.action == "test":
-        send(read_cfg(),"LastVN — тестовое письмо","Проверка уведомлений с нидерландского VPS LastVN.",make_msgid())
+        now = datetime.now(timezone.utc)
+        example = report("Пример", now.isoformat(), (now-timedelta(minutes=12)).isoformat(),
+                         (now-timedelta(minutes=2)).isoformat())
+        send(read_cfg(), "LastVN — тестовое письмо", "Пример отчёта с вымышленными событиями.\n\n" + example, make_msgid())
         print("Яндекс SMTP принял тестовое письмо.")
     else:
         watch()
