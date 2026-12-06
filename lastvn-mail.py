@@ -104,6 +104,12 @@ class Disconnects:
     def __init__(self):
         self.seen = {}
 
+    def interrupted(self):
+        # Keep the last known clients, but require a new uninterrupted offline interval.
+        for session in self.seen.values():
+            session.missing_at = ""
+            session.missing_since = 0
+
     def update(self, users, now, stamp):
         for name in users:
             session = self.seen.get(name)
@@ -170,6 +176,7 @@ def watch():
         prepare_queue(db)
         worker = threading.Thread(target=deliver, args=(cfg,), daemon=True)
         worker.start()
+        polling_error = False
         epoch = None
         state = Disconnects()
         while worker.is_alive():
@@ -182,13 +189,19 @@ def watch():
                 if generation != epoch:
                     epoch, state = generation, Disconnects()
                 users = online(cfg["api"])
+                if polling_error:
+                    print("Опрос Xray восстановлен.", flush=True)
+                    polling_error = False
                 stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 with db:
                     for nick, first_seen, missing_at in state.update(users, time.monotonic(), stamp):
                         db.execute("INSERT INTO pending(id,nick,stamp,first_seen,missing_at) VALUES(?,?,?,?,?)",
                                    (make_msgid(), nick, stamp, first_seen, missing_at))
-            except (subprocess.SubprocessError, OSError, ValueError):
-                state = Disconnects()
+            except (subprocess.SubprocessError, OSError, ValueError) as exc:
+                if not polling_error:
+                    print("Не удалось опросить Xray:", type(exc).__name__, file=sys.stderr, flush=True)
+                polling_error = True
+                state.interrupted()
             time.sleep(max(0.1, POLL_SECONDS - (time.monotonic() - started)))
         raise RuntimeError("Mail worker stopped")
 
@@ -271,6 +284,17 @@ def install(mail, new_password=False):
     print("LastVN mail OK")
 
 
+def status():
+    service = subprocess.run(["systemctl", "is-active", UNIT.name], capture_output=True, text=True)
+    print("Служба уведомлений:", service.stdout.strip() or "неизвестно", flush=True)
+    if DB.is_file():
+        with sqlite3.connect(f"file:{DB}?mode=ro", uri=True) as db:
+            count, = db.execute("SELECT COUNT(*) FROM pending").fetchone()
+        print("Писем в очереди:", count, flush=True)
+    names = online(read_cfg()["api"])
+    print("Сейчас Xray видит ключи:", ", ".join(sorted(names)) or "нет активных", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action",required=True)
@@ -279,9 +303,12 @@ def main():
     installer.add_argument("--new-password", action="store_true")
     commands.add_parser("test")
     commands.add_parser("watch")
+    commands.add_parser("status")
     args = parser.parse_args()
     if args.action == "install":
         install(args.mail, args.new_password)
+    elif args.action == "status":
+        status()
     elif args.action == "test":
         now = datetime.now(timezone.utc)
         example = report("Пример", now.isoformat(), (now-timedelta(minutes=12)).isoformat(),
