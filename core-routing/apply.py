@@ -20,7 +20,7 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def strict_policy(cfg):
+def preferred_ipv6_policy(cfg):
     rules = cfg["routing"]["rules"]
     def rule(field, value, target):
         return {"type": "field", field: [value], "outboundTag": target}
@@ -28,12 +28,24 @@ def strict_policy(cfg):
     old = [rule("ip", "geoip:ru", RU), rule("ip", "2000::/3", "direct"),
            rule("ip", "0.0.0.0/0", RU),
            {"type": "field", "network": "tcp,udp", "outboundTag": "block"}]
-    new = [rule("domain", "regexp:.+", "direct"), old[0], old[1], old[-1]]
-    if rules[-len(new):] == new:
-        return
-    if rules[-len(old):] != old:
+    strict = [rule("domain", "regexp:.+", "direct"), old[0], old[1], old[-1]]
+    preferred = strict[:-1] + [rule("ip", "0.0.0.0/0", "direct"), strict[-1]]
+    for suffix in (preferred, strict, old):
+        if rules[-len(suffix):] == suffix:
+            rules[-len(suffix):] = preferred
+            break
+    else:
         raise ValueError("Неизвестный порядок правил. Конфигурация сохранена.")
-    rules[-len(old):] = new
+
+    direct = next(x for x in cfg["outbounds"] if x.get("tag") == "direct")
+    settings = direct["settings"]
+    settings["targetStrategy"] = "ForceIPv6v4"
+    protected = settings["finalRules"][0]["ip"]
+    if "0.0.0.0/0" in protected:
+        protected.remove("0.0.0.0/0")
+        protected.extend(["geoip:private", "100.64.0.0/10", "224.0.0.0/4", "240.0.0.0/4",
+                          "198.18.0.0/15", "193.233.250.22/32"])
+
 
 
 def transform(cfg, sites, own_ips):
@@ -64,7 +76,7 @@ def transform(cfg, sites, own_ips):
                   {"type":"field","network":"tcp,udp","outboundTag":"block"}])
     cfg["dns"] = {**cfg.get("dns", {}), "servers": ["2606:4700:4700::1111", "2001:4860:4860::8888"],
                   "queryStrategy": "UseIP"}
-    strict_policy(cfg)
+    preferred_ipv6_policy(cfg)
     return json.dumps(cfg, indent=2).encode()
 
 
@@ -120,7 +132,7 @@ def main():
             if not (STATE / MAIN.name).exists():
                 raise ValueError("Неполная резервная копия")
             previous = json.loads(path.read_text())
-            strict_policy(cfg)
+            preferred_ipv6_policy(cfg)
             if cfg == previous:
                 continue
             changes[path] = json.dumps(cfg, indent=2).encode()
@@ -144,7 +156,7 @@ def main():
         compile(code, str(LIMITS), "exec")
         changes[LIMITS] = code.encode()
     if not changes:
-        print("Строгая маршрутизация уже установлена")
+        print("Приоритет IPv6 уже установлен")
         return
     before = {path: path.read_bytes() for path in changes}
     if not STATE.exists():
