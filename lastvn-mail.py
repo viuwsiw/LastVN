@@ -25,6 +25,8 @@ MAIL = Path("/etc/lastvn-mail")
 COMMAND = Path("/usr/local/sbin/lastvn-mail")
 UNIT = Path("/etc/systemd/system/lastvn-mail.service")
 DB = Path("/var/lib/lastvn-mail/pending.sqlite")
+SNAPSHOT = Path("/run/lastvn-mail/status.json")
+DEVICES = Path("/etc/lastvn-mail-devices.json")
 ROUTES = Path("/run/lastvn-mail-routes/ports.json")
 ROUTE_UNIT = UNIT.with_name("lastvn-mail-routes.service")
 ROUTE_PATH = UNIT.with_name("lastvn-mail-routes.path")
@@ -55,6 +57,8 @@ DynamicUser=yes
 User=lastvn-mail
 SupplementaryGroups=lastvn-mail-read
 ExecStartPre=+/usr/local/sbin/lastvn-mail refresh-routes
+RuntimeDirectory=lastvn-mail
+RuntimeDirectoryMode=0700
 StateDirectory=lastvn-mail
 StateDirectoryMode=0700
 LoadCredential=smtp.json:/etc/lastvn-mail/smtp.json
@@ -229,7 +233,7 @@ def deliver(cfg):
                 identifier, nick, stamp, first_seen, missing_at = row
                 try:
                     send(cfg, "LastVN — клиент отключился: " + nick,
-                         report(nick, stamp, first_seen, missing_at), identifier)
+                         report(nick, stamp, first_seen, missing_at) + "\nУстройство: " + device_labels().get(nick, "не подписано"), identifier)
                 except (OSError, smtplib.SMTPException) as exc:
                     print("SMTP retry in 5 minutes:", type(exc).__name__, file=sys.stderr, flush=True)
                     time.sleep(300)
@@ -274,6 +278,7 @@ def watch():
                     print("Не удалось опросить Xray:", type(exc).__name__, file=sys.stderr, flush=True)
                 polling_error = True
                 state.interrupted()
+            snapshot(samples, state, datetime.now(timezone.utc).isoformat(timespec="seconds"), polling_error)
             time.sleep(max(0.1, POLL_SECONDS - (time.monotonic() - started)))
         raise RuntimeError("Mail worker stopped")
 
@@ -466,16 +471,111 @@ def install(mail, new_password=False):
     print("LastVN mail OK")
 
 
-def status():
-    service = subprocess.run(["systemctl", "is-active", UNIT.name], capture_output=True, text=True)
-    print("Служба уведомлений:", service.stdout.strip() or "неизвестно", flush=True)
-    if DB.is_file():
-        with sqlite3.connect(f"file:{DB}?mode=ro", uri=True) as db:
-            count, = db.execute("SELECT COUNT(*) FROM pending").fetchone()
-        print("Писем в очереди:", count, flush=True)
-    print("Ключей с внутренним портом:", len(json.loads(ROUTES.read_bytes())), flush=True)
-    names = active_keys(read_cfg())
-    print("Сейчас LastVN видит ключи:", ", ".join(sorted(names)) or "нет активных", flush=True)
+def registered_keys():
+    names = set()
+    for path in (CONFIG, Path("/etc/lastvn-ws/config.json")):
+        if path.is_file():
+            for inbound in json.loads(path.read_bytes()).get("inbounds", []):
+                for client in inbound.get("settings", {}).get("clients", []):
+                    if client.get("email"):
+                        names.add(client["email"])
+    return names
+
+
+def device_labels():
+    try:
+        return json.loads(DEVICES.read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def set_device(nick, label):
+    import fcntl
+    import grp
+    if os.geteuid():
+        raise ValueError("Запусти от root")
+    if nick not in registered_keys():
+        raise ValueError("Такого ключа нет. Имена ключей показывает lastvn-mail status.")
+    label = label.strip()
+    if not label.isprintable() or not 1 <= len(label) <= 80:
+        raise ValueError("Имя устройства: от 1 до 80 печатных символов")
+    with open("/run/lock/lastvn-device.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        labels = device_labels()
+        labels[nick] = label
+        write(DEVICES, json.dumps(labels, ensure_ascii=False), 0o640,
+              (0, grp.getgrnam("lastvn-mail-read").gr_gid))
+    print(f"{nick} — {label}")
+
+
+def snapshot(samples, state, stamp, error=False):
+    live = set()
+    failed = []
+    for source, (names, unavailable) in samples.items():
+        if unavailable:
+            failed.append(source)
+        else:
+            live.update(names)
+    missing = {name: session.missing_at for name, session in state.seen.items() if session.missing_at}
+    data = {"stamp": stamp, "online": sorted(live) if not error else [],
+            "missing": missing, "failed": ["опрос Xray"] if error else failed}
+    write(SNAPSHOT, json.dumps(data), 0o600)
+
+
+def show_status(keys):
+    try:
+        data = json.loads(SNAPSHOT.read_bytes())
+    except FileNotFoundError:
+        print("Нет данных от службы. Проверь: systemctl status lastvn-mail")
+        return
+    stamp = datetime.fromisoformat(data["stamp"])
+    stale = not 0 <= (datetime.now(timezone.utc) - stamp).total_seconds() <= 15
+    print("Последний опрос:", stamp.astimezone(MOSCOW).strftime("%H:%M:%S МСК"))
+    if stale:
+        print("Данные устарели. Проверь: systemctl status lastvn-mail")
+    elif data["failed"]:
+        print("Недоступные источники:", ", ".join(data["failed"]))
+    labels = device_labels()
+    for name in sorted(keys | set(data["online"]) | set(data["missing"])):
+        if stale:
+            status = "нет свежих данных"
+        elif name in data["online"]:
+            status = "онлайн"
+        elif data["failed"]:
+            status = "нет полных данных"
+        elif name in data["missing"]:
+            elapsed = max(0, int((stamp - datetime.fromisoformat(data["missing"][name])).total_seconds()))
+            status = f"соединение исчезло, проверяем ({elapsed}/{CONFIRM_SECONDS} с)"
+        else:
+            status = "активных соединений нет"
+        print(f"{name}  |  {labels.get(name, 'устройство не подписано')}  |  {status}")
+
+
+def status(live):
+    if not live:
+        service = subprocess.run(["systemctl", "is-active", UNIT.name], capture_output=True, text=True)
+        print("Служба уведомлений:", service.stdout.strip() or "неизвестно")
+        if DB.is_file():
+            with sqlite3.connect(f"file:{DB}?mode=ro", uri=True) as db:
+                count, = db.execute("SELECT COUNT(*) FROM pending").fetchone()
+            print("Писем в очереди:", count)
+    signature = None
+    try:
+        while True:
+            if live and sys.stdout.isatty():
+                print("\033[2J\033[H", end="")
+            current = tuple(path.stat().st_mtime_ns if path.is_file() else None
+                            for path in (CONFIG, Path("/etc/lastvn-ws/config.json")))
+            if signature != current:
+                keys = registered_keys()
+                signature = current
+            show_status(keys)
+            if not live:
+                return
+            print("Ctrl+C — выход", flush=True)
+            time.sleep(POLL_SECONDS)
+    except KeyboardInterrupt:
+        return
 
 
 def main():
@@ -487,14 +587,20 @@ def main():
     commands.add_parser("test")
     commands.add_parser("watch")
     commands.add_parser("refresh-routes")
-    commands.add_parser("status")
+    display = commands.add_parser("status")
+    display.add_argument("--live", action="store_true")
+    device = commands.add_parser("device")
+    device.add_argument("nick")
+    device.add_argument("label")
     args = parser.parse_args()
     if args.action == "install":
         install(args.mail, args.new_password)
     elif args.action == "refresh-routes":
         publish_routes()
     elif args.action == "status":
-        status()
+        status(args.live)
+    elif args.action == "device":
+        set_device(args.nick, args.label)
     elif args.action == "test":
         now = datetime.now(timezone.utc)
         example = report("Пример", now.isoformat(), (now-timedelta(minutes=12)).isoformat(),
