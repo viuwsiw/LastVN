@@ -20,6 +20,22 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def strict_policy(cfg):
+    rules = cfg["routing"]["rules"]
+    def rule(field, value, target):
+        return {"type": "field", field: [value], "outboundTag": target}
+
+    old = [rule("ip", "geoip:ru", RU), rule("ip", "2000::/3", "direct"),
+           rule("ip", "0.0.0.0/0", RU),
+           {"type": "field", "network": "tcp,udp", "outboundTag": "block"}]
+    new = [rule("domain", "regexp:.+", "direct"), old[0], old[1], old[-1]]
+    if rules[-len(new):] == new:
+        return
+    if rules[-len(old):] != old:
+        raise ValueError("Неизвестный порядок правил. Конфигурация сохранена.")
+    rules[-len(old):] = new
+
+
 def transform(cfg, sites, own_ips):
     if any(x["tag"] in (NL, RU) for x in cfg["outbounds"]):
         raise ValueError("Политика уже установлена или теги заняты")
@@ -48,6 +64,7 @@ def transform(cfg, sites, own_ips):
                   {"type":"field","network":"tcp,udp","outboundTag":"block"}])
     cfg["dns"] = {**cfg.get("dns", {}), "servers": ["2606:4700:4700::1111", "2001:4860:4860::8888"],
                   "queryStrategy": "UseIP"}
+    strict_policy(cfg)
     return json.dumps(cfg, indent=2).encode()
 
 
@@ -87,7 +104,7 @@ def main():
         restore(units)
         shutil.rmtree(STATE)
         return
-    if sys.argv[1:] or STATE.exists():
+    if sys.argv[1:]:
         raise ValueError("Для отката используйте rollback")
     run("lastvn-link", "test")
     run("curl", "-6fsS", "--max-time", "12", "--noproxy", "*", "https://api64.ipify.org")
@@ -98,12 +115,22 @@ def main():
     for path in (MAIN, GATE):
         if path == GATE and not path.exists():
             continue
-        changes[path] = transform(json.loads(path.read_text()), sites, own_ips)
+        cfg = json.loads(path.read_text())
+        if STATE.exists():
+            if not (STATE / MAIN.name).exists():
+                raise ValueError("Неполная резервная копия")
+            previous = json.loads(path.read_text())
+            strict_policy(cfg)
+            if cfg == previous:
+                continue
+            changes[path] = json.dumps(cfg, indent=2).encode()
+        else:
+            changes[path] = transform(cfg, sites, own_ips)
         with tempfile.NamedTemporaryFile(suffix=".json") as f:
             f.write(changes[path])
             f.flush()
             run(XRAY, "run", "-test", "-c", f.name)
-    if LIMITS.exists():
+    if LIMITS.exists() and not STATE.exists():
         code = LIMITS.read_text()
         anchor = "    return as_json(config), as_json(gateway), as_json(limits)"
         if code.count(anchor) != 1:
@@ -116,9 +143,14 @@ def main():
 """ + anchor)
         compile(code, str(LIMITS), "exec")
         changes[LIMITS] = code.encode()
-    STATE.mkdir(mode=0o700)
-    for path in changes:
-        shutil.copy2(path, STATE / path.name)
+    if not changes:
+        print("Строгая маршрутизация уже установлена")
+        return
+    before = {path: path.read_bytes() for path in changes}
+    if not STATE.exists():
+        STATE.mkdir(mode=0o700)
+        for path in changes:
+            shutil.copy2(path, STATE / path.name)
     try:
         for path, data in changes.items():
             replace(path, data)
@@ -126,7 +158,10 @@ def main():
             run("systemctl", "restart", unit)
             run("systemctl", "is-active", "--quiet", unit)
     except BaseException:
-        restore(units)
+        for path, data in before.items():
+            replace(path, data)
+        for unit in units:
+            run("systemctl", "restart", unit)
         raise
     print("Маршрутизация применена на NL")
 
