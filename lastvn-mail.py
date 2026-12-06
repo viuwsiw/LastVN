@@ -25,6 +25,26 @@ MAIL = Path("/etc/lastvn-mail")
 COMMAND = Path("/usr/local/sbin/lastvn-mail")
 UNIT = Path("/etc/systemd/system/lastvn-mail.service")
 DB = Path("/var/lib/lastvn-mail/pending.sqlite")
+ROUTES = Path("/run/lastvn-mail-routes/ports.json")
+ROUTE_UNIT = UNIT.with_name("lastvn-mail-routes.service")
+ROUTE_PATH = UNIT.with_name("lastvn-mail-routes.path")
+ROUTE_UNIT_TEXT = """[Unit]
+Description=Refresh LastVN per-user port lookup
+After=lastvn-mail.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lastvn-mail refresh-routes
+"""
+ROUTE_PATH_TEXT = """[Unit]
+Description=Watch for LastVN user routing changes
+
+[Path]
+PathChanged=/usr/local/etc/xray/config.json
+
+[Install]
+WantedBy=multi-user.target
+"""
 UNIT_TEXT = """[Unit]
 Description=LastVN client disconnect notifications
 After=xray.service network-online.target
@@ -32,6 +52,9 @@ Wants=network-online.target
 
 [Service]
 DynamicUser=yes
+User=lastvn-mail
+SupplementaryGroups=lastvn-mail-read
+ExecStartPre=+/usr/local/sbin/lastvn-mail refresh-routes
 StateDirectory=lastvn-mail
 StateDirectoryMode=0700
 LoadCredential=smtp.json:/etc/lastvn-mail/smtp.json
@@ -86,6 +109,53 @@ def online(address):
             raise ValueError("Unexpected Xray online identifier")
         found.add(name[7:-9])
     return found
+
+
+def route_map(config):
+    destinations = {}
+    for outbound in config.get("outbounds", []):
+        tag = outbound.get("tag", "")
+        if not tag.startswith("lastos-limit-") or outbound.get("protocol") != "vless":
+            continue
+        peers = outbound.get("settings", {}).get("vnext", [])
+        if len(peers) == 1 and peers[0]["address"] == "127.0.0.1":
+            destinations[tag] = int(peers[0]["port"])
+    ports = {}
+    for rule in config.get("routing", {}).get("rules", []):
+        tag = rule.get("outboundTag")
+        if tag in destinations and rule.get("user") == [tag.removeprefix("lastos-limit-")]:
+            port = str(destinations[tag])
+            name, = rule["user"]
+            if port in ports and ports[port] != name:
+                raise ValueError("Один внутренний порт назначен разным ключам")
+            ports[port] = name
+    return ports
+
+
+def publish_routes():
+    import grp
+    # Only export per-key port numbers. Keep the Xray configuration root-only.
+    group = grp.getgrnam("lastvn-mail-read").gr_gid
+    ROUTES.parent.mkdir(mode=0o711, exist_ok=True)
+    config = json.loads(CONFIG.read_bytes())
+    write(ROUTES, json.dumps(route_map(config)), 0o640, (0, group))
+
+
+def meter_online():
+    ports = json.loads(ROUTES.read_bytes())
+    if not ports:
+        return set()
+    rows = subprocess.check_output(
+        ["ss", "-Htn4", "state", "established", "src", "127.0.0.1", "dst", "127.0.0.1"],
+        text=True, timeout=3)
+    users = set()
+    for row in rows.splitlines():
+        # ss -Htn state established: Recv-Q Send-Q Local-address:port Peer-address:port
+        endpoint = row.split()[2]
+        port = endpoint.rsplit(":", 1)[-1]
+        if port in ports:
+            users.add(ports[port])
+    return users
 
 
 POLL_SECONDS = 3
@@ -176,6 +246,7 @@ def watch():
         prepare_queue(db)
         worker = threading.Thread(target=deliver, args=(cfg,), daemon=True)
         worker.start()
+        samples = {}
         polling_error = False
         epoch = None
         state = Disconnects()
@@ -188,7 +259,8 @@ def watch():
                     raise ValueError("Xray inactive")
                 if generation != epoch:
                     epoch, state = generation, Disconnects()
-                users = online(cfg["api"])
+                    samples.clear()
+                users = active_keys(cfg, samples)
                 if polling_error:
                     print("Опрос Xray восстановлен.", flush=True)
                     polling_error = False
@@ -221,8 +293,8 @@ def write(path, data, mode, owner=None):
         tmp.unlink(missing_ok=True)
 
 
-def configure(config):
-    api = config.setdefault("api", {"tag":"lastvn-mail-api", "listen":"127.0.0.1:19085", "services":[]})
+def configure(config, listen="127.0.0.1:19085"):
+    api = config.setdefault("api", {"tag":"lastvn-mail-api", "listen":listen, "services":[]})
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", api.get("listen","")):
         raise ValueError("Existing Xray API requires a separate compatibility check")
     if "StatsService" not in api["services"]:
@@ -231,9 +303,111 @@ def configure(config):
     levels = config.setdefault("policy", {}).setdefault("levels", {})
     clients = [client for inbound in config["inbounds"] if inbound.get("protocol") == "vless"
                for client in inbound["settings"].get("clients", [])]
+    names = {client["id"]: client["email"] for client in clients if client.get("id") and client.get("email")}
+    for client in clients:
+        if not client.get("email") and client.get("id") in names:
+            client["email"] = names[client["id"]]
     for level in {"0", *(str(user.get("level", 0)) for user in clients)}:
         levels.setdefault(level, {})["statsUserOnline"] = True
     return api["listen"]
+
+
+def setup_local_transports(main, cfg):
+    site = Path("/etc/nginx/conf.d/lastvn-ws.conf")
+    ws = Path("/etc/lastvn-ws/config.json")
+    configs = [main]
+    legacy = ws.is_file() and subprocess.run(
+        ["systemctl", "is-active", "--quiet", "lastvn-ws"]).returncode == 0
+    main_names = {u["id"]: u["email"] for i in main["inbounds"]
+                  for u in i.get("settings", {}).get("clients", []) if u.get("email") and u.get("id")}
+    changes = {}
+    if legacy:
+        extra = json.loads(ws.read_bytes())
+        for inbound in extra["inbounds"]:
+            for index, user in enumerate(inbound.get("settings", {}).get("clients", []), 1):
+                if not user.get("email"):
+                    user["email"] = main_names.get(user["id"], f"LastVN-WS-shared-{index}")
+        address = configure(extra, "127.0.0.1:19086")
+        if address == cfg["api"]:
+            raise ValueError("WS и основной Xray используют один адрес API")
+        cfg["ws_api"] = address
+        configs.append(extra)
+        if extra != json.loads(ws.read_bytes()):
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as tmp:
+                json.dump(extra, tmp)
+                tmp.flush()
+                subprocess.run([XRAY, "run", "-test", "-c", tmp.name], check=True)
+            changes[ws] = json.dumps(extra, indent=2) + "\n"
+    else:
+        cfg.pop("ws_api", None)
+    if site.is_file():
+        ports = {str(i["port"]) for c in configs for i in c["inbounds"]
+                 if i.get("protocol") == "vless" and i.get("listen") == "127.0.0.1"}
+        # Xray excludes 127.0.0.1 from online counts. Use a distinct local source
+        # only for nginx connections to these authenticated VLESS backends.
+        original = site.read_text()
+        lines = []
+        for line in original.splitlines(keepends=True):
+            match = re.fullmatch(r"(\s*)(proxy|grpc)_pass (?:http|grpc)://127\.0\.0\.1:(\d+);\s*", line)
+            if match and match[3] in ports:
+                directive = f"{match[1]}{match[2]}_bind 127.0.0.2;\n"
+                if not lines or lines[-1] != directive:
+                    lines.append(directive)
+            lines.append(line)
+        if "".join(lines) != original:
+            changes[site] = "".join(lines)
+    originals = {}
+    try:
+        for path, data in changes.items():
+            st = path.stat()
+            originals[path] = path.read_bytes(), st.st_mode & 0o777, (st.st_uid, st.st_gid)
+            write(path, data, *originals[path][1:])
+        if site in changes:
+            subprocess.run(["nginx", "-t"], check=True)
+        if ws in changes:
+            subprocess.run(["systemctl", "restart", "lastvn-ws"], check=True)
+        if legacy:
+            for n in range(10):
+                try:
+                    online(cfg["ws_api"])
+                    break
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    if n == 9:
+                        raise
+                    time.sleep(.5)
+        if site in changes:
+            subprocess.run(["systemctl", "reload", "nginx"], check=True)
+    except BaseException:
+        for path, args in originals.items():
+            write(path, *args)
+        if ws in originals:
+            subprocess.run(["systemctl", "restart", "lastvn-ws"])
+        if site in originals:
+            subprocess.run(["systemctl", "reload", "nginx"])
+        raise
+
+
+def active_keys(cfg, samples=None):
+    readers = {"xray": (online, (cfg["api"],)), "meters": (meter_online, ())}
+    if cfg.get("ws_api"):
+        readers["ws"] = (online, (cfg["ws_api"],))
+    combined = set()
+    for source, (reader, args) in readers.items():
+        try:
+            current = reader(*args)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if samples is None:
+                raise
+            previous, failed = samples.get(source, (set(), False))
+            if not failed:
+                print(f"Источник {source} недоступен: {type(error).__name__}", file=sys.stderr, flush=True)
+            samples[source] = previous, True
+            combined.update(previous)
+        else:
+            if samples is not None:
+                samples[source] = current, False
+            combined.update(current)
+    return combined
 
 
 def install(mail, new_password=False):
@@ -276,10 +450,18 @@ def install(mail, new_password=False):
             write(CONFIG,orig,st.st_mode & 0o777,(st.st_uid,st.st_gid))
             subprocess.run(["systemctl","restart","xray"])
         raise
+    setup_local_transports(config, cfg)
     write(MAIL / "smtp.json",json.dumps(cfg),0o600)
     write(COMMAND,Path(__file__).read_bytes(),0o755)
+    import grp
+    try:
+        grp.getgrnam("lastvn-mail-read")
+    except KeyError:
+        subprocess.run(["groupadd", "--system", "lastvn-mail-read"], check=True)
+    write(ROUTE_UNIT, ROUTE_UNIT_TEXT, 0o644)
+    write(ROUTE_PATH, ROUTE_PATH_TEXT, 0o644)
     write(UNIT,UNIT_TEXT,0o644)
-    for args in (["daemon-reload"],["enable",UNIT.name],["restart",UNIT.name],["is-active","--quiet",UNIT.name]):
+    for args in (["daemon-reload"],["enable",UNIT.name,ROUTE_PATH.name],["restart",UNIT.name],["restart",ROUTE_PATH.name],["is-active","--quiet",UNIT.name]):
         subprocess.run(["systemctl",*args],check=True)
     print("LastVN mail OK")
 
@@ -291,8 +473,9 @@ def status():
         with sqlite3.connect(f"file:{DB}?mode=ro", uri=True) as db:
             count, = db.execute("SELECT COUNT(*) FROM pending").fetchone()
         print("Писем в очереди:", count, flush=True)
-    names = online(read_cfg()["api"])
-    print("Сейчас Xray видит ключи:", ", ".join(sorted(names)) or "нет активных", flush=True)
+    print("Ключей с внутренним портом:", len(json.loads(ROUTES.read_bytes())), flush=True)
+    names = active_keys(read_cfg())
+    print("Сейчас LastVN видит ключи:", ", ".join(sorted(names)) or "нет активных", flush=True)
 
 
 def main():
@@ -303,10 +486,13 @@ def main():
     installer.add_argument("--new-password", action="store_true")
     commands.add_parser("test")
     commands.add_parser("watch")
+    commands.add_parser("refresh-routes")
     commands.add_parser("status")
     args = parser.parse_args()
     if args.action == "install":
         install(args.mail, args.new_password)
+    elif args.action == "refresh-routes":
+        publish_routes()
     elif args.action == "status":
         status()
     elif args.action == "test":
