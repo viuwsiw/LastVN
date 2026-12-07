@@ -29,8 +29,10 @@ def preferred_ipv6_policy(cfg):
            rule("ip", "0.0.0.0/0", RU),
            {"type": "field", "network": "tcp,udp", "outboundTag": "block"}]
     strict = [rule("domain", "regexp:.+", "direct"), old[0], old[1], old[-1]]
-    preferred = strict[:-1] + [rule("ip", "0.0.0.0/0", "direct"), strict[-1]]
-    for suffix in (preferred, strict, old):
+    previous = strict[:-1] + [rule("ip", "0.0.0.0/0", "direct"), strict[-1]]
+    jitsi = {"type": "field", "ip": ["91.201.248.220/32"], "port": "10000", "network": "udp,tcp", "outboundTag": RU}
+    preferred = [jitsi, *previous]
+    for suffix in (preferred, previous, strict, old):
         if rules[-len(suffix):] == suffix:
             rules[-len(suffix):] = preferred
             break
