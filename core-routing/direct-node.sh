@@ -148,7 +148,7 @@ install_ws() {
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y jq nginx unzip certbot python3-certbot-nginx openssl curl
   fi
-  if [[ ! -x $XRAY_BIN ]]; then
+  if [[ ! -x $XRAY_BIN || ! -s $assets/geoip.dat ]]; then
     case $(uname -m) in
       x86_64) arch=64; digest=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 ;;
       aarch64) arch=arm64-v8a; digest=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be ;;
@@ -160,9 +160,14 @@ install_ws() {
     curl -fLsS --retry 2 "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-$arch.zip" -o "$tmp/release.zip"
     echo "$digest  $tmp/release.zip" | sha256sum -c -
     unzip -q "$tmp/release.zip" xray geoip.dat -d "$tmp"
-    install -d "$assets"
-    install -m644 "$tmp/geoip.dat" "$assets/"
-    install -m755 "$tmp/xray" "$XRAY_BIN"
+    mkdir -p "$assets"
+    if [[ ! -s $assets/geoip.dat ]]; then
+      local staged
+      staged=$(mktemp "$assets/.geoip.XXXXXXXX")
+      install -m644 "$tmp/geoip.dat" "$staged"
+      mv -fT "$staged" "$assets/geoip.dat"
+    fi
+    if [[ ! -x $XRAY_BIN ]]; then install -m755 "$tmp/xray" "$XRAY_BIN"; fi
     rm -rf -- "$tmp"
     trap - EXIT
   fi
