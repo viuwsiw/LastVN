@@ -247,7 +247,7 @@ def transport_links(user, settings):
     for address, port, parameters, label in (
         (user.hostname, settings["raw_port"], {"security": "reality", "type": "tcp", **reality}, "TCP + Reality"),
         (settings["hostname"], settings["tls_port"], {**tls, "type": "ws",
-             "host": settings["hostname"], "path": settings["path"]}, "WS"),
+             "host": settings["hostname"], "path": settings["path"]}, "WebSocket ⚡"),
         (settings["hostname"], settings["tls_port"], {**tls, "type": "grpc",
              "alpn": "h2", "serviceName": settings["grpc"]}, "gRPC"),
     ):
@@ -281,7 +281,7 @@ def label_direct(line):
     url = urlsplit(line)
     params = parse_qs(url.query)
     network = params.get("type", ["tcp"])[0]
-    transport = {"xhttp": "XHTTP", "splithttp": "XHTTP", "grpc": "gRPC"}.get(network, network.upper())
+    transport = {"xhttp": "XHTTP", "splithttp": "XHTTP", "grpc": "gRPC", "ws": "WebSocket ⚡"}.get(network, network.upper())
     if params.get("security") == ["reality"]:
         transport += " + REALITY"
     return url._replace(fragment=quote("LastVN | 🇳🇱 " + transport, safe="")).geturl()

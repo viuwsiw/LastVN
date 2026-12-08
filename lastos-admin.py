@@ -255,7 +255,7 @@ def create_user(name, reactivate=False):
 def ws_link():
     domain, port, secret, path = WS_PROFILE.read_text().strip().split("\t")
     print(f"vless://{secret}@{domain}:{port}?encryption=none&security=tls"
-          f"&sni={domain}&type=ws&host={domain}&path={quote(path, safe='')}#LastVN%20%7C%20WS%20%E2%9A%A1%E2%9A%A1%E2%9A%A1")
+          f"&sni={domain}&type=ws&host={domain}&path={quote(path, safe='')}#LastVN%20%7C%20%F0%9F%87%B3%F0%9F%87%B1%20WebSocket%20%E2%9A%A1")
 
 
 def retire_unused_ingress(config):

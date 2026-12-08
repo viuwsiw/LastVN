@@ -75,9 +75,8 @@ install_xray() {
 }
 
 # Ускорение сети: BBR + большие TCP-буферы (важны для гигабита и высокого пинга).
-tune_network() {
-  rm -f /etc/sysctl.d/99-lastvn-bbr.conf
-  cat > /etc/sysctl.d/99-lastvn.conf <<'SYSCTL'
+network_profile() {
+  cat <<'SYSCTL'
 # LastVN: ускорение сети
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
@@ -97,6 +96,11 @@ net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_max_syn_backlog = 8192
 net.ipv4.ip_local_port_range = 1024 65535
 SYSCTL
+}
+
+tune_network() {
+  rm -f /etc/sysctl.d/99-lastvn-bbr.conf
+  network_profile > /etc/sysctl.d/99-lastvn.conf
   modprobe tcp_bbr 2>/dev/null || true
   sysctl --system >/dev/null 2>&1 || true
   # Лимит открытых файлов для xray (много соединений).
@@ -1315,6 +1319,7 @@ case ${1:-} in
   list)      cmd_list ;;
   link)      shift; cmd_link "$@" ;;
   status)    cmd_status ;;
+  network-profile) network_profile ;;
   tune)      cmd_tune ;;
   lab)       shift; cmd_lab "$@" ;;
   lab2)      shift; cmd_lab2 "$@" ;;

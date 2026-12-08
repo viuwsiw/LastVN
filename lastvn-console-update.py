@@ -167,7 +167,7 @@ def console(text):
 BRANDING = '''def channel_name(label):
     label = label.rstrip(" ⚡")
     name = label.rsplit("|", 1)[-1].strip().casefold()
-    return label + (" ⚡⚡⚡" if name in ("ws", "vision") else " ⚡")
+    return label + (" ⚡⚡⚡" if name == "vision" else " ⚡")
 
 
 def channel_link(link):
@@ -181,7 +181,7 @@ def channel_link(link):
 
 
 def subscriptions(text):
-    if "def channel_name(" in text:
+    if "def channel_name(" in text or "def label_direct(" in text:
         return text
     text = text.replace('from urllib.parse import parse_qs,', 'from urllib.parse import unquote, parse_qs,')
     text = text.replace('def branded_profile(', BRANDING + 'def branded_profile(')
