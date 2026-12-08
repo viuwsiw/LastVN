@@ -311,7 +311,7 @@ def subscription_variant(lines, entry, download, label):
         return url._replace(query=urlencode(params, doseq=True)).geturl()
 
 
-def branded_profile(data, split, settings):
+def branded_profile(data, split, settings, token=None):
     if split:
         document = json.loads(data)
         document["remarks"] = "LastVN | 🇳🇱 XHTTP Split"
@@ -336,6 +336,15 @@ def branded_profile(data, split, settings):
             continue
         if link:
             links.append(link)
+    if token:
+        for role in ("de", "ru"):
+            try:
+                registry = Path("/var/lib/lastvn-central-ws") / (role + ".json")
+                link = json.loads(registry.read_text()).get(token)
+                if link and urlsplit(link).username == direct_profile(data).username:
+                    links.append(link)
+            except (OSError, ValueError, StopIteration):
+                continue
     return base64.b64encode("\n".join(links).encode())
 
 
@@ -419,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
                                   uploaded=uploaded, has_ru_split=has_ru_split), "text/html; charset=utf-8")
             return
         try:
-            profile = branded_profile(profile, split, settings)
+            profile = branded_profile(profile, split, settings, token)
         except (ValueError, TypeError, KeyError, StopIteration, UnicodeError, binascii.Error):
             # Keep nonstandard legacy profiles importable.
             pass
