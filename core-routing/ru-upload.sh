@@ -8,7 +8,14 @@ name=lastvn-ru-upload
 dir=/etc/$name
 units=/etc/systemd/system
 role=${1:-}
-[[ $EUID == 0 && ( $role == nl || $role == ru ) ]] || { echo "Usage: sudo bash $0 nl|ru" >&2; exit 1; }
+destination=10.203.47.2:$port
+if [[ $role == subscriptions-ru ]]; then
+  role=ru
+  name=lastvn-sub-upload
+  port=19444
+  destination=10.203.47.2:443
+fi
+[[ $EUID == 0 && ( $role == nl || $role == ru ) ]] || { echo "Usage: sudo bash $0 nl|ru|subscriptions-ru" >&2; exit 1; }
 exec 9>/run/$name.lock
 flock -x 9
 tmp=$(mktemp -d)
@@ -33,7 +40,7 @@ EOF
 [Unit]
 Description=Forward INCY uploads to the NL XHTTP listener
 [Service]
-ExecStart=$proxy 10.203.47.2:$port
+ExecStart=$proxy $destination
 DynamicUser=yes
 NoNewPrivileges=yes
 EOF

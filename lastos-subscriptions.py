@@ -284,6 +284,28 @@ def channel_link(link):
     return base + "#" + quote(channel_name(unquote(name)), safe="")
 
 
+def subscription_upload(lines):
+    for line in lines:
+        url = urlsplit(line)
+        if url.scheme != "vless" or url.hostname != "213.108.21.54" or (url.port or 443) != 443:
+            continue
+        params = dict(parse_qs(url.query, keep_blank_values=True))
+        if (params.get("type") not in (["xhttp"], ["splithttp"]) or params.get("security") != ["reality"]
+                or not all(params.get(k, [""])[0] for k in ("path", "pbk", "sni")) or not url.username):
+            continue
+        extra = json.loads(params.get("extra", ["{}"])[0])
+        if not isinstance(extra, dict) or "downloadSettings" in extra:
+            continue
+        reality = {dst: params[src][0] for src, dst in (("sni", "serverName"), ("pbk", "publicKey"),
+                    ("sid", "shortId"), ("fp", "fingerprint"), ("spx", "spiderX")) if src in params}
+        down = {k: params[k][0] for k in ("host", "path") if k in params}
+        extra["downloadSettings"] = dict(address=url.hostname, port=443, network="xhttp", security="reality",
+                                         realitySettings=reality, xhttpSettings=down)
+        params.update(mode=["packet-up"], extra=[json.dumps(extra, separators=(",", ":"))])
+        return url._replace(netloc=f"{url.username}@193.233.250.22:19444", query=urlencode(params, doseq=True),
+                            fragment=quote("LastVN | WS (RU-Upload)", safe="")).geturl()
+
+
 def branded_profile(data, split, settings):
     if split:
         document = json.loads(data)
@@ -295,7 +317,15 @@ def branded_profile(data, split, settings):
     ]
     if settings:
         renamed.extend(transport_links(direct_profile(data), settings))
-    return base64.b64encode("\n".join(map(channel_link, renamed)).encode())
+    links = list(map(channel_link, renamed))
+    if Path("/etc/lastvn-sub-upload.enabled").is_file():
+        try:
+            upload = subscription_upload(decoded_profiles(data))
+        except (TypeError, ValueError):
+            upload = None
+        if upload:
+            links.append(upload)
+    return base64.b64encode("\n".join(links).encode())
 
 
 class Handler(BaseHTTPRequestHandler):
