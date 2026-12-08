@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import unquote, parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 try:
     from lastvn_aeza_split import split_profile
@@ -31,8 +31,10 @@ except ModuleNotFoundError as error:
     split_profile = None
 
 NAME = "LastVN: первый, нидерландский 🇳🇱"
-SPLIT_LABEL = "LastVN | Split"
-REALITY_LABEL = "LastVN | VLESS + Reality"
+SPLIT_LABEL = "LastVN | 🇷🇺 → 🇳🇱 XHTTP Split"
+NL_ENTRY = ("213.108.21.54", 443)
+DE_ENTRY = ("92.243.74.67", 19445)
+RU_ENTRY = ("193.233.250.22", 19444)
 TOKENS = Path("/usr/local/etc/xray/lastvn.tokens")
 PROFILES = Path("/var/www/lastvn/sub")
 POLICY = Path("/etc/lastos-limits.json")
@@ -186,7 +188,7 @@ def counters(nick):
 
 def app_metadata(nick, used, quota, rate, *, uploaded=None, ru_split=False):
     short_nick = nick if len(nick) <= 10 else nick[:9] + "…"
-    title = SPLIT_LABEL if ru_split else f"LastVN 🇳🇱 · {short_nick}"
+    title = ru_split if ru_split else f"LastVN · {short_nick}"
     traffic = f"{number(used / GIB)} ГиБ" if used is not None else "нет данных"
     quota_label = f"{number(quota / GIB)} ГиБ" if quota else "безлимит"
     speed_label = f"{rate} Мбит/с" if rate else "без ограничения"
@@ -232,7 +234,9 @@ def ru_split_document(profile, relay):
             continue
         params = parse_qs(url.query)
         if params.get("type") in (["xhttp"], ["splithttp"]) and params.get("security") == ["reality"]:
-            return split_profile(link, relay, 443)
+            document = split_profile(link, relay, 443)
+            document["remarks"] = SPLIT_LABEL
+            return document
     raise ValueError("Нужен прямой профиль XHTTP + REALITY на порту 443")
 
 
@@ -248,12 +252,12 @@ def transport_links(user, settings):
              "alpn": "h2", "serviceName": settings["grpc"]}, "gRPC"),
     ):
         query = urlencode({"encryption": "none", **parameters}, quote_via=quote)
-        yield f"vless://{user.username}@{address}:{port}?{query}#{quote('LastVN | ' + label, safe='')}"
+        yield f"vless://{user.username}@{address}:{port}?{query}#{quote('LastVN | 🇳🇱 ' + label, safe='')}"
 
 
 def hysteria_profile(user, settings):
     return json.dumps({
-        "remarks": "LastVN | Hysteria",
+        "remarks": "LastVN | 🇳🇱 Hysteria",
         "inbounds": [{"listen": "127.0.0.1", "port": 10808, "protocol": "socks",
                       "settings": {"udp": True}}],
         "outbounds": [{
@@ -271,23 +275,22 @@ def hysteria_profile(user, settings):
     }, ensure_ascii=False, indent=2).encode()
 
 
-def channel_name(label):
-    label = label.rstrip(" ⚡")
-    name = label.rsplit("|", 1)[-1].strip().casefold()
-    return label + (" ⚡⚡⚡" if name in ("ws", "vision") else " ⚡")
+def label_direct(line):
+    if not line.startswith("vless://"):
+        return line
+    url = urlsplit(line)
+    params = parse_qs(url.query)
+    network = params.get("type", ["tcp"])[0]
+    transport = {"xhttp": "XHTTP", "splithttp": "XHTTP", "grpc": "gRPC"}.get(network, network.upper())
+    if params.get("security") == ["reality"]:
+        transport += " + REALITY"
+    return url._replace(fragment=quote("LastVN | 🇳🇱 " + transport, safe="")).geturl()
 
 
-def channel_link(link):
-    if not link.startswith("vless://"):
-        return link
-    base, _, name = link.partition("#")
-    return base + "#" + quote(channel_name(unquote(name)), safe="")
-
-
-def subscription_upload(lines):
+def subscription_variant(lines, entry, download, label):
     for line in lines:
         url = urlsplit(line)
-        if url.scheme != "vless" or url.hostname != "213.108.21.54" or (url.port or 443) != 443:
+        if url.scheme != "vless" or (url.hostname, url.port or 443) != NL_ENTRY:
             continue
         params = dict(parse_qs(url.query, keep_blank_values=True))
         if (params.get("type") not in (["xhttp"], ["splithttp"]) or params.get("security") != ["reality"]
@@ -296,35 +299,43 @@ def subscription_upload(lines):
         extra = json.loads(params.get("extra", ["{}"])[0])
         if not isinstance(extra, dict) or "downloadSettings" in extra:
             continue
+        url = url._replace(netloc=f"{url.username}@{entry[0]}:{entry[1]}", fragment=quote(label, safe=""))
+        if download is None:
+            return url.geturl()
         reality = {dst: params[src][0] for src, dst in (("sni", "serverName"), ("pbk", "publicKey"),
                     ("sid", "shortId"), ("fp", "fingerprint"), ("spx", "spiderX")) if src in params}
         down = {k: params[k][0] for k in ("host", "path") if k in params}
-        extra["downloadSettings"] = dict(address=url.hostname, port=443, network="xhttp", security="reality",
+        extra["downloadSettings"] = dict(address=download[0], port=download[1], network="xhttp", security="reality",
                                          realitySettings=reality, xhttpSettings=down)
         params.update(mode=["packet-up"], extra=[json.dumps(extra, separators=(",", ":"))])
-        return url._replace(netloc=f"{url.username}@193.233.250.22:19444", query=urlencode(params, doseq=True),
-                            fragment=quote("LastVN | WS (RU-Upload)", safe="")).geturl()
+        return url._replace(query=urlencode(params, doseq=True)).geturl()
 
 
 def branded_profile(data, split, settings):
     if split:
         document = json.loads(data)
-        document["remarks"] = SPLIT_LABEL
+        document["remarks"] = "LastVN | 🇳🇱 XHTTP Split"
         return json.dumps(document, ensure_ascii=False).encode()
-    renamed = [
-        line.split("#", 1)[0] + "#" + quote(REALITY_LABEL, safe="") if line.startswith("vless://") else line
-        for line in decoded_profiles(data)
-    ]
+    original = decoded_profiles(data)
+    links = [label_direct(line) for line in original]
     if settings:
-        renamed.extend(transport_links(direct_profile(data), settings))
-    links = list(map(channel_link, renamed))
+        links.extend(transport_links(direct_profile(data), settings))
+    variants = []
+    if Path("/etc/lastvn-sub-de.enabled").is_file():
+        variants.extend([
+            (DE_ENTRY, None, "LastVN | 🇩🇪 XHTTP + REALITY"),
+            (NL_ENTRY, DE_ENTRY, "LastVN | 🇳🇱 → 🇩🇪 XHTTP Split"),
+            (DE_ENTRY, NL_ENTRY, "LastVN | 🇩🇪 → 🇳🇱 XHTTP Split"),
+        ])
     if Path("/etc/lastvn-sub-upload.enabled").is_file():
+        variants.append((RU_ENTRY, NL_ENTRY, SPLIT_LABEL))
+    for entry, download, label in variants:
         try:
-            upload = subscription_upload(decoded_profiles(data))
+            link = subscription_variant(original, entry, download, label)
         except (TypeError, ValueError):
-            upload = None
-        if upload:
-            links.append(upload)
+            continue
+        if link:
+            links.append(link)
     return base64.b64encode("\n".join(links).encode())
 
 
@@ -336,11 +347,6 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def answer(self, status, body, content_type, headers=()):
-        if status == 200 and content_type == "application/json":
-            profile = json.loads(body)
-            if isinstance(profile, dict) and isinstance(profile.get("remarks"), str):
-                profile["remarks"] = channel_name(profile["remarks"])
-                body = json.dumps(profile, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -383,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.answer(404, b"Profile not found", "text/plain")
                 return
             self.answer(200, json.dumps(document, ensure_ascii=False).encode(), "application/json",
-                        app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split=True))
+                        app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split=SPLIT_LABEL))
             return
         settings = json.loads(TRANSPORTS.read_text()) if TRANSPORTS.is_file() and not split else {}
         if location.query == "format=hysteria":
@@ -417,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError, StopIteration, UnicodeError, binascii.Error):
             # Keep nonstandard legacy profiles importable.
             pass
-        metadata = app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split=bool(split))
+        metadata = app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split="LastVN | 🇳🇱 XHTTP Split" if split else None)
         if not manually and not split:
             try:
                 links = decoded_profiles(profile.strip())

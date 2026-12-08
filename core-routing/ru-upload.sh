@@ -9,36 +9,43 @@ dir=/etc/$name
 units=/etc/systemd/system
 role=${1:-}
 destination=10.203.47.2:$port
-if [[ $role == subscriptions-ru ]]; then
+bind=$ru
+if [[ $role == subscriptions-de ]]; then
+  role=sub-de
+  name=lastvn-sub-de
+  bind=92.243.74.67
+  port=19445
+  destination=$nl:443
+elif [[ $role == subscriptions-ru ]]; then
   role=ru
   name=lastvn-sub-upload
   port=19444
   destination=10.203.47.2:443
 fi
-[[ $EUID == 0 && ( $role == nl || $role == ru ) ]] || { echo "Usage: sudo bash $0 nl|ru|subscriptions-ru" >&2; exit 1; }
+[[ $EUID == 0 && ( $role == nl || $role == ru || $role == sub-de ) ]] || { echo "Usage: sudo bash $0 nl|ru|subscriptions-ru|subscriptions-de" >&2; exit 1; }
 exec 9>/run/$name.lock
 flock -x 9
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-if [[ $role == ru ]]; then
+if [[ $role == ru || $role == sub-de ]]; then
   proxy=/usr/lib/systemd/systemd-socket-proxyd
   [[ -x $proxy ]] || proxy=/lib/systemd/systemd-socket-proxyd
   [[ -x $proxy ]]
-  ip route get 10.203.47.2 | grep -qw lv-ru
+  if [[ $role == ru ]]; then ip route get 10.203.47.2 | grep -qw lv-ru; fi
   cat > "$tmp/$name.socket" <<EOF
 [Unit]
-Description=LastVN RU upload listener
+Description=LastVN $role XHTTP listener
 After=network-online.target
 Wants=network-online.target
 [Socket]
-ListenStream=$ru:$port
+ListenStream=$bind:$port
 [Install]
 WantedBy=sockets.target
 EOF
   cat > "$tmp/$name.service" <<EOF
 [Unit]
-Description=Forward INCY uploads to the NL XHTTP listener
+Description=Forward LastVN connections to the NL XHTTP listener
 [Service]
 ExecStart=$proxy $destination
 DynamicUser=yes
