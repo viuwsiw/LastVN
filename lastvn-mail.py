@@ -13,7 +13,6 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -193,45 +192,20 @@ def meter_online():
 
 
 POLL_SECONDS = 3
-CONFIRM_SECONDS = 120
 MOSCOW = timezone(timedelta(hours=3))
-
-
-@dataclass
-class Session:
-    first_seen: str
-    missing_at: str = ""
-    missing_since: float = 0
 
 
 class Disconnects:
     def __init__(self):
         self.seen = {}
 
-    def interrupted(self):
-        # Keep the last known clients, but require a new uninterrupted offline interval.
-        for session in self.seen.values():
-            session.missing_at = ""
-            session.missing_since = 0
-
-    def update(self, users, now, stamp, uncertain=()):
+    def update(self, users, stamp, uncertain=()):
         for name in users:
-            session = self.seen.get(name)
-            if session is None or session.missing_at:
-                self.seen[name] = Session(stamp)
+            self.seen.setdefault(name, stamp)
         expired = []
-        for name, session in list(self.seen.items()):
-            if name in users:
-                continue
-            if uncertain is None or name in uncertain:
-                session.missing_at = ""
-                continue
-            if not session.missing_at:
-                session.missing_at = stamp
-                session.missing_since = now
-            elif now - session.missing_since >= CONFIRM_SECONDS:
-                expired.append((name, session.first_seen, session.missing_at))
-                del self.seen[name]
+        for name in self.seen.keys() - users:
+            if uncertain is not None and name not in uncertain:
+                expired.append((name, self.seen.pop(name), stamp))
         return expired
 
 
@@ -245,7 +219,7 @@ def report(nick, stamp, first_seen=None, missing_at=None):
                       f"{local(missing_at)} — последнее соединение исчезло."])
     else:
         lines.append("Для этого события сохранилось только время подтверждения.")
-    lines.append(f"{local(stamp)} — отключение подтверждено: соединений не было две минуты.")
+    lines.append(f"{local(stamp)} — сервер зафиксировал отключение.")
     return "\n".join(lines)
 
 
@@ -258,7 +232,7 @@ def prepare_queue(db):
     db.commit()
 
 
-def deliver(cfg):
+def deliver(cfg, wake):
     with sqlite3.connect(DB) as db:
         while True:
             row = db.execute("SELECT id, nick, stamp, first_seen, missing_at FROM pending ORDER BY rowid LIMIT 1").fetchone()
@@ -274,14 +248,16 @@ def deliver(cfg):
                 with db:
                     db.execute("DELETE FROM pending WHERE id=?", (identifier,))
             else:
-                time.sleep(10)
+                wake.wait(10)
+                wake.clear()
 
 
 def watch():
     cfg = read_cfg()
     with sqlite3.connect(DB) as db:
         prepare_queue(db)
-        worker = threading.Thread(target=deliver, args=(cfg,), daemon=True)
+        wake = threading.Event()
+        worker = threading.Thread(target=deliver, args=(cfg, wake), daemon=True)
         worker.start()
         samples = {}
         baseline = {}
@@ -317,14 +293,16 @@ def watch():
                 stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 with db:
                     uncertain = uncertain_keys(samples)
-                    for nick, first_seen, missing_at in state.update(users, time.monotonic(), stamp, uncertain):
+                    events = state.update(users, stamp, uncertain)
+                    for nick, first_seen, missing_at in events:
                         db.execute("INSERT INTO pending(id,nick,stamp,first_seen,missing_at) VALUES(?,?,?,?,?)",
                                    (make_msgid(), nick, stamp, first_seen, missing_at))
+                if events:
+                    wake.set()
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 if not polling_error:
                     print("Не удалось опросить Xray:", type(exc).__name__, file=sys.stderr, flush=True)
                 polling_error = True
-                state.interrupted()
             snapshot(samples, state, datetime.now(timezone.utc).isoformat(timespec="seconds"), polling_error, moving)
             time.sleep(max(0.1, POLL_SECONDS - (time.monotonic() - started)))
         raise RuntimeError("Mail worker stopped")
@@ -579,10 +557,9 @@ def snapshot(samples, state, stamp, error=False, moving=()):
             failed.append(f"{source} ({unavailable})")
         else:
             live.update(names)
-    missing = {name: session.missing_at for name, session in state.seen.items() if session.missing_at}
     uncertain = None if error else uncertain_keys(samples)
     data = {"moving": sorted(moving), "uncertain": sorted(uncertain) if uncertain is not None else None, "stamp": stamp, "online": sorted(live) if not error else [],
-            "missing": missing, "failed": ["опрос Xray"] if error else failed}
+            "missing": {}, "failed": ["опрос Xray"] if error else failed}
     write(SNAPSHOT, json.dumps(data), 0o600)
 
 
@@ -610,8 +587,7 @@ def show_status(keys):
         elif data["failed"] and (data.get("uncertain") is None or name in data["uncertain"]):
             status = "нет полных данных"
         elif name in data["missing"]:
-            elapsed = max(0, int((stamp - datetime.fromisoformat(data["missing"][name])).total_seconds()))
-            status = f"соединение исчезло, проверяем ({elapsed}/{CONFIRM_SECONDS} с)"
+            status = "соединение исчезло"
         else:
             status = "активных соединений нет"
         print(f"{name}  |  {labels.get(name, 'устройство не подписано')}  |  {status}")
