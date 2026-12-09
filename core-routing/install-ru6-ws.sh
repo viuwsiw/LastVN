@@ -13,10 +13,12 @@ node() {
   if [[ $role == nl ]]; then "$@"; return; fi
   local address=92.243.74.67
   [[ $role != ru ]] || address=193.233.250.22
-  ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=8 "root@$address" "$@"
+  local command
+  printf -v command '%q ' "$@"
+  ssh -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=8 "root@$address" "$command"
 }
 for role in ru de; do
-  tar -cf - ru6.py ru6-ws.py ru6-node.sh activate-ru6.py sites.json | node "$role" 'umask 077; mkdir -p /root/lastvn-ru6-code && cd /root/lastvn-ru6-code && tar -xf -'
+  tar -cf - ru6.py ru6-ws.py ru6-node.sh activate-ru6.py sites.json | node "$role" bash -c 'umask 077; mkdir -p /root/lastvn-ru6-code && cd /root/lastvn-ru6-code && tar -xf -'
 done
 remote=/root/lastvn-ru6-code
 for role in ru de nl; do
@@ -41,7 +43,7 @@ for role in de nl; do
     testurl=https://api4.ipify.org
     expected=193.233.250.22
     if [[ $family == 6 ]]; then testurl=https://api6.ipify.org; expected=2a14:a084:20ad::2; fi
-    actual=$(node "$role" "curl -fsS --noproxy '' --proxy 'socks5h://[fd42:4c56:72::1]:11086' --max-time 12 --retry 3 --retry-all-errors $testurl")
+    actual=$(node "$role" curl -fsS --noproxy '' --proxy 'socks5h://[fd42:4c56:72::1]:11086' --max-time 12 --retry 3 --retry-all-errors "$testurl")
     [[ $actual == "$expected" ]] || { echo "$role IPv$family: unexpected egress $actual" >&2; exit 1; }
     echo "$role -> RU IPv$family OK ($actual)"
   done
