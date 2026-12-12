@@ -55,7 +55,7 @@ def receive(users, role):
     return [host, int(port), path]
 
 
-def sync():
+def sync(*, central_de=False):
     sub = runpy.run_path("/usr/local/sbin/lastos-subscriptions")
     policy = json.loads(sub["POLICY"].read_text()) if sub["POLICY"].exists() else {}
     accounts = {}
@@ -74,11 +74,21 @@ def sync():
     for role, address in NODES.items():
         remote = shlex.join(["python3", "-c", Path(__file__).read_text(), "receive", role])
         try:
-            result = subprocess.run(["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
-                                     "-oConnectTimeout=5", f"root@{address}", remote],
-                                    input=json.dumps(sorted(set(accounts.values()))), capture_output=True,
-                                    timeout=35, text=True, check=True)
-            host, port, path = json.loads(result.stdout)
+            users = sorted(set(accounts.values()))
+            if central_de and role == "de":
+                with open("/run/lastvn-direct-ws.lock", "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    host, port, path = receive(users, role)
+            else:
+                ssh = ["ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=5"]
+                if central_de:
+                    ssh.extend(["-oIdentitiesOnly=yes", "-i", "/root/.ssh/lastvn_ru",
+                                "-oUserKnownHostsFile=/root/.ssh/lastvn_ru.hosts"])
+                    remote = "sync"
+                result = subprocess.run([*ssh, f"root@{address}", remote],
+                                        input=json.dumps(users), capture_output=True,
+                                        timeout=35, text=True, check=True)
+                host, port, path = json.loads(result.stdout)
             query = urlencode(dict(encryption="none", security="tls", type="ws", host=host, sni=host, path=path))
             label = quote("LastVN | " + {"de":"🇩🇪", "ru":"🇷🇺"}[role] + " WebSocket ⚡")
             links = {token: f"vless://{uid}@{host}:{port}?{query}#{label}" for token, uid in accounts.items()}
@@ -94,6 +104,8 @@ if __name__ == "__main__":
         with open("/run/lastvn-direct-ws.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             print(json.dumps(receive(json.load(sys.stdin), sys.argv[2])))
+    elif sys.argv[1:] == ["--central-de"]:
+        sys.exit(sync(central_de=True))
     elif len(sys.argv) == 1:
         sys.exit(sync())
     else:
