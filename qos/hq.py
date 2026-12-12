@@ -20,17 +20,38 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
-def accounts(config, limits):
+def legacy_device(inbound, limits):
+    # feature/client-qos creates one independent XHTTP credential per port.
+    port = inbound.get('port')
+    clients = inbound.get('settings', {}).get('clients', [])
+    stream = inbound.get('streamSettings', {})
+    return (inbound.get('protocol') == 'vless' and type(port) is int
+            and 18443 <= port <= 65535 and inbound.get('tag') == f'device-qos-{port}'
+            and stream.get('network') == 'xhttp' and stream.get('security') == 'reality'
+            and len(clients) == 1 and clients[0].get('email','').startswith('device-qos-')
+            and clients[0]['email'] not in limits)
+
+
+def accounts(config, limits, excluded=None):
     users, ids, routes = {}, {}, {}
     outs = {o.get('tag'): o for o in config['outbounds']}
     for inbound in config['inbounds']:
         if inbound['protocol'] != 'vless':
             continue
         tag = inbound['tag']
+        if legacy_device(inbound, limits):
+            device, = inbound['settings']['clients']
+            key = uuid.UUID(device['id'])
+            require(key not in ids, 'Legacy UUID collision')
+            ids[key] = None
+            if excluded is not None:
+                excluded.append(inbound['port'])
+            continue
         for c in inbound['settings']['clients']:
             name = c['email']
             key = uuid.UUID(c['id'])
             require(ids.setdefault(key, name) == name, 'UUID with conflicting accounts')
+            require(name in limits, 'Missing LastOS account on inbound ' + tag)
             if limits[name].get('blocked'):
                 continue
             port = limits[name]['port']
@@ -55,7 +76,7 @@ def accounts(config, limits):
                 break
             else:
                 raise ValueError('Missing VLESS route on ' + tag)
-    require(ids and set(routes) == {n for n, s in limits.items() if not s.get('blocked')},
+    require(any(n is not None for n in ids.values()) and set(routes) == {n for n, s in limits.items() if not s.get('blocked')},
             'Active account mismatch')
     return sorted(users)
 
@@ -140,7 +161,11 @@ def update(old, cfg, ports):
 
 def plan():
     cfg, x, limits = [json.loads(p.read_text()) for p in (POLICY, XRAY, LIMITS)]
-    ports = accounts(x, limits)
+    excluded = []
+    ports = accounts(x, limits, excluded)
+    if excluded and tuple(excluded) != getattr(plan, 'reported', ()):
+        print('HQ_WARNING legacy XHTTP outside account QoS, ports:', *sorted(excluded), flush=True)
+    plan.reported = tuple(excluded)
     validate(cfg, ports)
     capped = sum(bool(s.get('mbps')) for s in limits.values() if not s.get('blocked'))
     return (cfg, ports), capped
@@ -192,7 +217,10 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['clear']:
         clear()
     elif sys.argv[1:] == ['check']:
-        (_, ports), capped = plan()
+        try:
+            (_, ports), capped = plan()
+        except (KeyError, ValueError, TypeError) as exc:
+            sys.exit(f'HQ_CONFIG_ERROR {exc}')
         print('HQ_CONFIG_OK accounts', len(ports), 'legacy caps', capped)
     elif sys.argv[1:] == ['probe']:
         from metrics import sample

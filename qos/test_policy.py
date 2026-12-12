@@ -15,6 +15,33 @@ class Mapping(unittest.TestCase):
                      for tag in ('main','lastvn-tcp','lastvn-tls-ws')]
         self.x = json.loads(compiler(dict(inbounds=listeners,outbounds=[]), self.limits)[0])
 
+    def device(self):
+        item = dict(protocol='vless', tag='device-qos-18443', port=18443,
+                    streamSettings=dict(network='xhttp', security='reality'),
+                    settings=dict(clients=[dict(email='device-qos-iphone', id=str(uuid.uuid4()))]))
+        self.x['inbounds'].insert(0,item)
+        return item
+
+    def test_legacy_device(self):
+        self.device()
+        excluded = []
+        self.assertEqual(hq.accounts(self.x,self.limits,excluded),list(range(16100,16108)))
+        self.assertEqual(excluded,[18443])
+
+    def test_unknown_user(self):
+        self.device()['tag'] = 'ordinary'
+        with self.assertRaisesRegex(ValueError,'Missing LastOS account'):
+            hq.accounts(self.x,self.limits)
+
+    def test_shared_id(self):
+        key = self.x['inbounds'][0]['settings']['clients'][0]['id']
+        self.device()['settings']['clients'][0]['id'] = key
+        self.assertRaises(ValueError,hq.accounts,self.x,self.limits)
+
+    def test_only_legacy(self):
+        self.x['inbounds'] = [self.device()]
+        self.assertRaises(ValueError,hq.accounts,self.x,{})
+
     def test_merge(self):
         self.assertEqual(hq.accounts(self.x,self.limits),list(range(16100,16108)))
 
