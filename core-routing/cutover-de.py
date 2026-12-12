@@ -199,6 +199,59 @@ def install_files():
     return config, url
 
 
+def install_ws():
+    # NL also used this unit name for the old lv-ru tunnel. Only the local
+    # VLESS listener belongs here. The DE to RU transport has its own unit.
+    path = "/etc/lastvn-ws/config.json"
+    cfg = json.loads(source(path).read_bytes())
+    host, port, user, route = Path("/etc/lastvn-ws/profile.tsv").read_text().strip().split("\t")
+    listener, = [item for item in cfg["inbounds"]
+                 if item.get("protocol") == "vless" and
+                 item.get("streamSettings", {}).get("network") == "ws"]
+    if not any(client.get("id") == user for client in listener["settings"]["clients"]):
+        raise ValueError("WS profile id differs from listener")
+    listener["listen"] = "127.0.0.1"
+    backend = int(listener["port"])
+    site = Path("/etc/nginx/conf.d/lastvn-ws.conf").read_text()
+    if f"proxy_pass http://127.0.0.1:{backend};" not in site:
+        raise ValueError("Missing WS backend in nginx")
+    write(path, json.dumps(cfg))
+    run("/usr/local/bin/xray", "run", "-test", "-c", path)
+    unit("lastvn-ws.service", """[Unit]
+Description=LastVN DE local WebSocket listener
+After=network.target
+[Service]
+Type=exec
+DynamicUser=yes
+LoadCredential=config.json:/etc/lastvn-ws/config.json
+Environment=XRAY_LOCATION_ASSET=/usr/local/share/xray
+ExecStart=/usr/local/bin/xray run -c %d/config.json
+Restart=on-failure
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+""")
+
+
+def verify_ws():
+    import http.client
+    import base64
+    import hashlib
+    host, port, _, route = Path("/etc/lastvn-ws/profile.tsv").read_text().strip().split("\t")
+    key = base64.b64encode(os.urandom(16)).decode()
+    expected = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+    conn = http.client.HTTPSConnection(host, int(port), timeout=8)
+    try:
+        conn.request("GET", route, headers={"Upgrade": "websocket", "Connection": "Upgrade",
+                     "Sec-WebSocket-Key": key, "Sec-WebSocket-Version": "13"})
+        response = conn.getresponse()
+        if response.status != 101 or response.getheader("Sec-WebSocket-Accept") != base64.b64encode(expected).decode():
+            raise RuntimeError(f"DE WS handshake failed: HTTP {response.status}")
+    finally:
+        conn.close()
+    print("DE_WS_TLS_OK")
+
+
 def services():
     # systemd copies protected config into the service credential directory.
     unit("xray.service", """[Unit]
@@ -238,10 +291,7 @@ if [ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/lastvn-direct-ws ]; then
     systemctl reload nginx
 fi
 """, 0o755)
-    copy("/etc/lastvn-ws/config.json")
-    # Keep the legacy local WS listener separate from the direct DE node.
-    run("/usr/local/bin/xray", "run", "-test", "-c", "/etc/lastvn-ws/config.json")
-    unit("lastvn-ws.service")
+    install_ws()
     unit("lastvn-subscription.service")
     unit("lastvn-central-ws.timer")
     sync = source(SYSTEM + "lastvn-central-ws.service").read_text()
@@ -292,6 +342,7 @@ fi
             raise RuntimeError("DE limits not ready")
         with socket.create_connection(("127.0.0.1", 16099), timeout=3):
             pass
+    verify_ws()
     run("systemctl", "start", "lastvn-central-ws.service")
 
 
@@ -313,6 +364,10 @@ def main():
             start("lastvn-mail-routes.path")
         BUSY.rename(DONE)
     except BaseException:
+        for name in started:
+            if not active(name):
+                subprocess.run(["systemctl", "show", name, "-p", "Id", "-p", "Result",
+                                "-p", "ExecMainStatus", "-p", "NRestarts"])
         rollback()
         raise
 
