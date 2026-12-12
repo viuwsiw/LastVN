@@ -28,6 +28,24 @@ class Mapping(unittest.TestCase):
         self.assertEqual(hq.accounts(self.x,self.limits,excluded),list(range(16100,16108)))
         self.assertEqual(excluded,[18443])
 
+    def test_mixed_device(self):
+        clients = self.x['inbounds'][0]['settings']['clients']
+        item = self.device()
+        item['settings']['clients'] = clients + item['settings']['clients']
+        for order in (self.x['inbounds'], list(reversed(self.x['inbounds']))):
+            excluded = []
+            self.assertEqual(hq.accounts(dict(self.x, inbounds=order), self.limits, excluded),
+                             list(range(16100,16108)))
+            self.assertEqual(excluded, [18443])
+
+    def test_wrong_device_copy(self):
+        self.device()['settings']['clients'].append(dict(email='0', id=str(uuid.uuid4())))
+        self.assertRaisesRegex(ValueError,'Unverified',hq.accounts,self.x,self.limits)
+
+    def test_extra_unknown_device(self):
+        self.device()['settings']['clients'].append(dict(email='other', id=str(uuid.uuid4())))
+        self.assertRaises(ValueError,hq.accounts,self.x,self.limits)
+
     def test_unknown_user(self):
         self.device()['tag'] = 'ordinary'
         with self.assertRaisesRegex(ValueError,'Missing LastOS account'):

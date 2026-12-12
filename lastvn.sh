@@ -519,7 +519,8 @@ cmd_add() {
   local uuid; uuid=$("$XRAY_BIN" uuid)
   edit_config --arg n "$name" --arg id "$uuid" '
     .inbounds |= map(
-      if .settings.clients then .settings.clients += [{id:$id, email:$n}]
+      if ((.tag // "") | test("^device-qos-[0-9]+$")) then .
+      elif .settings.clients then .settings.clients += [{id:$id, email:$n}]
       else . end)'
   test_and_restart
   add_token "$name"

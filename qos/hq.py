@@ -23,27 +23,33 @@ def require(ok, msg):
 def legacy_device(inbound, limits):
     # feature/client-qos creates one independent XHTTP credential per port.
     port = inbound.get('port')
-    clients = inbound.get('settings', {}).get('clients', [])
+    clients = [c for c in inbound.get('settings', {}).get('clients', [])
+               if c.get('email') not in limits]
     stream = inbound.get('streamSettings', {})
     return (inbound.get('protocol') == 'vless' and type(port) is int
             and 18443 <= port <= 65535 and inbound.get('tag') == f'device-qos-{port}'
             and stream.get('network') == 'xhttp' and stream.get('security') == 'reality'
-            and len(clients) == 1 and clients[0].get('email','').startswith('device-qos-')
-            and clients[0]['email'] not in limits)
+            and len(clients) == 1 and clients[0].get('email','').startswith('device-qos-'))
 
 
 def accounts(config, limits, excluded=None):
     users, ids, routes = {}, {}, {}
+    copies = []
     outs = {o.get('tag'): o for o in config['outbounds']}
     for inbound in config['inbounds']:
         if inbound['protocol'] != 'vless':
             continue
         tag = inbound['tag']
         if legacy_device(inbound, limits):
-            device, = inbound['settings']['clients']
-            key = uuid.UUID(device['id'])
-            require(key not in ids, 'Legacy UUID collision')
-            ids[key] = None
+            # Older cmd_add copied regular accounts onto every inbound.
+            # Only accept copies also validated on a managed inbound.
+            for device in inbound['settings']['clients']:
+                key = uuid.UUID(device['id'])
+                if device['email'] in limits:
+                    copies.append((key, device['email'], tag))
+                else:
+                    require(key not in ids, 'Legacy UUID collision')
+                    ids[key] = None
             if excluded is not None:
                 excluded.append(inbound['port'])
             continue
@@ -76,6 +82,8 @@ def accounts(config, limits, excluded=None):
                 break
             else:
                 raise ValueError('Missing VLESS route on ' + tag)
+    for key, name, tag in copies:
+        require(ids.get(key) == name, 'Unverified account copy on ' + tag)
     require(any(n is not None for n in ids.values()) and set(routes) == {n for n, s in limits.items() if not s.get('blocked')},
             'Active account mismatch')
     return sorted(users)
