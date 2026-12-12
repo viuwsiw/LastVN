@@ -1,0 +1,97 @@
+const modal=document.querySelector('dialog'), box=modal.querySelector('form'), enter=document.querySelector('#enter');
+let data={}, user=null;
+async function api(form){
+ const req=await fetch('/account/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});
+ if(!req.headers.get('content-type')?.includes('application/json'))throw Error('Кабинет доступен после установки на сервер.');
+ const result=await req.json();
+ if(result.error)throw Error(result.error);
+ return result
+}
+const labels={
+ login:['Войти','Для первого входа используйте имя из подписки и временный пароль.'],
+ register:['Создать аккаунт','Подтвердите почту, чтобы получить личный кабинет. VPN-доступ выдаёт администратор.'],
+ activate:['Смените пароль','Подтвердите действующую подписку и придумайте новый пароль. Почта пока не нужна.'],
+ offer:['Привязать почту?','Она пригодится для восстановления пароля. Этот шаг можно пропустить.'],
+ bind:['Привязать почту','Введите действующий пароль и адрес для получения кода.'],
+ reset:['Восстановить доступ','Введите логин. Если почта подтверждена, на неё придёт код.'],
+ verify:['Проверьте почту','Код действует 10 минут. Проверьте также папку «Спам».'],
+ change:['Смена пароля','Используйте не менее 10 символов.'],
+ profile:['Моя подписка','']
+};
+function field(name,title,type='text',auto='off',extra=''){
+ return '<label>'+title+'<input required name="'+name+'" type="'+type+'" autocomplete="'+auto+'" '+extra+'></label>'
+}
+const jump=(s,t)=>'<button type="button" data-go="'+s+'">'+t+'</button>';
+const loginField=field('login','Логин','text','username','maxlength="64" pattern="[A-Za-z0-9_.\\-]+"');
+const passwordField=field('password','Пароль','password','current-password','maxlength="128"');
+const nextField=field('next','Новый пароль','password','new-password','minlength="10" maxlength="128"')+field('repeat','Повторите пароль','password','new-password');
+const emailField=field('email','Электронная почта','email','email','maxlength="254"');
+const gib=v=>v==null?'—':(v/1073741824).toFixed(2)+' ГиБ';
+function show(s,msg=''){
+ let [title,intro]=labels[s], fields='',ok='',links='';
+ if(s==='login'){
+  fields=loginField+passwordField;ok='Войти';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+ }else if(s==='register'){
+  fields=emailField+loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Получить код';links=jump('login','Уже есть подписка? Войти')
+ }else if(s==='activate'){
+  fields=field('link','Личная ссылка подписки','url')+nextField;ok='Сохранить пароль';links=jump('login','Назад')
+ }else if(s==='offer'){
+  links=jump('bind','Привязать почту')+jump('profile','Позже')
+ }else if(s==='verify'){
+  fields=field('code','Код из письма','text','one-time-code','inputmode="numeric" pattern="[0-9]{6}" maxlength="6"')+(data.op==='reset'?nextField:'');ok='Подтвердить';links=jump(data.op,'Запросить код заново')
+ }else if(s==='bind'||s==='reset'){
+  fields=s==='bind'?emailField+passwordField:loginField;ok='Получить код';links=jump(s==='bind'?'profile':'login','Назад')
+ }else if(s==='change'){
+  fields=passwordField+nextField;ok='Сменить пароль';links=jump('profile','Назад')
+ }else if(s==='profile'){
+  if(!user)return openPage('profile');
+  data={};fields='<p id="user"></p>';
+  if(user.url){
+   fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку ↗</a>'+jump('copy','Скопировать ссылку')
+  }else fields+='<p style="margin-top:18px">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram ↗</a>';
+  links=(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
+ }
+ box.innerHTML='<h2>'+title+'</h2><p>'+intro+'</p>'+fields+'<p role="status"></p>'+(ok?'<button class="pill" type="submit">'+ok+'</button>':'')+links;
+ if(s==='profile'){
+  box.querySelector('#user').textContent=user.login+' · '+(user.email||'Почта не привязана');
+  if(user.url)box.querySelector('#sub').href=user.url
+ }
+ box.querySelector('[role=status]').textContent=msg;
+ if(!modal.open)modal.showModal();
+ modal.scrollTop=0;
+ box.onsubmit=async e=>{
+  e.preventDefault();
+  const values=Object.fromEntries(new FormData(box)),button=box.querySelector('[type=submit]');
+  if(values.next&&values.next!==values.repeat){box.querySelector('[role=status]').textContent='Пароли не совпадают';return}
+  delete values.repeat;button.disabled=true;
+  const form=s==='verify'?{...data,...values}:s==='activate'?{...data,...values,op:s}:{op:s,...values};
+  try{
+   const r=await api(form);
+   if(!modal.open||!button.isConnected)return;
+   data=r.screen==='verify'?{...form,challenge:r.challenge}:r.screen==='activate'?form:{};
+   if(r.screen==='profile'||r.screen==='offer'){await refresh();show(r.screen==='offer'?'offer':user?'profile':'login')}
+   else show(r.screen,r.message)
+  }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false}
+ }
+}
+async function refresh(){const r=await api({op:'me'});user=r.login?r:null;enter.textContent=user?'Кабинет':'Войти'}
+async function openPage(s){
+ if(s==='profile'){try{await refresh()}catch(e){show('login',e.message);return}if(!user)s='login'}
+ show(s)
+}
+modal.onclose=()=>{box.replaceChildren();data={}};
+modal.onclick=async e=>{
+ const dest=e.target.dataset.go;
+ if(!dest)return;
+ try{
+  if(dest==='close'){modal.close();return}
+  if(dest==='copy'){await navigator.clipboard.writeText(user.url);e.target.textContent='Ссылка скопирована';return}
+  if(dest==='logout'){await api({op:'logout'});user=null;enter.textContent='Войти';modal.close();return}
+  data={};openPage(dest)
+ }catch(err){box.querySelector('[role=status]').textContent=err.message}
+};
+enter.onclick=()=>openPage('profile');
+document.querySelector('.cta').onclick=e=>{e.preventDefault();openPage(user?'profile':'register')};
+if(location.protocol==='https:'||location.hostname==='localhost'){
+ refresh().then(()=>{if(location.hash==='#account')show(user?'profile':'login')}).catch(()=>{})
+}

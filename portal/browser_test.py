@@ -1,0 +1,90 @@
+"""Offline Playwright tests. All external traffic intercepted. Fake SMTP."""
+import http.client
+import json
+from pathlib import Path
+import socket
+import tempfile
+import threading
+from playwright.sync_api import sync_playwright
+import portal as a
+import install
+
+
+def main(tmp):
+    a.DATA=Path(tmp)
+    a.SNAP=a.DATA/'snapshot'
+    token='b'*32
+    a.SNAP.write_text(json.dumps({'demo':dict(token=token,active=True,used=14312321344,uploaded=1431321344,quota=0,rate=0)}))
+    codes=[]
+    a.send=lambda mail,purpose,code:codes.append(code)
+    a.init()
+    sock=tmp+'/server'
+    srv=a.Server(sock,a.Handler)
+    threading.Thread(target=srv.serve_forever,daemon=True).start()
+    env={'__name__':'fixture'}
+    exec(install.patch(Path('../lastos-subscriptions.py').read_text()),env)
+    env.update(CENTRAL_DE=True,DE_ONLY=True,NAME='LastVN: Германия 🇩🇪')
+    def route(r):
+        if r.request.url==a.HOST+'/account/':
+            c=http.client.HTTPConnection('localhost')
+            c.sock=socket.socket(socket.AF_UNIX)
+            c.sock.connect(sock)
+            c.request('POST','/account/',r.request.post_data,headers={k:v for k,v in r.request.all_headers().items() if k in ('cookie','origin','content-type')})
+            response=c.getresponse()
+            r.fulfill(status=response.status,headers=dict(response.getheaders()),body=response.read())
+            c.close()
+        elif r.request.url==a.SUB+token:
+            r.fulfill(content_type='text/html; charset=utf-8',body=env['card']('demo',14312321344,0,0,'/sub/'+token,uploaded=1431321344))
+        elif r.request.url==a.HOST+'/':
+            r.fulfill(content_type='text/html; charset=utf-8',body=Path('index.html').read_text())
+        else:
+            r.abort()
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
+        p=browser.new_page(viewport=dict(width=1280,height=850),reduced_motion='reduce')
+        p.set_default_timeout(4500)
+        p.route('**/*',route)
+        p.on('pageerror',lambda e:print(e))
+        def submit(**fields):
+            for name,val in fields.items():
+                p.locator('[name='+name+']').fill(val)
+            p.locator('button[type=submit]').click()
+        def go(dest):
+            p.locator('[data-go='+dest+']').click()
+        def screen(name):
+            p.wait_for_timeout(200)
+            p.screenshot(path=str(Path.cwd()/(name+'.png')))
+        p.goto(a.HOST)
+        p.locator('.cta').click()
+        screen('register')
+        submit(login='demo2',email='demo@example.org',password='test-password')
+        p.locator('[name=code]').wait_for()
+        submit(code=codes[-1])
+        go('logout')
+        p.locator('#enter').click()
+        go('reset')
+        submit(login='demo2')
+        p.locator('[name=code]').wait_for()
+        submit(code=codes[-1],next='new-password',repeat='new-password')
+        submit(login='demo',password='1111')
+        submit(link=a.SUB+token,next='test-password',repeat='test-password')
+        go('bind')
+        submit(email='abc@example.org',password='test-password')
+        p.locator('[name=code]').wait_for()
+        submit(code=codes[-1])
+        p.locator('#sub').wait_for()
+        screen('dashboard')
+        p.set_viewport_size(dict(width=390,height=844))
+        screen('phone')
+        p.locator('#sub').click()
+        p.get_by_text('Моя подписка',exact=True).wait_for()
+        screen('subscription-mobile')
+        p.set_viewport_size(dict(width=1280,height=920))
+        screen('subscription')
+        browser.close()
+    srv.shutdown()
+
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as t:
+        main(t)

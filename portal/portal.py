@@ -1,0 +1,267 @@
+"""LastVN account service. Only nginx can reach the Unix socket."""
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import smtplib
+import socketserver
+import sqlite3
+import ssl
+import threading
+import time
+from contextlib import closing
+from email.message import EmailMessage
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+HOST = 'https://92-243-74-67.sslip.io'
+SUB = HOST + ':19443/sub/'
+COOKIE = '__Host-lastvn'
+DATA = Path('/var/lib/lastvn-portal')
+SNAP = Path('/run/lastvn-data/accounts.json')
+LOGIN = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+LOCK = threading.BoundedSemaphore(3)
+DENIED = 'Проверьте логин, пароль и ссылку подписки.'
+EXPIRED = 'Код неверен или истёк. Запросите новый код.'
+
+
+class Problem(Exception):
+    pass
+
+
+def check(ok, error=DENIED):
+    if not ok:
+        raise Problem(error)
+
+
+def digest(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def password(value, salt):
+    return hashlib.scrypt(value.encode(), salt=salt, n=32768, r=8, p=2, maxmem=80 << 20)
+
+
+def new_password(value):
+    check(10 <= len(value) <= 128 and value.strip() and value != '1111',
+          'Новый пароль должен содержать от 10 до 128 символов.')
+    salt = secrets.token_bytes(16)
+    return salt, password(value, salt)
+
+
+def connect():
+    db = sqlite3.connect(DATA/'accounts.db', timeout=10)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def init():
+    with closing(connect()) as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, salt BLOB, pw BLOB,
+          mail TEXT UNIQUE, binding TEXT);
+        CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, name TEXT, expires INTEGER);
+        CREATE TABLE IF NOT EXISTS challenges(id TEXT PRIMARY KEY, purpose TEXT, name TEXT,
+          mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
+        CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
+        ''')
+
+
+def catalog():
+    check(time.time()-SNAP.stat().st_mtime < 30, 'Данные подписки временно недоступны.')
+    return json.loads(SNAP.read_text())
+
+
+def send(mail, purpose, code):
+    cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'smtp.json').read_text())
+    msg = EmailMessage()
+    msg['From'], msg['To'] = cfg['mail'], mail
+    action = 'сброса пароля' if purpose == 'reset' else 'подтверждения почты'
+    msg['Subject'] = 'LastVN · Код для ' + action
+    msg.set_content(f'Код для {action} в LastVN — {code}.\nОн действует 10 минут. Никому его не сообщайте.\nЕсли вы не запрашивали код, проигнорируйте письмо.')
+    with smtplib.SMTP_SSL('smtp.yandex.ru',465,timeout=12,context=ssl.create_default_context()) as server:
+        server.login(cfg['mail'], cfg['password'])
+        server.send_message(msg)
+
+
+def throttle(db, key, count, seconds):
+    now = int(time.time())
+    with db:
+        db.execute('DELETE FROM limits WHERE expires<=?',(now,))
+        db.execute('INSERT INTO limits VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET count=count+1',
+                   (digest(key),now+seconds))
+        check(db.execute('SELECT count FROM limits WHERE k=?',(digest(key),)).fetchone()[0]<=count,
+              'Слишком много попыток. Попробуйте позже.')
+
+
+def session(db, name):
+    key = secrets.token_urlsafe(32)
+    db.execute('INSERT INTO sessions VALUES(?,?,?)',(digest(key),name,int(time.time())+43200))
+    return {'screen':'profile'},key
+
+
+def run(db, form, cookie, ip):
+    op = form.get('op','')
+    now = int(time.time())
+    name = form.get('login','').strip()
+    mail = form.get('email','').strip().lower()
+    pw = form.get('password','')
+    sid = digest(cookie)
+    with db:
+        for table in ('sessions','challenges'):
+            db.execute(f'DELETE FROM {table} WHERE expires<=?',(now,))
+    me = db.execute('SELECT users.* FROM sessions JOIN users USING(name) WHERE id=?',(sid,)).fetchone()
+    if op=='logout':
+        with db:
+            db.execute('DELETE FROM sessions WHERE id=?',(sid,))
+        return {'screen':'login'},''
+    if op=='me':
+        if not me:
+            return {'screen':'login'},None
+        item = catalog().get(me['name'])
+        out = dict(screen='profile',login=me['name'],email=me['mail'])
+        if item and digest(item['token'])==me['binding'] and item['active']:
+            out.update(url=SUB+item['token'],used=item['used'],uploaded=item['uploaded'],
+                       quota=item['quota'],rate=item['rate'])
+        return out,None
+    throttle(db,'ip:'+ip,100,300)
+    if op in ('bind','change'):
+        check(me,'Войдите заново.')
+        name = me['name']
+    check(LOGIN.fullmatch(name),'Логин — латинские буквы, цифры, точка, дефис или подчёркивание.')
+    user = db.execute('SELECT * FROM users WHERE name=?',(name,)).fetchone()
+    if op in ('login','activate','change'):
+        throttle(db,'password:'+name,10,300)
+        if op=='login':
+            if pw=='1111' and not user:
+                return {'screen':'activate'},None
+            actual = password(pw,user['salt'] if user else bytes(16))
+            check(user and hmac.compare_digest(actual,user['pw']))
+            with db:
+                check(db.execute('SELECT 1 FROM users WHERE name=? AND pw=?',(name,actual)).fetchone())
+                return session(db,name)
+        if op=='activate':
+            item = catalog().get(name)
+            proof = form.get('link','').strip()
+            check(not user and pw=='1111' and item and item['active']
+                  and hmac.compare_digest(proof.encode(),(SUB+item['token']).encode()))
+        else:
+            check(hmac.compare_digest(password(pw,user['salt']),user['pw']))
+        salt, hashed = new_password(form.get('next',''))
+        with db:
+            if op=='activate':
+                db.execute('INSERT INTO users VALUES(?,?,?,NULL,?)',(name,salt,hashed,digest(item['token'])))
+            else:
+                check(db.execute('UPDATE users SET salt=?,pw=? WHERE name=? AND pw=?',
+                                 (salt,hashed,name,user['pw'])).rowcount)
+            db.execute('DELETE FROM sessions WHERE name=?',(name,))
+            db.execute('DELETE FROM challenges WHERE name=?',(name,))
+            result,key = session(db,name)
+            return ({'screen':'offer'} if op=='activate' else result),key
+
+    check(op in ('bind','register','reset'))
+    if op=='bind':
+        throttle(db,'password:'+name,10,300)
+        check(not user['mail'] and hmac.compare_digest(password(pw,user['salt']),user['pw']))
+    if op=='register':
+        check(not user and name not in catalog(),'Логин занят. Для действующей подписки выберите «Войти».')
+        check(10<=len(pw)<=128,'Пароль должен содержать от 10 до 128 символов.')
+    if op=='reset':
+        mail = user['mail'] if user and user['mail'] else ''
+    else:
+        check(len(mail)<=254 and re.fullmatch(r'[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,63}',mail),
+              'Проверьте адрес почты.')
+        check(not db.execute('SELECT 1 FROM users WHERE mail=?',(mail,)).fetchone(),'Эта почта уже привязана.')
+    scope = sid if op=='bind' else ''
+    challenge = form.get('challenge','')
+    if not challenge:
+        throttle(db,'issue:'+op+':'+name,1,60)
+        throttle(db,'mail:'+(mail or name),5,3600)
+        throttle(db,'global-mail',60,3600)
+        token = secrets.token_urlsafe(32)
+        code = f'{secrets.randbelow(1000000):06}'
+        if mail:
+            with db:
+                db.execute('DELETE FROM challenges WHERE purpose=? AND name=?',(op,name))
+                db.execute('INSERT INTO challenges VALUES(?,?,?,?,?,?,5,?)',
+                           (digest(token),op,name,mail,digest(token+code),now+600,scope))
+            try:
+                send(mail,op,code)
+            except Exception:
+                with db:
+                    db.execute('DELETE FROM challenges WHERE id=?',(digest(token),))
+                raise
+        return {'screen':'verify','challenge':token},None
+    row = db.execute('SELECT * FROM challenges WHERE id=? AND purpose=? AND name=? AND mail=? AND scope=?',
+                     (digest(challenge),op,name,mail,scope)).fetchone()
+    check(row and row['tries']>0,EXPIRED)
+    with db:
+        check(db.execute('UPDATE challenges SET tries=tries-1 WHERE id=? AND tries>0',(row['id'],)).rowcount,EXPIRED)
+    check(hmac.compare_digest(digest(challenge+form.get('code','')),row['secret']),EXPIRED)
+    if op!='bind':
+        salt,hashed = new_password(pw if op=='register' else form.get('next',''))
+    with db:
+        check(db.execute('DELETE FROM challenges WHERE id=? AND expires>?',(row['id'],time.time())).rowcount,EXPIRED)
+        if op=='register':
+            db.execute('INSERT INTO users VALUES(?,?,?,?,NULL)',(name,salt,hashed,mail))
+        elif op=='bind':
+            check(db.execute('UPDATE users SET mail=? WHERE name=? AND mail IS NULL AND pw=?',
+                             (mail,name,user['pw'])).rowcount)
+            return {'screen':'profile'},None
+        else:
+            check(db.execute('UPDATE users SET salt=?,pw=? WHERE name=? AND mail=?',(salt,hashed,name,mail)).rowcount)
+            db.execute('DELETE FROM sessions WHERE name=?',(name,))
+            db.execute('DELETE FROM challenges WHERE name=?',(name,))
+            return {'screen':'login','message':'Пароль изменён. Войдите заново.'},''
+        return session(db,name)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):
+        pass
+
+    def do_POST(self):
+        key = None
+        try:
+            check(self.path=='/account/' and self.headers.get('Origin') in (HOST,HOST+':19443')
+                  and self.headers.get_content_type()=='application/json')
+            size = int(self.headers.get('Content-Length','0'))
+            check(0<size<=4096)
+            data = json.loads(self.rfile.read(size))
+            check(isinstance(data,dict) and all(isinstance(v,str) for v in data.values()))
+            cookies = SimpleCookie(self.headers.get('Cookie',''))
+            cookie = cookies[COOKIE].value if COOKIE in cookies else ''
+            with LOCK, closing(connect()) as db:
+                result,key = run(db,data,cookie,self.headers.get('X-Real-IP','local'))
+            status = 200
+        except Problem as exc:
+            status,result = 400,{'error':str(exc)}
+        except Exception as exc:
+            print('Portal error', type(exc).__name__,flush=True)
+            status,result = 503,{'error':'Запрос не выполнен. Попробуйте позже или напишите администратору.'}
+        body = json.dumps(result,ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type','application/json; charset=utf-8')
+        self.send_header('Cache-Control','no-store')
+        if key is not None:
+            self.send_header('Set-Cookie',f'{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={43200 if key else 0}')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
+    daemon_threads = True
+    request_queue_size = 24
+
+
+if __name__=='__main__':
+    init()
+    path = Path('/run/lastvn-portal/http.sock')
+    path.unlink(missing_ok=True)
+    with Server(str(path),Handler) as server:
+        path.chmod(0o660)
+        server.serve_forever()

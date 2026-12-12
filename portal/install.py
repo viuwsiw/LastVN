@@ -1,0 +1,188 @@
+"""Install only on the migrated German host. No Xray or token changes."""
+
+import http.client
+import socket
+import json
+import os
+import re
+import shutil
+import subprocess as sp
+import sys
+import time
+from pathlib import Path
+
+HERE=Path(__file__).resolve().parent
+APP=Path('/opt/lastvn-portal')
+BACK=Path('/root/lastvn-portal-backup')
+SUB=Path('/usr/local/sbin/lastos-subscriptions')
+NG=Path('/etc/nginx/conf.d')
+UNITS=Path('/etc/systemd/system')
+SERVICES=['lastvn-data.service','lastvn-portal.service']
+HOST='92-243-74-67.sslip.io'
+API="""
+    location = /account/ {
+        access_log off;
+        client_max_body_size 4k;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Origin $http_origin;
+        proxy_read_timeout 35s;
+        proxy_pass http://unix:/run/lastvn-portal/http.sock:;
+    }
+    location = / {
+        root /opt/lastvn-portal;
+        try_files /index.html =404;
+        default_type text/html;
+        charset utf-8;
+        add_header Cache-Control "no-store" always;
+        add_header Referrer-Policy no-referrer always;
+        add_header X-Frame-Options DENY always;
+        add_header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    }
+"""
+
+
+def nginx(text):
+    if len(re.findall(r"(?m)^\s*server\s*\{",text))!=1 or 'location = /account/' in text:
+        raise ValueError('Unexpected server block')
+    text,n=re.subn(r'(?m)^\s*location\s+=\s*/\s*\{[^{}]*\}',lambda _:API,text)
+    if n==0 and text.count('    location / {')==1:
+        return text.replace('    location / {',API+'    location / {')
+    if n!=1:
+        raise ValueError('Cannot identify nginx root')
+    return text
+
+
+def patch(text):
+    if text.count('def card(')!=1 or 'def classic_card(' in text or 'def account_for(' not in text:
+        raise ValueError('Unsupported subscription renderer')
+    result=text.replace('def card(','def classic_card(',1).replace('def account_for(',
+        (HERE/'card.py').read_text()+'\n\ndef account_for(',1)
+    compile(result,str(SUB),'exec')
+    return result
+
+
+def run(*args):
+    sp.run(args,check=True)
+
+
+def save(path,text):
+    tmp=path.with_name('.'+path.name+'.portal-new')
+    shutil.copy2(path,tmp)
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def rollback():
+    for path in json.loads((BACK/'files.json').read_text()):
+        save(Path(path),(BACK/Path(path).name).read_text())
+    run('nginx','-t')
+    run('systemctl','reload','nginx')
+    run('systemctl','restart','lastvn-subscription')
+    sp.run(['systemctl','disable','--now',*SERVICES])
+    for unit in SERVICES:
+        (UNITS/unit).unlink(missing_ok=True)
+    run('systemctl','daemon-reload')
+    if APP.exists():
+        APP.rename(BACK/'application')
+    BACK.rename(BACK.with_name('lastvn-portal-rollback-'+str(time.time_ns())))
+    print('PORTAL_ROLLED_BACK')
+
+
+def check_profiles():
+    snapshot=json.loads(Path('/run/lastvn-data/accounts.json').read_text())
+    checked=0
+    for item in snapshot.values():
+        if not item['active']:
+            continue
+        for suffix,accept in [('', 'text/html'),('?format=profile','text/plain')]:
+            client=http.client.HTTPConnection('localhost')
+            try:
+                client.sock=socket.socket(socket.AF_UNIX)
+                client.sock.settimeout(8)
+                client.sock.connect('/run/lastvn-subscription/http.sock')
+                client.request('GET','/sub/'+item['token']+suffix,headers={'Accept':accept})
+                response=client.getresponse()
+                body=response.read()
+                if response.status!=200 or not body or (not suffix and 'Моя подписка'.encode() not in body):
+                    raise RuntimeError('Subscription check failed')
+            finally:
+                client.close()
+        checked+=1
+    print('PORTAL_PROFILES_OK',checked)
+
+
+def install():
+    if APP.exists() or BACK.exists() or any((UNITS/s).exists() for s in SERVICES):
+        sys.exit('Portal or backup already exists. Inspect before reinstalling.')
+    cfg=Path('/etc/lastvn-mail/smtp.json')
+    if not cfg.is_file():
+        sys.exit('YANDEX_SMTP_CONFIG_MISSING')
+    smtp=json.loads(cfg.read_text())
+    if not smtp.get('mail') or not smtp.get('password'):
+        sys.exit('YANDEX_SMTP_CONFIG_MISSING')
+    ws=NG/'lastvn-ws.conf'
+    local=NG/'lastvn-selfsteal.conf'
+    if '19443' not in ws.read_text() or HOST not in ws.read_text():
+        sys.exit('Unexpected subscription host')
+    changes={SUB:patch(SUB.read_text()),ws:nginx(ws.read_text())}
+    if local.exists():
+        changes[local]=nginx(local.read_text())
+    run('nginx','-t')
+    if sp.run(['id','-u','lastvn-portal'],capture_output=True).returncode:
+        run('useradd','--system','--user-group','--no-create-home','--shell','/usr/sbin/nologin','lastvn-portal')
+    BACK.mkdir(mode=0o700)
+    for path in changes:
+        shutil.copy2(path,BACK/path.name)
+    (BACK/'files.json').write_text(json.dumps(list(map(str,changes))))
+    try:
+        APP.mkdir()
+        APP.chmod(0o755)
+        for file in ('portal.py','sync.py','index.html','install.py'):
+            run('install','-m','644',str(HERE/file),str(APP/file))
+        for unit in SERVICES:
+            run('install','-m','644',str(HERE/unit),str(UNITS/unit))
+        run('systemctl','daemon-reload')
+        run('systemctl','enable','--now',*SERVICES)
+        for _ in range(60):
+            if Path('/run/lastvn-data/accounts.json').is_file() and Path('/run/lastvn-portal/http.sock').is_socket():
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError('Portal services did not start')
+        for path,text in changes.items():
+            save(path,text)
+        run('nginx','-t')
+        run('systemctl','restart','lastvn-subscription')
+        run('systemctl','reload','nginx')
+        time.sleep(2)
+        for unit in SERVICES+['lastvn-subscription']:
+            run('systemctl','is-active','--quiet',unit)
+        for port in ([19443,9443] if local.exists() else [19443]):
+            def request(*args):
+                return sp.check_output(['curl','-fsS','--noproxy','*','--max-time','8',
+                    '--resolve',f'{HOST}:{port}:127.0.0.1',*args])
+            base=f'https://{HOST}:{port}'
+            if b'id="enter"' not in request(base+'/'):
+                raise RuntimeError('Unexpected landing')
+            reply=request('-H','Origin: https://'+HOST,'-H','Content-Type: application/json',
+                          '-d','{"op":"me"}',base+'/account/')
+            if json.loads(reply)['screen']!='login':
+                raise RuntimeError('Unexpected API result')
+        check_profiles()
+        probe=sp.run(['curl','-fs','--noproxy','*','--max-time','6','--resolve',
+                      HOST+':443:127.0.0.1','https://'+HOST+'/'],capture_output=True)
+        bare=probe.returncode==0 and b'id="enter"' in probe.stdout
+        print('LOCAL_443_OK' if bare else 'LOCAL_443_UNVERIFIED')
+        print('DE_PORTAL_OK', 'https://'+HOST+('/' if bare else ':19443/'))
+    except BaseException:
+        rollback()
+        raise
+
+
+if __name__=='__main__':
+    if os.geteuid()!=0 or not Path('/etc/lastvn-central-de').exists():
+        sys.exit('Run on DE as root')
+    if sys.argv[1:]==['rollback']:
+        rollback()
+    elif not sys.argv[1:]:
+        install()
