@@ -159,14 +159,17 @@ def publish():
                 raise ValueError("Invalid token")
             data = (sub["PROFILES"] / token).read_bytes().strip()
             links = sub["decoded_profiles"](sub["branded_profile"](data, None, settings, token))
-            validate(links)
+            extras = sub["EXTERNAL"]
+            if extras.is_file() and links[5:] != extras.read_text().splitlines():
+                raise RuntimeError("External profile mismatch")
+            validate(links[:5] if extras.is_file() else links)
             profiles[token] = links
             limits = policy.get(name, {})
             if not limits.get("blocked") and (probe is None or not limits.get("quota")):
                 probe = links
         if not probe:
             raise RuntimeError("No active account")
-        for link in probe[-2:]:
+        for link in probe[3:5]:
             test_split(link)
         run("systemctl","restart","lastvn-subscription")
         time.sleep(1)

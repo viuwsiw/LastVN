@@ -7,6 +7,8 @@ from contextlib import closing
 from copy import deepcopy
 import fcntl
 import grp
+import getpass
+import http.client
 from html import escape
 from http.server import BaseHTTPRequestHandler
 from ipaddress import IPv4Address
@@ -35,6 +37,8 @@ FLAG = "🇩🇪" if CENTRAL_DE else "🇳🇱"
 NAME = "LastVN: Германия 🇩🇪" if CENTRAL_DE else "LastVN: первый, нидерландский 🇳🇱"
 SPLIT_LABEL = "LastVN | 🇷🇺 → 🇳🇱 XHTTP Split"
 DE_ONLY = CENTRAL_DE and Path("/etc/lastvn-de-splits").is_file()
+EXTERNAL = Path("/etc/lastvn-de-external.txt")
+EXTERNAL_LABELS = ("LastVN | RU обход 1", "LastVN | RU обход 2")
 DE_DIRECT = ("92.243.74.67", 443)
 NL_ENTRY = ("213.108.21.54", 443)
 DE_ENTRY = ("92.243.74.67", 19445)
@@ -138,6 +142,9 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
 <ul><li>XHTTP + REALITY</li><li>TCP + REALITY</li><li>WebSocket + TLS</li>
 <li>gRPC + TLS</li><li>Hysteria + TLS</li></ul>
 <a href="{escape(route, quote=True)}?format=hysteria">Скачать Hysteria для Xray</a></section>"""
+    if CENTRAL_DE and EXTERNAL.is_file():
+        transports += '<section class="profiles"><h2>Дополнительные профили</h2><ul>' + "".join(
+            f"<li>{label}</li>" for label in EXTERNAL_LABELS) + "</ul></section>"
     content = f"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -327,6 +334,7 @@ def branded_profile(data, split, settings, token=None):
         document["remarks"] = "LastVN | 🇳🇱 XHTTP Split"
         return json.dumps(document, ensure_ascii=False).encode()
     original = decoded_profiles(data)
+    extras = EXTERNAL.read_text().splitlines() if CENTRAL_DE and EXTERNAL.is_file() else []
     if DE_ONLY:
         tcp, ws, grpc = transport_links(direct_profile(data), settings)
         links = [ws, tcp, grpc]
@@ -337,7 +345,7 @@ def branded_profile(data, split, settings, token=None):
             if not link:
                 raise ValueError("Missing DE XHTTP source")
             links.append(link)
-        return base64.b64encode("\n".join(links).encode())
+        return base64.b64encode("\n".join(links + extras).encode())
     links = [label_direct(line) for line in original]
     if settings:
         links.extend(transport_links(direct_profile(data), settings))
@@ -366,7 +374,7 @@ def branded_profile(data, split, settings, token=None):
                     links.append(link)
             except (OSError, ValueError, StopIteration):
                 continue
-    return base64.b64encode("\n".join(links).encode())
+    return base64.b64encode("\n".join(links + extras).encode())
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -740,13 +748,63 @@ def install_ru_split(address):
     print("Подписка RU → NL доступна с параметром ?format=ru-nl.")
 
 
+def external_link(raw, index):
+    scheme, security = (("vless", "reality"), ("trojan", "tls"))[index]
+    value = raw.strip().replace("\\://", "://", 1).partition("#")[0]
+    if not value.isascii() or any(ord(char) <= 32 or ord(char) == 127 for char in value):
+        raise ValueError("Invalid profile characters")
+    url = urlsplit(value)
+    query = parse_qs(url.query)
+    if (url.scheme != scheme or not url.username or not url.hostname or not url.port
+            or query.get("type") != ["tcp"] or query.get("security") != [security]):
+        raise ValueError(f"Expected {scheme} TCP {security}")
+    return value + "#" + quote(EXTERNAL_LABELS[index], safe="")
+
+
+def install_external():
+    if not CENTRAL_DE or not Path("/root/lastvn-de.done").exists():
+        raise ValueError("Run on central DE only")
+    links = [external_link(getpass.getpass(prompt), i)
+             for i, prompt in enumerate(("VLESS: ", "Trojan: "))]
+    target = Path("/usr/local/sbin/lastos-subscriptions")
+    old = target.read_text()
+    previous = EXTERNAL.read_text() if EXTERNAL.exists() else None
+    tokens = [line.split()[1] for line in TOKENS.read_text().splitlines() if line.strip()]
+    if not tokens or any(not re.fullmatch("[a-f0-9]{32}", token) for token in tokens):
+        raise ValueError("Check DE account list")
+    try:
+        write(EXTERNAL, "\n".join(links) + "\n", 0o600)
+        write(target, Path(__file__).read_text(), 0o755)
+        run("systemctl", "restart", SERVICE)
+        time.sleep(1)
+        for token in tokens:
+            conn = http.client.HTTPSConnection("92-243-74-67.sslip.io", 19443, timeout=8)
+            try:
+                conn.request("GET", "/sub/" + token, headers={"Accept": "text/plain"})
+                response = conn.getresponse()
+                rows = [s for s in response.read().decode().splitlines() if s and not s.startswith("#")]
+                if response.status != 200 or rows[-2:] != links or (DE_ONLY and len(rows) != 7):
+                    raise ValueError("DE profile verification failed")
+            finally:
+                conn.close()
+    except BaseException:
+        if previous is None:
+            EXTERNAL.unlink(missing_ok=True)
+        else:
+            write(EXTERNAL, previous, 0o600)
+        write(target, old, 0o755)
+        run("systemctl", "restart", SERVICE)
+        raise
+    print("DE_EXTRA_OK", len(tokens))
+
+
 SERVICE = "lastvn-subscription.service"
 
 
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        actions = {"install": install, "transports": install_transports, "refresh-cert": sync_certificate}
+        actions = {"external": install_external, "install": install, "transports": install_transports, "refresh-cert": sync_certificate}
         if args == ["serve"]:
             serve()
         elif len(args) == 1 and args[0] in actions and os.geteuid() == 0:
