@@ -151,6 +151,8 @@ def local_xray(cfg):
 def probe_exit(config, url):
     server = deepcopy(config)
     server["inbounds"] = server["inbounds"][:1]
+    for key in ("api", "metrics", "reverse"):
+        server.pop(key, None)
     # The limits daemon is still on NL. Use a single ephemeral loopback identity.
     probe_id = str(uuid.uuid4())
     server["inbounds"][0]["settings"]["clients"] = [{"id": probe_id}]

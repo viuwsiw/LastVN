@@ -30,7 +30,9 @@ except ModuleNotFoundError as error:
         raise
     split_profile = None
 
-NAME = "LastVN: первый, нидерландский 🇳🇱"
+CENTRAL_DE = Path("/etc/lastvn-central-de").is_file()
+FLAG = "🇩🇪" if CENTRAL_DE else "🇳🇱"
+NAME = "LastVN: Германия 🇩🇪" if CENTRAL_DE else "LastVN: первый, нидерландский 🇳🇱"
 SPLIT_LABEL = "LastVN | 🇷🇺 → 🇳🇱 XHTTP Split"
 NL_ENTRY = ("213.108.21.54", 443)
 DE_ENTRY = ("92.243.74.67", 19445)
@@ -219,6 +221,8 @@ def direct_profile(data):
 
 
 def relay_address():
+    if CENTRAL_DE:
+        return None
     try:
         return IPv4Address(RU_RELAY.read_text().strip())
     except (OSError, ValueError):
@@ -252,12 +256,12 @@ def transport_links(user, settings):
              "alpn": "h2", "serviceName": settings["grpc"]}, "gRPC"),
     ):
         query = urlencode({"encryption": "none", **parameters}, quote_via=quote)
-        yield f"vless://{user.username}@{address}:{port}?{query}#{quote('LastVN | 🇳🇱 ' + label, safe='')}"
+        yield f"vless://{user.username}@{address}:{port}?{query}#{quote('LastVN | ' + FLAG + ' ' + label, safe='')}"
 
 
 def hysteria_profile(user, settings):
     return json.dumps({
-        "remarks": "LastVN | 🇳🇱 Hysteria",
+        "remarks": f"LastVN | {FLAG} Hysteria",
         "inbounds": [{"listen": "127.0.0.1", "port": 10808, "protocol": "socks",
                       "settings": {"udp": True}}],
         "outbounds": [{
@@ -284,7 +288,7 @@ def label_direct(line):
     transport = {"xhttp": "XHTTP", "splithttp": "XHTTP", "grpc": "gRPC", "ws": "WebSocket ⚡"}.get(network, network.upper())
     if params.get("security") == ["reality"]:
         transport += " + REALITY"
-    return url._replace(fragment=quote("LastVN | 🇳🇱 " + transport, safe="")).geturl()
+    return url._replace(fragment=quote("LastVN | " + FLAG + " " + transport, safe="")).geturl()
 
 
 def subscription_variant(lines, entry, download, label):
@@ -321,13 +325,13 @@ def branded_profile(data, split, settings, token=None):
     if settings:
         links.extend(transport_links(direct_profile(data), settings))
     variants = []
-    if Path("/etc/lastvn-sub-de.enabled").is_file():
+    if not CENTRAL_DE and Path("/etc/lastvn-sub-de.enabled").is_file():
         variants.extend([
             (DE_ENTRY, None, "LastVN | 🇩🇪 XHTTP + REALITY"),
             (NL_ENTRY, DE_ENTRY, "LastVN | 🇳🇱 → 🇩🇪 XHTTP Split"),
             (DE_ENTRY, NL_ENTRY, "LastVN | 🇩🇪 → 🇳🇱 XHTTP Split"),
         ])
-    if Path("/etc/lastvn-sub-upload.enabled").is_file():
+    if not CENTRAL_DE and Path("/etc/lastvn-sub-upload.enabled").is_file():
         variants.append((RU_ENTRY, NL_ENTRY, SPLIT_LABEL))
     for entry, download, label in variants:
         try:
@@ -374,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         location = urlsplit(self.path)
         match = ROUTE.fullmatch(location.path)
-        if match is None:
+        if match is None or (CENTRAL_DE and match.group(2)):
             self.answer(404, b"Not found", "text/plain")
             return
         token, split = match.groups()
