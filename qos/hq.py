@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""LastOS per-account queues. Mbps, decimal. Never read or log client addresses."""
+import json
+import subprocess as sp
+import sys
+import time
+import tempfile
+import uuid
+from pathlib import Path
+
+ROOT = 'ab00:'
+STATE = Path('/run/lastvn-hq')
+POLICY = Path('/etc/lastvn-hq.json')
+XRAY = Path('/usr/local/etc/xray/config.json')
+LIMITS = Path('/etc/lastos-limits.json')
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def accounts(config, limits):
+    users, ids, routes = {}, {}, {}
+    outs = {o.get('tag'): o for o in config['outbounds']}
+    for inbound in config['inbounds']:
+        if inbound['protocol'] != 'vless':
+            continue
+        tag = inbound['tag']
+        for c in inbound['settings']['clients']:
+            name = c['email']
+            key = uuid.UUID(c['id'])
+            require(ids.setdefault(key, name) == name, 'UUID with conflicting accounts')
+            if limits[name].get('blocked'):
+                continue
+            port = limits[name]['port']
+            require(type(port) is int and 16100 <= port < 17100, 'Unexpected meter port')
+            require(users.setdefault(port, name) == name, 'Shared account port')
+            for r in config['routing']['rules']:
+                if tag not in r.get('inboundTag', [tag]) or name not in r.get('user', [name]):
+                    continue
+                dest = r.get('outboundTag', '')
+                if outs.get(dest, {}).get('protocol') == 'blackhole':
+                    continue
+                require(dest == 'lastos-limit-' + name and r.get('user') == [name]
+                        and not set(r) - {'type','user','inboundTag','outboundTag','ruleTag'},
+                        'Uncovered VLESS route on ' + tag)
+                o = outs[dest]
+                peer, = o['settings']['vnext']
+                require(o['protocol'] == 'vless' and peer['address'] == '127.0.0.1'
+                        and peer['port'] == port and not o.get('proxySettings')
+                        and not o.get('streamSettings', {}).get('sockopt', {}).get('dialerProxy'),
+                        'Unexpected outbound for meter')
+                routes[name] = port
+                break
+            else:
+                raise ValueError('Missing VLESS route on ' + tag)
+    require(ids and set(routes) == {n for n, s in limits.items() if not s.get('blocked')},
+            'Active account mismatch')
+    return sorted(users)
+
+
+def validate(cfg, ports):
+    for k in ('link','pool','cir','pir','reserve','interval'):
+        require(type(cfg[k]) is int and cfg[k] > 0, 'Invalid ' + k)
+    require(type(cfg['shared']) is bool and cfg['interval'] <= 60, 'Invalid mode or interval')
+    require(cfg['cir'] <= cfg['pir'] <= cfg['pool'] <= cfg['link'] - cfg['reserve'],
+            'Invalid rate or reserve')
+    require(len(ports) * cfg['cir'] * (2 if cfg['shared'] else 1) <= cfg['pool'],
+            'Insufficient pool for guarantees')
+
+
+def tc(command):
+    return sp.check_output(['tc', *command.split()], text=True, timeout=8)
+
+
+def roots():
+    return [q for q in json.loads(tc('-j qdisc show dev lo')) if q.get('root')]
+
+
+def owned():
+    root, = roots()
+    return root['handle'] == ROOT and root['kind'] == 'htb'
+
+
+def clear():
+    if (STATE/'owner').exists():
+        if owned():
+            tc('qdisc del dev lo root handle ab00:')
+        (STATE/'owner').unlink()
+
+
+def leaf(port, down):
+    return 0x100 + 2*(port-16100) + down
+
+
+def htb(parent, minor, rate, ceil, op):
+    burst = max(131072, rate * 125)
+    cburst = max(131072, ceil * 125)
+    tc(f'class {op} dev lo parent {ROOT}{parent} classid {ROOT}{minor:x} htb '
+       f'rate {rate}mbit ceil {ceil}mbit burst {burst} cburst {cburst} quantum 65536')
+
+
+def update(old, cfg, ports):
+    validate(cfg, ports)
+    pool = cfg['pool']
+    previous, existing = old or (None, [])
+    if not old:
+        require(roots()[0]['kind'] == 'noqueue', 'Foreign lo qdisc, refusing replacement')
+        tc('qdisc add dev lo root handle ab00: htb default 0')
+        (STATE/'owner').touch()
+    else:
+        require(cfg['shared'] == previous['shared'], 'Mode change requires service restart')
+    for p in set(existing) - set(ports):
+        for d in (0,1):
+            m = leaf(p,d)
+            tc(f'filter del dev lo parent {ROOT} protocol ip pref {m}')
+            tc(f'class del dev lo classid {ROOT}{m:x}')
+    if previous != cfg:
+        op = 'change' if old else 'add'
+        if cfg['shared']:
+            htb('', 1, pool, pool, op)
+        for d in (0,1):
+            htb('1' if cfg['shared'] else '', 2+d,
+                pool//2 if cfg['shared'] else pool, pool, op)
+    for p in ports:
+        if p in existing and previous == cfg:
+            continue
+        for d, field in enumerate(('dst_port','src_port')):
+            m = leaf(p,d)
+            cid = f'{ROOT}{m:x}'
+            htb(str(2+d), m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add')
+            if p not in existing:
+                tc(f'qdisc add dev lo parent {cid} handle {m:x}: fq limit 4096 flow_limit 8 '
+                   'quantum 65536')
+                tc(f'filter add dev lo parent {ROOT} protocol ip pref {m} flower '
+                   f'src_ip 127.0.0.1 dst_ip 127.0.0.1 ip_proto tcp {field} {p} classid {cid}')
+    return cfg, ports
+
+
+def plan():
+    cfg, x, limits = [json.loads(p.read_text()) for p in (POLICY, XRAY, LIMITS)]
+    ports = accounts(x, limits)
+    validate(cfg, ports)
+    capped = sum(bool(s.get('mbps')) for s in limits.values() if not s.get('blocked'))
+    return (cfg, ports), capped
+
+
+def serve():
+    from metrics import balance, sample
+    ceilings = {}
+    prev = {}
+    old = None
+    while True:
+        try:
+            new, capped = plan()
+            if old:
+                require(new[0]["shared"] == old[0]["shared"], "Mode change requires restart")
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            if not old:
+                raise
+            print('Invalid config, retaining previous queues', type(exc).__name__, flush=True)
+            (STATE/'ready').unlink(missing_ok=True)
+            time.sleep(3)
+            continue
+        if old and not owned():
+            raise RuntimeError('Lost lo root')
+        if new != old:
+            if old:
+                for p in set(old[1]) & set(new[1]):
+                    for d in (0,1):
+                        m = leaf(p,d)
+                        if m in ceilings:
+                            htb(str(2+d),m,old[0]['cir'],old[0]['pir'],'change')
+            prev, ceilings = {}, {}
+            old = update(old, *new)
+            print('HQ_OK accounts', len(old[1]), 'legacy caps', capped, flush=True)
+        try:
+            current = sample(STATE, old[1], prev, tc, leaf)
+        except Exception as exc:
+            if isinstance(exc, KeyError) and str(exc).startswith("'ab00:"):
+                raise RuntimeError('Missing HTB class') from exc
+            print('Metrics unavailable', type(exc).__name__, flush=True)
+        else:
+            balance(*old, prev, current, leaf, htb, ceilings)
+            prev = current
+        (STATE/'ready').touch()
+        time.sleep(old[0]['interval'])
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['clear']:
+        clear()
+    elif sys.argv[1:] == ['check']:
+        (_, ports), capped = plan()
+        print('HQ_CONFIG_OK accounts', len(ports), 'legacy caps', capped)
+    elif sys.argv[1:] == ['probe']:
+        from metrics import sample
+        require([dev['ifname'] for dev in json.loads(sp.check_output(['ip','-j','link']))] == ['lo'], 'Expected isolated network')
+        (cfg, ports), _ = plan()
+        with tempfile.TemporaryDirectory() as folder:
+            STATE = Path(folder)
+            try:
+                old = update(None, cfg, ports)
+                sample(STATE, ports, {}, tc, leaf)
+                update(old, cfg, [])
+            finally:
+                clear()
+            require(roots()[0]['kind'] == 'noqueue', 'Rollback check failed')
+    elif sys.argv[1:] == ['serve']:
+        serve()
+    else:
+        sys.exit('check | serve | clear')
