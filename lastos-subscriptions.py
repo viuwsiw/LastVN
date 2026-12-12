@@ -38,7 +38,7 @@ NAME = "LastVN: Германия 🇩🇪" if CENTRAL_DE else "LastVN: перв�
 SPLIT_LABEL = "LastVN | 🇷🇺 → 🇳🇱 XHTTP Split"
 DE_ONLY = CENTRAL_DE and Path("/etc/lastvn-de-splits").is_file()
 EXTERNAL = Path("/etc/lastvn-de-external.txt")
-EXTERNAL_LABELS = ("LastVN | RU обход 1", "LastVN | RU обход 2")
+EXTERNAL_LABELS = ("LastVN | 🏳️ RU обход 1", "LastVN | 🏳️ RU обход 2")
 DE_DIRECT = ("92.243.74.67", 443)
 NL_ENTRY = ("213.108.21.54", 443)
 DE_ENTRY = ("92.243.74.67", 19445)
@@ -761,11 +761,16 @@ def external_link(raw, index):
     return value + "#" + quote(EXTERNAL_LABELS[index], safe="")
 
 
-def install_external():
+def install_external(*, rename=False):
     if not CENTRAL_DE or not Path("/root/lastvn-de.done").exists():
         raise ValueError("Run on central DE only")
-    links = [external_link(getpass.getpass(prompt), i)
-             for i, prompt in enumerate(("VLESS: ", "Trojan: "))]
+    if rename:
+        raw = EXTERNAL.read_text().splitlines()
+        if len(raw) != len(EXTERNAL_LABELS):
+            raise ValueError("Expected two external profiles")
+    else:
+        raw = [getpass.getpass(prompt) for prompt in ("VLESS: ", "Trojan: ")]
+    links = [external_link(value, i) for i, value in enumerate(raw)]
     target = Path("/usr/local/sbin/lastos-subscriptions")
     old = target.read_text()
     previous = EXTERNAL.read_text() if EXTERNAL.exists() else None
@@ -804,7 +809,7 @@ SERVICE = "lastvn-subscription.service"
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        actions = {"external": install_external, "install": install, "transports": install_transports, "refresh-cert": sync_certificate}
+        actions = {"rename-external": lambda: install_external(rename=True), "external": install_external, "install": install, "transports": install_transports, "refresh-cert": sync_certificate}
         if args == ["serve"]:
             serve()
         elif len(args) == 1 and args[0] in actions and os.geteuid() == 0:
