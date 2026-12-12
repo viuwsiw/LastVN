@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 import time
 import socket
-import http.client
 
 BASE = Path(__file__).resolve().parent
 DATA = BASE / "data"
@@ -111,7 +110,7 @@ def rollback():
 def preflight():
     if DONE.exists() or BUSY.exists() or STAGE["DIRECT"].joinpath("role").read_text().strip() != "de":
         raise RuntimeError("Check DE role or previous migration")
-    for path in ("/usr/local/etc/xray/lastvn.tokens", "/var/www/lastvn/sub",
+    for path in ("/root/lastvn-de-links.tsv", "/usr/local/etc/xray/lastvn.tokens", "/var/www/lastvn/sub",
                  "/var/lib/lastos-limits", "/var/lib/private/lastos-limits",
                  "/var/lib/lastvn-mail", "/var/lib/private/lastvn-mail"):
         if os.path.lexists(path):
@@ -140,11 +139,14 @@ def preflight():
 def install_files():
     profile = source("/etc/lastvn-ws/profile.tsv").read_text().strip().split("\t")
     old_host, port, user, path = profile
-    if port != "19443":
+    if not port.isdecimal() or not 1 <= int(port) <= 65535:
         raise ValueError("Unexpected subscription port")
-    write("/etc/lastvn-ws/profile.tsv", f"{HOST}\t{port}\t{user}\t{path}\n")
+    write("/etc/lastvn-ws/profile.tsv", f"{HOST}\t19443\t{user}\t{path}\n")
     nginx = "/etc/nginx/conf.d/lastvn-ws.conf"
     site = source(nginx).read_text().replace(old_host, HOST)
+    site, matched = re.subn(rf"(?m)^(\s*listen\s+(?:\[::\]:)?){port}(?=\s+ssl)", r"\g<1>19443", site)
+    if not matched:
+        raise RuntimeError("Cannot map NL HTTPS listener to DE")
     site = re.sub(r"(?m)^(\s*ssl_certificate\s+)[^;]+;", r"\g<1>/etc/letsencrypt/live/lastvn-direct-ws/fullchain.pem;", site)
     site = re.sub(r"(?m)^(\s*ssl_certificate_key\s+)[^;]+;", r"\g<1>/etc/letsencrypt/live/lastvn-direct-ws/privkey.pem;", site)
     site = re.sub(r"(?m)^\s*http2 on;\s*$", "", site)
@@ -186,7 +188,6 @@ def install_files():
     write("/usr/local/sbin/lastvn-central-ws", (BASE / "central-ws.py").read_bytes(), 0o755)
     if source("/etc/profile.d/lastos-vnc.sh").exists():
         copy("/etc/profile.d/lastos-vnc.sh", 0o644)
-    write("/root/lastvn-de-links.tsv", (DATA / "links.tsv").read_bytes())
     if not Path("/usr/local/bin/xray").exists():
         write("/usr/local/bin/xray", STAGE["XRAY"].read_bytes(), 0o755)
     for asset in ("geoip.dat", "geosite.dat"):
@@ -294,29 +295,6 @@ fi
     run("systemctl", "start", "lastvn-central-ws.service")
 
 
-def verify():
-    count = 0
-    for line in (DATA / "links.tsv").read_text().splitlines():
-        _, url = line.split("\t")
-        path = STAGE["urlsplit"](url).path
-        for accept in ("text/html", "text/plain"):
-            conn = http.client.HTTPSConnection(HOST, 19443, timeout=8)
-            try:
-                conn.request("GET", path, headers={"Accept":accept})
-                res = conn.getresponse()
-                body = res.read().decode()
-                if res.status != 200 or "213.108.21.54" in body or "🇳🇱" in body:
-                    raise RuntimeError("Unexpected subscription response")
-                if accept == "text/plain" and "@92.243.74.67:443?" not in body:
-                    raise RuntimeError("Missing German XHTTP")
-                if accept == "text/html" and "Германия" not in body:
-                    raise RuntimeError("Missing German account card")
-            finally:
-                conn.close()
-        count += 1
-    print("DE_HTTPS_OK", count)
-
-
 def main():
     os.umask(0o022)
     preflight()
@@ -327,7 +305,8 @@ def main():
         cfg, url = install_files()
         services()
         STAGE["probe_exit"](cfg, url)
-        verify()
+        runpy.run_path(str(BASE / "export-de.py"))["export"]()
+        installed.append(Path("/root/lastvn-de-links.tsv"))
         start("lastvn-central-ws.timer")
         if "lastvn-mail.service" in ACTIVE:
             start("lastvn-mail.service")

@@ -84,6 +84,7 @@ def convert(root, host, tokens):
     if settings.exists():
         data = read_config(settings)
         data["hostname"] = host
+        data["tls_port"] = 19443
         settings.write_text(json.dumps(data))
     profiles = root / "var/www/lastvn/sub"
     policy = root / "etc/lastos-limits.json"

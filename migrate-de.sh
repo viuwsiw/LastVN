@@ -12,10 +12,12 @@ de() {
 status=$(de 'test "$(cat /etc/lastvn-direct-ws/role)" = de || exit 1
 if test -f /root/lastvn-de.done; then echo done; else echo ready; fi')
 if [[ $status = done ]]; then
-    echo "DE already installed. Check /root/lastvn-de.done on DE."
+    de 'flock -w 30 /run/lock/lastos-admin.lock python3 -' < core-routing/export-de.py
     exit 0
 fi
 [[ $status = ready ]]
+de 'if test -f /root/lastvn-de.busy; then echo DE_MIGRATION_BUSY; exit 1; fi'
+echo DE_MIGRATION_START
 work=$(mktemp -d /root/lastvn-transfer.XXXXXXXX)
 paused=()
 finish() {
@@ -49,8 +51,8 @@ runpy.run_path("lastvn-de.py")["snapshot"](Path("/"),Path(sys.argv[1]))
 PY
 systemctl list-units --plain --no-legend --state=active --type=service | awk '{print $1}' > "$work/active"
 printf '%s\n' "${paused[@]}" >> "$work/active"
-cp core-routing/{activate-ru6,stage-de,central-ws,cutover-de}.py lastos-subscriptions.py "$work/"
-tar -C "$work" -czf "$work/payload" data active activate-ru6.py stage-de.py central-ws.py cutover-de.py lastos-subscriptions.py
+cp core-routing/{activate-ru6,stage-de,central-ws,export-de,cutover-de}.py lastos-subscriptions.py "$work/"
+tar -C "$work" -czf "$work/payload" data active activate-ru6.py stage-de.py central-ws.py export-de.py cutover-de.py lastos-subscriptions.py
 hash=$(sha256sum "$work/payload" | cut -d' ' -f1)
 de "set -eu
 umask 077
