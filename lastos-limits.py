@@ -407,6 +407,7 @@ class Meter:
         self.quota = settings["quota"]
         self.rate = settings["mbps"] * 1_000_000 / 8
         self.blocked = settings.get("blocked", False)
+        self.next_send = 0.0
         self.policy_changed.set()
         if self.blocked:
             for task in self.connections:
@@ -418,8 +419,9 @@ class Meter:
             self.used = self.saved = self.uploaded = self.saved_uploaded = 0
 
     async def download(self, reader, writer):
+        clock = asyncio.get_running_loop().time
         while True:
-            chunk = await reader.read(65536)
+            chunk = await reader.read(131072 if not self.rate or self.rate >= 37500000 else 65536)
             if not chunk:
                 return
             async with self.lock:
@@ -432,10 +434,23 @@ class Meter:
                         return
                     if not self.rate:
                         break
+                    # Share one timeline across streams. Recover timer rounding
+                    # but never accumulate more than 2 ms of idle credit.
+                    now = clock()
+                    start = self.next_send
+                    if start < now - 0.002:
+                        start = now
+                    deadline = start + len(allowed) / self.rate
+                    if deadline <= now:
+                        self.next_send = deadline
+                        break
                     self.policy_changed.clear()
                     try:
-                        await asyncio.wait_for(self.policy_changed.wait(), len(allowed) / self.rate)
+                        await asyncio.wait_for(self.policy_changed.wait(), deadline - now)
                     except asyncio.TimeoutError:
+                        if self.policy_changed.is_set():
+                            continue
+                        self.next_send = deadline
                         break
                 chunk = allowed
                 self.used += len(chunk)
@@ -477,7 +492,7 @@ class Meter:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def upload(self, reader, writer):
-        while chunk := await reader.read(65536):
+        while chunk := await reader.read(131072):
             writer.write(chunk)
             self.uploaded += len(chunk)
             await writer.drain()
