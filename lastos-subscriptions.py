@@ -34,6 +34,8 @@ CENTRAL_DE = Path("/etc/lastvn-central-de").is_file()
 FLAG = "🇩🇪" if CENTRAL_DE else "🇳🇱"
 NAME = "LastVN: Германия 🇩🇪" if CENTRAL_DE else "LastVN: первый, нидерландский 🇳🇱"
 SPLIT_LABEL = "LastVN | 🇷🇺 → 🇳🇱 XHTTP Split"
+DE_ONLY = CENTRAL_DE and Path("/etc/lastvn-de-splits").is_file()
+DE_DIRECT = ("92.243.74.67", 443)
 NL_ENTRY = ("213.108.21.54", 443)
 DE_ENTRY = ("92.243.74.67", 19445)
 RU_ENTRY = ("193.233.250.22", 19444)
@@ -127,7 +129,11 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
         usage_detail = "Лимит объёма не задан" if not quota else "Данные счётчика пока недоступны"
         usage_bar = ""
     transports = ""
-    if has_transports:
+    if DE_ONLY:
+        transports = """<section class="profiles"><h2>Профили VLESS</h2>
+<ul><li>WebSocket ⚡</li><li>TCP + REALITY</li><li>gRPC</li></ul>
+<h2>Split · Download | Upload</h2><ul><li>🇷🇺 RU | 🇩🇪 DE</li><li>🇩🇪 DE | 🇷🇺 RU</li></ul></section>"""
+    elif has_transports:
         transports = f"""<section class="profiles"><h2>Профили VLESS</h2>
 <ul><li>XHTTP + REALITY</li><li>TCP + REALITY</li><li>WebSocket + TLS</li>
 <li>gRPC + TLS</li><li>Hysteria + TLS</li></ul>
@@ -291,10 +297,10 @@ def label_direct(line):
     return url._replace(fragment=quote("LastVN | " + FLAG + " " + transport, safe="")).geturl()
 
 
-def subscription_variant(lines, entry, download, label):
+def subscription_variant(lines, entry, download, label, source=NL_ENTRY):
     for line in lines:
         url = urlsplit(line)
-        if url.scheme != "vless" or (url.hostname, url.port or 443) != NL_ENTRY:
+        if url.scheme != "vless" or (url.hostname, url.port or 443) != source:
             continue
         params = dict(parse_qs(url.query, keep_blank_values=True))
         if (params.get("type") not in (["xhttp"], ["splithttp"]) or params.get("security") != ["reality"]
@@ -321,6 +327,17 @@ def branded_profile(data, split, settings, token=None):
         document["remarks"] = "LastVN | 🇳🇱 XHTTP Split"
         return json.dumps(document, ensure_ascii=False).encode()
     original = decoded_profiles(data)
+    if DE_ONLY:
+        tcp, ws, grpc = transport_links(direct_profile(data), settings)
+        links = [ws, tcp, grpc]
+        for down, up, countries in ((RU_ENTRY, DE_DIRECT, "🇷🇺 RU | 🇩🇪 DE"),
+                                    (DE_DIRECT, RU_ENTRY, "🇩🇪 DE | 🇷🇺 RU")):
+            label = f"LastVN | {countries} Split (Download | Upload)"
+            link = subscription_variant(original, up, down, label, source=DE_DIRECT)
+            if not link:
+                raise ValueError("Missing DE XHTTP source")
+            links.append(link)
+        return base64.b64encode("\n".join(links).encode())
     links = [label_direct(line) for line in original]
     if settings:
         links.extend(transport_links(direct_profile(data), settings))
@@ -406,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         settings = json.loads(TRANSPORTS.read_text()) if TRANSPORTS.is_file() and not split else {}
         if location.query == "format=hysteria":
-            if not settings:
+            if DE_ONLY or not settings:
                 self.answer(404, b"Not found", "text/plain")
                 return
             try:
@@ -434,6 +451,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             profile = branded_profile(profile, split, settings, token)
         except (ValueError, TypeError, KeyError, StopIteration, UnicodeError, binascii.Error):
+            if DE_ONLY:
+                self.answer(503, b"Profile unavailable", "text/plain")
+                return
             # Keep nonstandard legacy profiles importable.
             pass
         metadata = app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split="LastVN | 🇳🇱 XHTTP Split" if split else None)
