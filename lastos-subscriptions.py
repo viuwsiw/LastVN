@@ -618,6 +618,7 @@ def nginx_transports(config, settings):
     }}
     location ^~ /{settings['grpc']}/ {{
         grpc_pass grpc://127.0.0.1:{GRPC_LOCAL};
+        client_max_body_size 0;
         grpc_read_timeout 300s;
         grpc_send_timeout 300s;
     }}
