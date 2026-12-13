@@ -1,0 +1,10 @@
+[Unit]
+Description=LastOS restricted Telegram approvals
+Requires=lastvn-manager.socket
+After=lastvn-manager.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -EsB /opt/lastvn-portal/manager_service.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+Restart=on-failure

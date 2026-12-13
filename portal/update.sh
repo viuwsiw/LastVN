@@ -11,7 +11,7 @@ backup=$(mktemp -d /root/lastvn-web.XXXXXXXX)
 sub=/usr/local/sbin/lastos-subscriptions
 cp -p "$sub" "$backup/lastos-subscriptions"
 python3 -B -c 'import install as i; i.upgrade(i.SUB.read_text())'
-files=(portal.py postbox.py delivery.py health.py sync.py monitor.py telegram_bot.py index.html)
+files=(portal.py postbox.py delivery.py health.py sync.py monitor.py telegram_bot.py manager.py index.html)
 for file in "${files[@]}"; do
     if [[ -f $app/$file ]]; then cp -p "$app/$file" "$backup/"; fi
 done

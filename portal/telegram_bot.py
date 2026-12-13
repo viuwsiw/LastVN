@@ -1,4 +1,5 @@
 """Private Telegram conversations only. No incoming network listener."""
+import manager
 import hashlib
 import hmac
 import http.client
@@ -133,7 +134,7 @@ def handle(a,db,update):
     chat = msg.get('chat',{})
     if not uid or chat.get('type')!='private' or chat.get('id')!=uid:
         return
-    action = cb.get('data') if cb else msg.get('text','').split('@')[0].strip()
+    action = cb.get('data') if cb else msg.get('text','').strip()
     if cb:
         call(token,'answerCallbackQuery',callback_query=cb['id'])
     admin = False
@@ -142,7 +143,15 @@ def handle(a,db,update):
     try:
         admin = authorized(a,db,uid)
         if admin:
-            buttons = [[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Пользователи','users'),('↻ Обновить',action if action in ('users','nodes') else 'live')]]+buttons
+            output = manager.menu(a,uid,action,bool(cb))
+            if output:
+                text, rows = output
+                if text is not None:
+                    keyboard = [[dict(text=t,callback_data=v) for t,v in row] for row in rows]
+                    call(token,'sendMessage',chat_id=uid,text=text,protect_content=True,
+                         link_preview_options={'is_disabled':True},reply_markup=dict(inline_keyboard=keyboard))
+                return
+            buttons = [[('⚙ LastOS · Управление','m:list')],[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Пользователи','users'),('↻ Обновить',action if action in ('users','nodes') else 'live')]]+buttons
         if action=='/id':
             text = 'Ваш Telegram ID — '+str(uid)
         elif action in ('code','/code','/start verify'):

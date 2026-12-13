@@ -1,0 +1,12 @@
+[Unit]
+Description=LastOS local confirmation socket
+
+[Socket]
+ListenStream=/run/lastvn-manager.sock
+SocketUser=root
+SocketGroup=lastvn-portal
+SocketMode=0660
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
