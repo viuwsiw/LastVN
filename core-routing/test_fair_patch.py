@@ -22,7 +22,7 @@ SOURCE = """class Meter:
 
 class FairPatch(unittest.TestCase):
     def test_only_read_changes(self):
-        for size in ('65536','131072 if not self.rate or self.rate >= 37500000 else 65536'):
+        for size in ('65536','262144 if not self.rate else 65536','65536 if self.rate else 262144','131072 if not self.rate or self.rate >= 37500000 else 65536'):
             before = SOURCE.replace('65536',size)
             after = patch(before)
             self.assertEqual(patch(after),after)
@@ -32,6 +32,6 @@ class FairPatch(unittest.TestCase):
             self.assertIn('self.custom_flush()',after)
 
     def test_reject(self):
-        for old,new in [('65536','custom()'),('self.lock','other'),('self.used','other'),
+        for old,new in [('65536','custom()'),('65536','262144 if self.rate else custom()'),('self.lock','other'),('self.used','other'),
                         ('120','60'),('reader.read','reader.readexactly')]:
             self.assertRaises(ValueError,patch,SOURCE.replace(old,new))

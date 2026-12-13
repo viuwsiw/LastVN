@@ -36,7 +36,12 @@ def patch(source):
     bound = 'max(256, int(self.rate * 0.002))'
     if size.startswith('min(') and bound in size:
         return source
-    if not (isinstance(arg,ast.Constant) and type(arg.value) is int and 4096 <= arg.value <= 262144
+    # Legacy installations select the chunk size conditionally. Keep the
+    # condition intact and cap only its bounded integer result.
+    legacy = (isinstance(arg,ast.IfExp)
+              and all(isinstance(branch,ast.Constant) and type(branch.value) is int
+                      and branch.value in (65536,262144) for branch in (arg.body,arg.orelse)))
+    if not (legacy or isinstance(arg,ast.Constant) and type(arg.value) is int and 4096 <= arg.value <= 262144
             or size=='131072 if not self.rate or self.rate >= 37500000 else 65536'):
         raise ValueError('Unexpected read size')
     if arg.lineno!=arg.end_lineno:
