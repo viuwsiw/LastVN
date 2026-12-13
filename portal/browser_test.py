@@ -34,10 +34,15 @@ def main(tmp):
     env.update(CENTRAL_DE=True,DE_ONLY=True,NAME='LastVN: Германия 🇩🇪')
     def route(r):
         if r.request.url==a.HOST+'/account/':
+            packet=json.loads(r.request.post_data_buffer)
+            assert packet['op'] not in a.auth_box.OPS
+            assert b'test-password' not in r.request.post_data_buffer
+            if packet['op']=='sealed':
+                assert set(packet)=={'op','jwe'} and len(packet['jwe'].split('.'))==5
             c=http.client.HTTPConnection('localhost')
             c.sock=socket.socket(socket.AF_UNIX)
             c.sock.connect(sock)
-            c.request('POST','/account/',r.request.post_data_buffer,headers={k:v for k,v in r.request.all_headers().items() if k in ('cookie','origin','content-type')})
+            c.request('POST','/account/',r.request.post_data_buffer,headers={'X-Real-IP':'92.243.74.67',**{k:v for k,v in r.request.all_headers().items() if k in ('cookie','origin','content-type','user-agent')}})
             response=c.getresponse()
             r.fulfill(status=response.status,headers=dict(response.getheaders()),body=response.read())
             c.close()
@@ -61,6 +66,7 @@ def main(tmp):
             p.locator('[data-go='+dest+']').click()
         def resend():
             button=p.locator('[data-go=resend]')
+            assert p.locator('#panel [role=status]').inner_text()=='Код отправлен на почту'
             assert button.is_disabled()
             count=len(codes)
             # Advance the client cooldown and expire only the fixture's rate limits.
@@ -68,7 +74,8 @@ def main(tmp):
                 db.execute('DELETE FROM limits')
             p.evaluate('()=>{const before=Date.now; Date.now=()=>before()+61000}')
             button.click()
-            p.get_by_text('Новый код запрошен.',exact=False).wait_for()
+            button.filter(has_text="·").wait_for()
+            p.get_by_text('Код отправлен на почту',exact=True).wait_for()
             assert button.is_disabled() and len(codes)==count+1
         def screen(name):
             p.wait_for_timeout(200)
@@ -181,6 +188,24 @@ def main(tmp):
         a.monitor.STATS.write_text(json.dumps(dict(stamp=int(a.time.time()),rx=851,tx=720,link=25000,pool=24000,active=1,connections=14,connected=1,cpu=27,ram=48)))
         go('admin')
         p.locator('#monitor meter').first.wait_for()
+        p.locator('.web-stats tbody tr').first.wait_for()
+        assert p.locator('.web-stats tbody tr').count()==7
+        go('visits')
+        p.get_by_text('Включить приём данных',exact=True).click()
+        p.get_by_text('Отключить приём данных',exact=True).wait_for()
+        p.goto(a.HOST+'/#top')
+        p.locator('#netRefresh').click()
+        p.locator('#sendConnection').wait_for()
+        assert p.locator('#netIp').inner_text()=='92.243.74.67'
+        p.locator('#sendConnection').click()
+        p.get_by_text('Данные отправлены администратору.',exact=True).wait_for()
+        p.goto(a.HOST+'/#account')
+        go('admin')
+        go('visits')
+        p.locator('#visits summary').click()
+        assert '92.243.74.67' in p.locator('#visits').inner_text()
+        go('admin')
+        p.locator('.web-stats').wait_for()
         screen('admin')
         p.set_viewport_size(dict(width=390,height=844))
         assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')

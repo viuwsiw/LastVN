@@ -5,13 +5,14 @@ app=/opt/lastvn-portal
 [[ $EUID == 0 && -f /etc/lastvn-central-de && -f $app/portal.py ]] || { echo DE_PORTAL_REQUIRED; exit 1; }
 exec 9>/run/lock/lastos-admin.lock
 flock -n 9 || exit 1
+python3 -B -c 'import auth_box'
 python3 -B build.py
 python3 -B test.py >/dev/null
 backup=$(mktemp -d /root/lastvn-web.XXXXXXXX)
 sub=/usr/local/sbin/lastos-subscriptions
 cp -p "$sub" "$backup/lastos-subscriptions"
 python3 -B -c 'import install as i; i.upgrade(i.SUB.read_text())'
-files=(portal.py postbox.py delivery.py health.py sync.py monitor.py telegram_bot.py manager.py index.html)
+files=(portal.py visits.py auth_box.py postbox.py delivery.py health.py sync.py monitor.py telegram_bot.py manager.py index.html)
 for file in "${files[@]}"; do
     if [[ -f $app/$file ]]; then cp -p "$app/$file" "$backup/"; fi
 done
@@ -25,6 +26,9 @@ rollback(){
     systemctl restart lastvn-data lastvn-portal
     echo PORTAL_UPDATE_ROLLED_BACK
 }
+if [[ ! -s $app/city.mmdb || ! -d $app/maxminddb ]]; then
+    python3 -B -c 'import geo_data,install; geo_data.install(install.APP)'
+fi
 trap rollback EXIT
 trap 'exit 1' INT TERM
 for file in "${files[@]}"; do

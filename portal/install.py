@@ -185,7 +185,9 @@ def install():
     try:
         APP.mkdir()
         APP.chmod(0o755)
-        for file in ('portal.py','postbox.py','delivery.py','health.py','telegram_bot.py','manager.py','monitor.py','sync.py','index.html','install.py'):
+        import geo_data, auth_box
+        geo_data.install(APP)
+        for file in ('portal.py','visits.py','auth_box.py','postbox.py','delivery.py','health.py','telegram_bot.py','manager.py','monitor.py','sync.py','index.html','install.py'):
             run('install','-m','644',str(HERE/file),str(APP/file))
         for unit in SERVICES:
             run('install','-m','644',str(HERE/unit),str(UNITS/unit))

@@ -125,6 +125,8 @@ class Tests(unittest.TestCase):
         self.api('tgbind',password=self.pw,code=a.tg.issue(a,self.db,123))
         self.assertTrue(self.api('me')['admin'])
         self.assertEqual(self.api('admin')['total'],1)
+        self.assertTrue(self.api('visits',action='on')['enabled'])
+        self.assertFalse(self.api('visits',action='off')['enabled'])
         self.assertNotIn(self.token,json.dumps(self.api('admin')))
         with patch.object(a.tg,'call') as call:
             msg=dict(chat=dict(type='private',id=123),text='/start',**{'from':dict(id=123)})
@@ -222,6 +224,53 @@ class Tests(unittest.TestCase):
         self.assertIn('Моя подписка',card)
         self.assertNotIn('href="https://92-243-74-67.sslip.io/"',card)
         self.assertIn('href="https://lastvn.ru/"',card)
+
+    def test_mail_feedback(self):
+        form=dict(login='sample',email=self.mail,password=self.pw)
+        r=self.api('register',**form)
+        self.assertEqual(r['message'],'Код отправлен на почту')
+        code=self.sent[-1][-1]
+        with self.db:
+            self.db.execute('DELETE FROM limits')
+        with patch.object(a,'send',side_effect=TimeoutError):
+            self.assertRaisesRegex(a.Problem,'Сервис авторизации не отвечает',self.api,'register',**form)
+        self.api('register',**form,challenge=r['challenge'],code=code)
+
+    def test_connections(self):
+        self.assertRaises(a.Problem,self.api,'visits',action='on')
+        self.assertRaises(a.Problem,self.api,'share_connection',consent='yes')
+        from unittest.mock import Mock
+        reader=Mock()
+        reader.get.return_value={'country':{'iso_code':'DE','names':{'ru':'Германия'}},'city':{'names':{'en':'Frankfurt'}}}
+        with patch.object(a.visits,'reader',reader):
+            def hit(**data):
+                return a.run(self.db,data,'','::ffff:92.243.74.67','Demo UA')[0]
+            self.assertEqual(hit(op='connection',ip='1.2.3.4')['ip'],'92.243.74.67')
+            self.assertRaises(a.Problem,hit,op='share_connection',consent='yes')
+            self.assertFalse(a.visits.describe('127.0.0.1')['ip'])
+            self.assertEqual(a.visits.describe('2606:4700:4700::1111')['cc'],'DE')
+            self.assertFalse(a.visits.admin(self.db,{},a.check)['rows'])
+            a.visits.admin(self.db,{'action':'on'},a.check)
+            self.assertRaises(a.Problem,hit,op='share_connection')
+            hit(op='share_connection',model='Pixel',device='Android',consent='yes',ua='wrong')
+            row=a.visits.admin(self.db,{},a.check)['rows'][0]
+            self.assertEqual((row['ua'],row['country'],row['city'],row['model']),('Demo UA','Германия','Frankfurt','Pixel'))
+            with patch.object(a.visits.time,'time',return_value=row['ts']+7*86400+1):
+                self.assertFalse(a.visits.admin(self.db,{},a.check)['rows'])
+
+    def test_site_stats(self):
+        for delta in [0,20,90,1895]:
+            with patch.object(a.time,'time',return_value=1800000000+delta):
+                self.api('presence',browser='a'*32)
+        self.api('presence',browser='b'*32)
+        self.assertEqual(a.visits.stats(self.db)['total'],3)
+        self.assertRaises(a.Problem,self.api,'presence',browser='invalid')
+        self.begin()
+        self.api('logout')
+        self.api('login',login='old',password=self.pw)
+        stats=a.visits.stats(self.db)
+        self.assertEqual((stats['accounts'],stats['logins']),(1,2))
+        self.assertRaises(a.Problem,self.api,'visits',action='clear')
 
     def test_site(self):
         site=install.nginx('server {\n    location = / { return 200 "old"; }\n    location / { return 404; }\n}')

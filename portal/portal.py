@@ -1,6 +1,8 @@
 """LastVN account service. Only nginx can reach the Unix socket."""
 import sys
 import monitor
+import visits
+import auth_box
 import telegram_bot as tg
 import hashlib
 import hmac
@@ -69,7 +71,7 @@ def init():
         CREATE TABLE IF NOT EXISTS challenges(id TEXT PRIMARY KEY, purpose TEXT, name TEXT,
           mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
         CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
-        '''+tg.schema)
+        '''+tg.schema+visits.SCHEMA)
 
 
 def catalog():
@@ -110,6 +112,7 @@ def throttle(db, key, count, seconds):
 
 
 def session(db, name):
+    visits.signed(db,name)
     key = secrets.token_urlsafe(32)
     db.execute('INSERT INTO sessions VALUES(?,?,?)',(digest(key),name,int(time.time())+43200))
     return {'screen':'profile'},key
@@ -119,8 +122,16 @@ def dashboard():
     return monitor.report(catalog(),health.snapshot())
 
 
-def run(db, form, cookie, ip):
+def run(db, form, cookie, ip, ua=''):
     op = form.get('op','')
+    if op=='auth_key':
+        throttle(db,'auth-key:'+ip,60,60)
+        return auth_box.issue(cookie),None
+    if op=='presence':
+        visits.presence(db,form.get('browser',''),check)
+        return {'ok':True},None
+    if op in ('connection','share_connection'):
+        return visits.public(db,form,ip,ua,check,throttle),None
     if op=='status':
         return health.snapshot(),None
     now = int(time.time())
@@ -132,11 +143,13 @@ def run(db, form, cookie, ip):
         for table in ('sessions','challenges'):
             db.execute(f'DELETE FROM {table} WHERE expires<=?',(now,))
     me = db.execute('SELECT users.* FROM sessions JOIN users USING(name) WHERE id=?',(sid,)).fetchone()
-    if op=='admin':
+    if op in ('admin','visits'):
         row = db.execute('SELECT uid FROM tg_admin WHERE sid=? AND expires>?',(sid,time.time())).fetchone()
         check(me and me['name']==tg.ADMIN and row and tg.authorized(sys.modules[__name__],db,row[0]),
               'Для просмотра повторно подтвердите вход через Telegram.')
-        return dashboard(),None
+        if op=='visits':
+            return visits.admin(db,form,check),None
+        return dict(dashboard(),web=visits.stats(db)),None
     if op=='logout':
         with db:
             db.execute('DELETE FROM sessions WHERE id=?',(sid,))
@@ -231,17 +244,16 @@ def run(db, form, cookie, ip):
         token = secrets.token_urlsafe(32)
         code = f'{secrets.randbelow(1000000):06}'
         if mail:
-            with db:
-                db.execute('DELETE FROM challenges WHERE purpose=? AND name=?',(op,name))
-                db.execute('INSERT INTO challenges VALUES(?,?,?,?,?,?,5,?)',
-                           (digest(token),op,name,mail,digest(token+code),now+600,scope))
             try:
                 send(mail,op,code)
             except Exception:
-                with db:
-                    db.execute('DELETE FROM challenges WHERE id=?',(digest(token),))
-                raise
-        return {'screen':'verify','challenge':token},None
+                raise Problem('Сервис авторизации не отвечает') from None
+            with db:
+                db.execute('DELETE FROM challenges WHERE purpose=? AND name=?',(op,name))
+                db.execute('INSERT INTO challenges VALUES(?,?,?,?,?,?,5,?)',
+                           (digest(token),op,name,mail,digest(token+code),int(time.time())+600,scope))
+        # Keep reset responses indistinguishable for unknown and unbound logins.
+        return {'screen':'verify','challenge':token,'message':'Код отправлен на почту'},None
     row = db.execute('SELECT * FROM challenges WHERE id=? AND purpose=? AND name=? AND mail=? AND scope=?',
                      (digest(challenge),op,name,mail,scope)).fetchone()
     check(row and row['tries']>0,EXPIRED)
@@ -273,7 +285,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         key = None
         try:
-            check(self.path=='/account/' and self.headers.get('Origin') in (HOST,HOST+':19443')
+            check(self.path=='/account/' and self.headers.get('Origin') in (HOST,HOST+':19443','https://lastvn.ru','https://lastvn.ru:19443')
+                  and self.headers.get('Sec-Fetch-Site','same-origin')=='same-origin'
                   and self.headers.get_content_type()=='application/json')
             size = int(self.headers.get('Content-Length','0'))
             check(0<size<=4096)
@@ -282,7 +295,13 @@ class Handler(BaseHTTPRequestHandler):
             cookies = SimpleCookie(self.headers.get('Cookie',''))
             cookie = cookies[COOKIE].value if COOKIE in cookies else ''
             with LOCK, closing(connect()) as db:
-                result,key = run(db,data,cookie,self.headers.get('X-Real-IP','local'))
+                check(data.get('op') not in auth_box.OPS,'Обновите страницу для защищённого входа.')
+                if data.get('op')=='sealed':
+                    try:
+                        data=auth_box.unwrap(data['jwe'],cookie)
+                    except Exception:
+                        raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
+                result,key = run(db,data,cookie,self.headers.get('X-Real-IP','local'),self.headers.get('User-Agent',''))
             status = 200
         except Problem as exc:
             status,result = 400,{'error':str(exc)}
@@ -293,6 +312,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type','application/json; charset=utf-8')
         self.send_header('Cache-Control','no-store')
+        self.send_header('Strict-Transport-Security','max-age=86400')
+        self.send_header('X-Content-Type-Options','nosniff')
         if key is not None:
             self.send_header('Set-Cookie',f'{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={43200 if key else 0}')
         self.send_header('Content-Length',str(len(body)))
@@ -307,6 +328,7 @@ class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
 
 if __name__=='__main__':
     init()
+    visits.start_cleanup(connect)
     health.start()
     tg.start(sys.modules[__name__])
     path = Path('/run/lastvn-portal/http.sock')
