@@ -45,3 +45,9 @@ WireGuard маршрутизирует только внутренний IPv4 в
 * UDP/TCP счётчики ядра общесистемные. Рост не доказывает источник проблемы. Счётчики rx/tx относятся к lv-ru6.
 
 `bash core-routing/duplex.sh check` воспроизводит полузакрытие TCP на двух клиентах loopback без изменения служб. `bash core-routing/duplex.sh apply` применяет точечную правку только после воспроизведения ошибки на исходном коде и успешного теста исправленного файла. Перезапуск lastos-limits прерывает проходящие через него соединения. Сценарий не меняет правила маршрутизации, подписки или квоты. Откат при ошибке старта автоматический, вручную — `bash /root/lastvn-duplex-backup/duplex.sh rollback`. Результат тестов относится к счётчику, а не к прохождению XHTTP через WAN.
+
+### DE dual stack
+
+Run `python3 -B de_dual.py apply` as root on the migrated DE host. The installer checks Xray configs, local IPv4 fallback with concurrent IPv6, public HTTPS reachability for each family and current service state. A successful update restarts lastos-limits and xray, disconnecting existing sessions once. The direct outbound uses both address families for domain targets and starts the next TCP attempt after 200 ms when necessary. Literal destinations, RU routes and final block rules stay in place. The default IPv6-only list of DNS servers gains IPv4 resolvers from the same providers. Custom lists remain unchanged. No channel bonding, UDP duplication or client-side changes.
+
+Run `python3 -B tv_check.py` during playback for 60 s of host-wide counters. Socket counts cover TCP destination port 443 only, not client-specific measurements or proof of media delivery. Roll back with `python3 -B /root/lastvn-dualstack/de_dual.py rollback`. If settings have changed since installation the rollback refuses to overwrite them.
