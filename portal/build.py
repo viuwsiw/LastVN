@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+import base64, hashlib
 root=Path(__file__).parent
 read=lambda name:(root/name).read_text()
 s=read('base.html')
@@ -10,6 +11,19 @@ s=s.replace('<!--guide-->',read('guide.html'))
 faq=s[s.index('<section id="faq">'):s.index('<footer>')]
 sections=read('sections.html').replace('<!--FAQ-->',faq.replace('<h2>Вопросы</h2>',''))
 s=s.replace(faq,'</div>'+sections).replace('href="#faq"','href="#questions"')
-s=s.replace('</style>',read('ui.css')+read('guide.css')+'</style>')
 s=s.replace('</script>',read('ui.js')+read('guide.js')+'</script>')
+
+# Keep the static page self-contained on both TLS listeners.
+font = base64.b64encode((root/'M.woff2').read_bytes()).decode('ascii')
+face = '@font-face{font-family:M;src:url(data:font/woff2;base64,' + font + ') format("woff2");font-weight:200 800;font-display:swap}'
+styles = '\n'.join([face, read('base.css'), read('ui.css'), read('guide.css')])
+script, = re.findall(r'<script>(.*?)</script>', s, re.S)
+
+def source_hash(text):
+    return "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode('ascii') + "'"
+
+policy = (f"default-src 'none'; script-src {source_hash(script)}; style-src {source_hash(styles)}; "
+          "font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'")
+meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}"><meta name="referrer" content="no-referrer">'
+s = s.replace('<!--styles-->', meta + '<style>' + styles + '</style>')
 (root/'index.html').write_text(s)

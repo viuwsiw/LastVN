@@ -9,7 +9,7 @@ async function live(el){
   try{
    const d=await api({op:'admin'});
    if(!el.isConnected)return;
-   const val=(k,s='')=>d[k]==null?'—':d[k].toLocaleString('ru-RU')+s;
+   const val=(k,s='')=>!Number.isFinite(d[k])?'—':d[k].toLocaleString('ru-RU')+s;
    const row=(name,value,percent)=>'<div>'+name+'<b>'+value+'</b>'+(Number.isFinite(percent)?'<meter min="0" max="100" value="'+percent+'"></meter>':'')+'</div>';
    const nodes=Object.entries({de:'Германия',ru:'Россия',mail:'Авторизация'}).map(([k,n])=>'<span class="'+(d.nodes[k]===true?'up':d.nodes[k]===false?'down':'')+'">'+n+' · '+(d.nodes[k]===true?'OK':d.nodes[k]===false?'Сбой':'—')+'</span>').join('');
    el.innerHTML='<div class="signals">'+nodes+'</div><p>Канал DE · '+val('link',' Мбит/с')+' по настройке</p><div class="gauges">'+
@@ -104,8 +104,8 @@ function show(s,msg=''){
   data={};fields='<p id="user"></p>';
   if(user.admin!==undefined)fields+='<button class="pill" type="button" data-go="'+(user.admin?'admin':'tgunlock')+'">Обзор сервера →</button>';
   if(user.url){
-   fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
-  }else fields+='<p style="margin-top:18px">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram</a>';
+   fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',Number.isFinite(user.rate)&&user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
+  }else fields+='<p class="no-plan">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram</a>';
   links=(bot&&!user.telegram?jump('tgbind','Привязать Telegram'):'')+(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
  }
  box.innerHTML='<h2>'+title+'</h2><p>'+intro+'</p>'+fields+'<p role="status"></p>'+(ok?'<button class="pill" type="submit">'+ok+'</button>':'')+links;
@@ -139,7 +139,14 @@ function show(s,msg=''){
   }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false;button.textContent=original}
  }
 }
-async function refresh(){const r=await api({op:'me'});bot=/^[a-zA-Z0-9_]{5,32}$/.test(r.bot||'')?r.bot:'';user=r.login?r:null;enter.textContent='Личный кабинет'}
+async function refresh(){
+ const r=await api({op:'me'});
+ if(r.url&&!/^https:\/\/(?:92-243-74-67\.sslip\.io|lastvn\.ru)(?::19443)?\/sub\/[a-f0-9]{32}$/.test(r.url))
+  throw Error('Неверный адрес подписки.');
+ bot=/^[a-zA-Z0-9_]{5,32}$/.test(r.bot||'')?r.bot:'';
+ user=r.login?r:null;
+ enter.textContent='Личный кабинет'
+}
 async function openPage(s){
  if(s==='profile'){try{await refresh()}catch(e){show('login',e.message);return}if(!user)s='login'}
  show(s)

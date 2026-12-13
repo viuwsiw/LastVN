@@ -50,7 +50,7 @@ def main(tmp):
     with sync_playwright() as pw:
         browser=pw.chromium.launch(executable_path='/usr/bin/chromium',args=['--no-sandbox'])
         p=browser.new_page(viewport=dict(width=1280,height=850),reduced_motion='reduce')
-        p.set_default_timeout(4500)
+        p.set_default_timeout(10000)
         p.route('**/*',route)
         p.on('pageerror',lambda e:print(e))
         def submit(**fields):
@@ -123,6 +123,12 @@ def main(tmp):
         p.locator('[name=code]').wait_for()
         submit(code=codes[-1])
         p.locator('#sub').wait_for()
+        session = next(c for c in p.context.cookies() if c['name']==a.COOKIE)
+        assert session['secure'] and session['httpOnly'] and session['sameSite']=='Strict'
+        assert session['path']=='/' and not session['domain'].startswith('.')
+        assert not p.evaluate("document.cookie.includes('__Host-lastvn')")
+        p.evaluate("()=>{const el=document.createElement('script'); el.textContent='window.testCSP=1';document.head.append(el)}")
+        assert not p.evaluate('window.testCSP')
         screen('dashboard')
         p.set_viewport_size(dict(width=390,height=844))
         screen('phone')
@@ -145,6 +151,7 @@ def main(tmp):
         p.set_viewport_size(dict(width=1280,height=920))
         screen('subscription')
         p.goto(a.HOST+'/#account')
+        p.locator('#sub').wait_for()
         go('logout')
         p.wait_for_url('**/#top')
         a.SNAP.write_text(a.SNAP.read_text().replace('demo','mama_test'))

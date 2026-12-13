@@ -10,6 +10,8 @@ for %%P in (443 19443) do (
  call :check %%P DNS6 -6
  call :check %%P fixed6 -6 --resolve lastvn.ru:%%P:[2a0b:4140:4009::2]
 )
+echo HTTPS www.lastvn.ru
+curl.exe -q --noproxy "*" -sS --connect-timeout 4 --max-time 8 -o NUL -w "HTTP=%%{http_code} IP=%%{remote_ip} redirect=%%{redirect_url}\n" https://www.lastvn.ru/
 pause
 exit /b
 :check
