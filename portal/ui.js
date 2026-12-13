@@ -94,7 +94,7 @@ function show(s,msg=''){
  }else if(s==='offer'){
   links=(bot?jump('tgbind','Привязать Telegram'):'')+jump('bind','Привязать почту')+jump('profile','Позже')
  }else if(s==='verify'){
-  fields=field('code','Код из письма','text','one-time-code','inputmode="numeric" pattern="[0-9]{6}" maxlength="6"')+(data.op==='reset'?nextField:'');ok='Подтвердить';links=jump(data.op,'Запросить код заново')
+  fields=field('code','Код из письма','text','one-time-code','inputmode="numeric" pattern="[0-9]{6}" maxlength="6"')+(data.op==='reset'?nextField:'');ok='Подтвердить';links=jump('resend','Запросить код заново')+jump(data.op,'Изменить данные')
  }else if(s==='bind'||s==='reset'){
   fields=s==='bind'?emailField+passwordField:loginField;ok='Получить код';links=jump(s==='bind'?'profile':'login','Назад')
  }else if(s==='change'){
@@ -109,6 +109,7 @@ function show(s,msg=''){
   links=(bot&&!user.telegram?jump('tgbind','Привязать Telegram'):'')+(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
  }
  box.innerHTML='<h2>'+title+'</h2><p>'+intro+'</p>'+fields+'<p role="status"></p>'+(ok?'<button class="pill" type="submit">'+ok+'</button>':'')+links;
+ if(s==='verify')cooldown(box.querySelector('[data-go=resend]'));
  if(s==='admin')live(box.querySelector('#monitor'));
  if(s==='profile'){
   box.querySelector('#user').textContent=user.login+' · '+(user.email||'Почта не привязана')+(user.telegram?' · Telegram ✓':'');
@@ -127,6 +128,7 @@ function show(s,msg=''){
  box.onsubmit=async e=>{
   e.preventDefault();
   const values=Object.fromEntries(new FormData(box)),button=box.querySelector('[type=submit]');
+  if(!button||button.disabled)return;
   if(values.next&&values.next!==values.repeat){box.querySelector('[role=status]').textContent='Пароли не совпадают';return}
   delete values.repeat;button.disabled=true;const original=button.textContent;button.textContent='Подождите…';
   const form=s==='verify'?{...data,...values}:s==='activate'?{...data,...values,op:s}:{op:s,...values};
@@ -152,9 +154,41 @@ async function openPage(s){
  show(s)
 }
 
+function cooldown(button){
+ const until=Date.now()+60000;
+ function tick(){
+  if(!button.isConnected)return;
+  const left=Math.ceil((until-Date.now())/1000);
+  button.disabled=left>0;
+  button.textContent='Запросить код заново'+(left>0?' · '+left+' с':'');
+  if(left>0)setTimeout(tick,1000)
+ }
+ tick()
+}
+async function resend(button){
+ const submit=box.querySelector('[type=submit]');
+ if(button.disabled||!submit||submit.disabled||!['bind','reset','register'].includes(data.op))return;
+ const note=box.querySelector('[role=status]');
+ const {challenge,...original}=data;
+ button.disabled=submit.disabled=true;
+ note.textContent='Запрашиваем новый код…';
+ try{
+  const result=await api(original);
+  if(!button.isConnected||data.challenge!==challenge)return;
+  if(result.screen!=='verify'||!result.challenge)throw Error('Сервер не подтвердил повторный запрос.');
+  data={...original,challenge:result.challenge};
+  const code=box.querySelector('[name=code]');
+  code.value='';code.focus();
+  note.textContent='Новый код запрошен. Проверьте почту и папку «Спам».';
+  cooldown(button)
+ }catch(err){
+  if(button.isConnected){note.textContent=err.message;button.disabled=false}
+ }finally{submit.disabled=false}
+}
 modal.onclick=async e=>{
  const dest=e.target.dataset.go;
  if(!dest)return;
+ if(dest==='resend')return resend(e.target);
  try{
 
   if(dest==='copy'){

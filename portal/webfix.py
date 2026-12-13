@@ -3,8 +3,10 @@ import fcntl, hashlib, os, runpy, subprocess, sys, tempfile
 from pathlib import Path
 
 PAGE = Path('/opt/lastvn-portal/index.html')
-BACKUP = Path('/root/lastvn-webfix-075354ec.html')
+BACKUP = Path('/root/lastvn-webfix-resend.html')
 BASE = '075354ec85a272f6a27b16c80e7d688f91932955207fe97c6c8defe210c4d539'
+
+BASES = {BASE, 'd73688d32303458301bf7fe31992b2258fe94f6f6622644abff17d63121c737b'}
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -42,7 +44,7 @@ def install(undo):
     new = (source/'index.html').read_bytes()
     old = PAGE.read_bytes()
     if undo:
-        if old != new or digest(BACKUP.read_bytes()) != BASE:
+        if old != new or digest(BACKUP.read_bytes()) not in BASES:
             raise RuntimeError('Version mismatch')
         replace(BACKUP.read_bytes())
         print('WEB_ROLLBACK_OK')
@@ -50,7 +52,7 @@ def install(undo):
     if old == new:
         verify(old)
         return
-    if digest(old) != BASE:
+    if digest(old) not in BASES:
         raise RuntimeError('Unknown portal version, no changes')
     verify(old)
     if not BACKUP.exists():

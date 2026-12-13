@@ -59,6 +59,17 @@ def main(tmp):
             p.locator('#panel button[type=submit]').click()
         def go(dest):
             p.locator('[data-go='+dest+']').click()
+        def resend():
+            button=p.locator('[data-go=resend]')
+            assert button.is_disabled()
+            count=len(codes)
+            # Advance the client cooldown and expire only the fixture's rate limits.
+            with a.connect() as db:
+                db.execute('DELETE FROM limits')
+            p.evaluate('()=>{const before=Date.now; Date.now=()=>before()+61000}')
+            button.click()
+            p.get_by_text('Новый код запрошен.',exact=False).wait_for()
+            assert button.is_disabled() and len(codes)==count+1
         def screen(name):
             p.wait_for_timeout(200)
             p.screenshot(path=str(Path.cwd()/(name+'.png')))
@@ -109,18 +120,23 @@ def main(tmp):
         p.locator('.reveal').click()
         submit(login='demo2',email='demo@example.org',password='test-password')
         p.locator('[name=code]').wait_for()
+        resend()
         submit(code=codes[-1])
         go('logout')
         p.locator('#enter').click()
         go('reset')
         submit(login='demo2')
         p.locator('[name=code]').wait_for()
-        submit(code=codes[-1],next='new-password',repeat='new-password')
+        p.locator('[name=next]').fill('new-password')
+        resend()
+        assert p.locator('[name=next]').input_value()=='new-password'
+        submit(code=codes[-1],repeat='new-password')
         submit(login='demo',password='1111')
         submit(link=a.SUB+token,next='test-password',repeat='test-password')
         go('bind')
         submit(email='abc@example.org',password='test-password')
         p.locator('[name=code]').wait_for()
+        resend()
         submit(code=codes[-1])
         p.locator('#sub').wait_for()
         session = next(c for c in p.context.cookies() if c['name']==a.COOKIE)
