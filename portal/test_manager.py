@@ -113,6 +113,44 @@ class ManagerTests(unittest.TestCase):
             m.menu(a,42,'m:reissue:'+m.ref('retired',self.data['retired']),True)
             self.assertEqual(request.call_args.args[1],'reissue')
 
+    def click(self,action,api,db=None):
+        msg={'message_id':8,'chat':{'type':'private','id':42},'from':{'id':888}}
+        query={'from':{'id':42},'id':'1234','message':msg,'data':action}
+        with patch.object(a.tg,'call',side_effect=api) as calls:
+            a.tg.handle(a,db,{'callback_query':query})
+            return calls.call_args_list
+
+    def test_expired_ack(self):
+        with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'catalog',return_value=self.data):
+            for action in ('m:list','users','m:view:'+self.key,'m:new'):
+                calls=self.click(action,[TimeoutError(),True])
+                self.assertEqual([x.args[1] for x in calls],['answerCallbackQuery','sendMessage'])
+                self.assertIn('reply_markup',calls[-1].kwargs)
+                self.assertEqual(calls[-1].kwargs['chat_id'],42)
+            m.waiting.clear()
+
+    def test_edit_fallback(self):
+        with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'dashboard',return_value=dict(nodes=dict(ru=True,de=True,mail=False))):
+            for action in ('nodes','live','counts'):
+                calls=self.click(action,[True,RuntimeError(),True])
+                self.assertEqual([x.args[1] for x in calls],['answerCallbackQuery','editMessageText','sendMessage'])
+                self.assertIn('LastVN',calls[-1].kwargs['text'])
+
+    def test_button_access(self):
+        with patch.object(a.tg,'authorized',return_value=False),patch.object(m,'request') as req:
+            calls=self.click('m:delete:'+self.key,[True,True])
+            self.assertIn('закрыт',calls[-1].kwargs['text'])
+            req.assert_not_called()
+        with patch.object(a.tg,'authorized',side_effect=FileNotFoundError()):
+            calls=self.click('/id',[True,True])
+            self.assertIn('42',calls[-1].kwargs['text'])
+
+    def test_approval_click_once(self):
+        with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'catalog',return_value=self.data),patch.object(m,'request',return_value={'text':'OK'}) as req:
+            calls=self.click('m:ok:example',[TimeoutError(),True])
+            req.assert_called_once_with(42,'ok','example')
+            self.assertEqual(calls[-1].kwargs['text'],'OK')
+
     def test_permissions(self):
         with patch.object(a.tg,'authorized',return_value=False),patch.object(m,'request') as req,patch.object(a.tg,'call'):
             from unittest.mock import MagicMock

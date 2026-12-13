@@ -31,12 +31,13 @@ def owner():
 
 
 def call(key, method, **body):
-    c = http.client.HTTPSConnection('api.telegram.org',timeout=30 if method=='getUpdates' else 8)
+    c = http.client.HTTPSConnection('api.telegram.org',timeout=30 if method=='getUpdates' else 2 if method=='answerCallbackQuery' else 8)
     try:
         c.request('POST','/bot'+key+'/'+method,json.dumps(body),{'Content-Type':'application/json'})
         r = c.getresponse()
         data = json.loads(r.read())
         if not data['ok']:
+            print('Telegram API',method,'status',r.status,flush=True)
             raise RuntimeError('Telegram API unavailable')
         return data['result']
     finally:
@@ -121,7 +122,7 @@ def summary(d,tab):
         lines += ['CPU   '+val('cpu','%')+'    RAM   '+val('ram','%'),
                   '↓ RX   '+val('rx',' Мбит/с'),'↑ TX   '+val('tx',' Мбит/с'),
                   'Канал по настройке   '+val('link',' Мбит/с'),'Пул QoS   '+val('pool',' Мбит/с')]
-    if tab in ('live','users'):
+    if tab in ('live','users','counts'):
         lines += ['С трафиком QoS   '+val('active'),'Подключены QoS   '+val('connected'),
                   'Доступ разрешён   '+val('enabled'),'Всего подписок   '+val('total')]
     return '\n'.join(lines)
@@ -134,16 +135,33 @@ def handle(a,db,update):
     chat = msg.get('chat',{})
     if not uid or chat.get('type')!='private' or chat.get('id')!=uid:
         return
-    action = cb.get('data') if cb else msg.get('text','').strip()
+    action = cb.get('data','') if cb else msg.get('text','').strip()
     if cb:
-        call(token,'answerCallbackQuery',callback_query=cb['id'])
+        try:
+            call(token,'answerCallbackQuery',callback_query=cb['id'])
+        except Exception as exc:
+            print('Telegram callback acknowledgement failed',type(exc).__name__,flush=True)
+    try:
+        dispatch(a,db,uid,action,cb,msg)
+    except Exception as exc:
+        print('Telegram dispatch failed',type(exc).__name__,flush=True)
+        call(token,'sendMessage',chat_id=uid,text='Не удалось показать результат. Проверьте состояние через /admin перед повтором. Для обычного меню отправьте /start.')
+
+
+def dispatch(a,db,uid,action,cb,msg):
     admin = False
     buttons = [[('Получить код','code'),('Мой ID','/id')]]
     text = 'LastVN · Подтверждение аккаунта\nПолучите код и введите его в личном кабинете.'
     try:
-        admin = authorized(a,db,uid)
+        try:
+            admin = authorized(a,db,uid)
+        except (a.Problem,OSError,ValueError):
+            if action not in ('/id','code','/code','/start verify'):
+                raise a.Problem('Данные LastOS временно недоступны. Проверьте службу lastvn-data.')
+        if not admin and (action in ('/admin','/start admin','live','nodes','users','counts') or action.startswith('m:')):
+            raise a.Problem('Доступ к управлению закрыт. Проверьте привязку Telegram и действующую подписку в кабинете.')
         if admin:
-            output = manager.menu(a,uid,action,bool(cb))
+            output = manager.menu(a,uid,'m:list' if cb and action=='users' else action,bool(cb))
             if output:
                 text, rows = output
                 if text is not None:
@@ -151,24 +169,28 @@ def handle(a,db,update):
                     call(token,'sendMessage',chat_id=uid,text=text,protect_content=True,
                          link_preview_options={'is_disabled':True},reply_markup=dict(inline_keyboard=keyboard))
                 return
-            buttons = [[('⚙ LastOS · Управление','m:list')],[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Пользователи','users'),('↻ Обновить',action if action in ('users','nodes') else 'live')]]+buttons
+            buttons = [[('⚙ LastOS · Управление','m:list')],[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Статистика','counts'),('↻ Обновить',action if action in ('counts','nodes') else 'live')]]+buttons
         if action=='/id':
             text = 'Ваш Telegram ID — '+str(uid)
         elif action in ('code','/code','/start verify'):
             text = 'Код LastVN на 5 минут\n'+issue(a,db,uid)+'\nНикому не сообщайте код. Вводите его только на сайте LastVN.'
         elif admin:
-            text = summary(a.dashboard(),action if action in ('users','nodes') else 'live')
+            text = summary(a.dashboard(),action if action in ('counts','nodes') else 'live')
         elif linked_name := db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone():
             text = 'Telegram привязан · '+linked_name[0]
     except a.Problem as exc:
         text = str(exc)
     keyboard = [[dict(text=t,callback_data=v) for t,v in row] for row in buttons]
-    if cb and action in ('live','nodes','users') and admin:
+    markup = dict(inline_keyboard=keyboard)
+    if cb and action in ('live','nodes','counts') and admin and msg.get('message_id'):
         if text==msg.get('text'):
+            text += '\nНовых данных пока нет.'
+        try:
+            call(token,'editMessageText',chat_id=uid,message_id=msg['message_id'],text=text,reply_markup=markup)
             return
-        call(token,'editMessageText',chat_id=uid,message_id=msg['message_id'],text=text,reply_markup=dict(inline_keyboard=keyboard))
-    else:
-        call(token,'sendMessage',chat_id=uid,text=text,reply_markup=dict(inline_keyboard=keyboard))
+        except Exception as exc:
+            print('Telegram edit failed',type(exc).__name__,flush=True)
+    call(token,'sendMessage',chat_id=uid,text=text,reply_markup=markup)
 
 
 def poll(a):
@@ -178,10 +200,14 @@ def poll(a):
         try:
             if not username:
                 username = call(token,'getMe')['username']
+                print('LASTVN_BOT_READY',flush=True)
             for update in call(token,'getUpdates',offset=offset,timeout=20,allowed_updates=['message','callback_query']):
                 offset = update['update_id']+1
-                with closing(a.connect()) as db:
-                    handle(a,db,update)
+                try:
+                    with closing(a.connect()) as db:
+                        handle(a,db,update)
+                except Exception as exc:
+                    print('Telegram update failed',type(exc).__name__,flush=True)
         except Exception as exc:
             print('Telegram polling',type(exc).__name__,flush=True)
             time.sleep(4)

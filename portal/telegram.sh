@@ -8,7 +8,7 @@ install -d -m755 "$conf" "$(dirname "$drop")"
 for bin in lastos-admin lastos-limits; do
     [[ -x /usr/local/sbin/$bin ]] || { echo "Missing $bin"; exit 1; }
 done
-python3 -B test_manager.py
+python3 -B test_manager.py >/dev/null
 if [[ ! -s $conf/bot.token || ${1:-} == --token ]]; then
     python3 -B setup_bot.py token
 fi
@@ -22,4 +22,4 @@ systemctl enable --now lastvn-manager.socket
 systemctl restart lastvn-manager.service
 systemctl is-active lastvn-manager.socket lastvn-manager.service lastvn-portal
 python3 -B setup_bot.py admin
-echo LASTOS_BOT_READY
+bash check_buttons.sh
