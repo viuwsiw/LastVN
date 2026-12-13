@@ -36,7 +36,7 @@ def group(peer, local_port, remote_port):
     return 'other-v'+family
 
 
-def decode(row):
+def decode(row, detailed=False):
     # Linux inet_diag_msg and aligned rtattrs. INET_DIAG_INFO is tcp_info.
     start = 72
     while start+4 <= len(row):
@@ -50,11 +50,15 @@ def decode(row):
             cookie = row[44:52]
             retrans, = struct.unpack_from('=I',info,100)
             rto = struct.unpack_from('=H',info,240)[0] if len(info)>=242 else None
+            if detailed:
+                inode, = struct.unpack_from("=I",row,68)
+                sent, repeated = struct.unpack_from("=QQ",info,200) if len(info)>=216 else (None,None)
+                return cookie, (group(peer,src,dst),inode,row[1],rto,retrans,sent,repeated)
             return cookie, (group(peer,src,dst),rto,retrans)
         start += (size+3) & ~3
 
 
-def snapshot():
+def snapshot(detailed=False):
     data = {}
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 4) as sock:
         sock.settimeout(2)
@@ -77,7 +81,7 @@ def snapshot():
                     elif kind == 2:
                         raise OSError('socket diagnostics unavailable')
                     elif kind == 20:
-                        entry = decode(row)
+                        entry = decode(row,detailed)
                         if entry:
                             data[entry[0]] = entry[1]
     return data
