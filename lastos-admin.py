@@ -159,6 +159,10 @@ def install():
     marker = "    location /sub/ {"
     if config.count(marker) != 1:
         raise ValueError("Не найден блок подписок LastVN в nginx")
+    if not re.search(r"(?m)^\s*listen\s+[^;]*\bssl\b",config):
+        config = re.sub(r"(?m)^    location /sub/ \{[^{}]*\}", marker+"\n        return 404;\n    }", config)
+        if marker+"\n        return 404;" not in config:
+            raise ValueError("Check legacy HTTP subscription location")
     if marker + "\n        access_log off;" not in config:
         config = config.replace(marker, marker + "\n        access_log off;", 1)
     # Старые URLs диагностики включали токен первого пользователя.

@@ -167,6 +167,20 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
 
 
 def account_for(token):
+    import hashlib
+    import time
+    expiry = Path("/etc/lastvn-expiry.json")
+    try:
+        deadlines = json.loads(expiry.read_text())
+    except FileNotFoundError:
+        deadlines = {}
+    except ValueError:
+        return None
+    if not isinstance(deadlines,dict):
+        return None
+    key = hashlib.sha256(token.encode()).hexdigest()
+    if key in deadlines and (type(deadlines[key]) is not int or time.time() >= deadlines[key]):
+        return None
     with TOKENS.open(encoding="utf-8") as source:
         for line in source:
             parts = line.split()
