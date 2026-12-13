@@ -1,13 +1,8 @@
-"""Upgrade only a recognized download loop. Preserve site-specific account handling."""
+"""Limit one paced read without replacing the installed quota or persistence code."""
 import ast
 import hashlib
 from pathlib import Path
 import sys
-
-KNOWN = {
-    '5e5922401616afcb66c7db863d363b6d5b60721497ba9b4bc45270097959aa81',
-    'ef065c85c54dcd7694073d215987dcea8b8c05115afe4dcc6d6bac8e6c4d70cd',
-}
 
 
 def method(source):
@@ -17,29 +12,50 @@ def method(source):
 
 
 def patch(source):
-    template = (Path(__file__).resolve().parents[1]/'lastos-limits.py').read_text()
-    new,_ = method(template)
     old,node = method(source)
-    if old == new:
+    template = (Path(__file__).resolve().parents[1]/'lastos-limits.py').read_text()
+    if old == method(template)[0]:
         return source
-    if hashlib.sha256(old.encode()).hexdigest() not in KNOWN:
-        raise ValueError('Unknown download loop')
     if 'await asyncio.wait([tasks[1]], timeout=120)' not in source:
         raise ValueError('Duplex update required first')
+    reads = [n for n in ast.walk(node) if isinstance(n,ast.Await)
+             and isinstance(n.value,ast.Call) and ast.unparse(n.value.func)=='reader.read']
+    locks = [n for n in ast.walk(node) if isinstance(n,ast.AsyncWith)
+             and ast.unparse(n.items[0].context_expr)=='self.lock']
+    if len(reads)!=1 or len(locks)!=1 or reads[0].lineno>=locks[0].lineno:
+        raise ValueError('Unexpected reader or lock')
+    body = ast.unparse(locks[0])
+    if not all(token in body for token in ('self.rate','self.quota','self.used +=',
+                                           'self.blocked','writer.write(', 'self.policy_changed')):
+        raise ValueError('Unexpected accounting')
+    call = reads[0].value
+    if len(call.args)!=1 or call.keywords:
+        raise ValueError('Unexpected reader signature')
+    arg = call.args[0]
+    size = ast.unparse(arg)
+    bound = 'max(256, int(self.rate * 0.002))'
+    if size.startswith('min(') and bound in size:
+        return source
+    if not (isinstance(arg,ast.Constant) and type(arg.value) is int and 4096 <= arg.value <= 262144
+            or size=='131072 if not self.rate or self.rate >= 37500000 else 65536'):
+        raise ValueError('Unexpected read size')
+    if arg.lineno!=arg.end_lineno:
+        raise ValueError('Multiline read size')
     lines = source.splitlines(keepends=True)
-    lines[node.lineno-1:node.end_lineno] = ['    '+new+'\n']
+    line = lines[arg.lineno-1].encode()
+    replacement = f'min(({size}), {bound}) if self.rate else ({size})'
+    lines[arg.lineno-1] = (line[:arg.col_offset]+replacement.encode()+line[arg.end_col_offset:]).decode()
     result = ''.join(lines)
-    if 'self.next_send = 0.0' not in result:
-        anchor = '        self.policy_changed.set()\n'
-        if result.count(anchor)!=1:
-            raise ValueError('Unknown rate reset')
-        result = result.replace(anchor,'        self.next_send = 0.0\n'+anchor)
     compile(result,'lastos-limits','exec')
     return result
 
 
 if __name__=='__main__':
     source = Path(sys.argv[1]).read_text()
-    updated = patch(source)
+    try:
+        updated = patch(source)
+    except (ValueError,SyntaxError) as error:
+        print('FAIR_UNSUPPORTED',type(error).__name__,hashlib.sha256(source.encode()).hexdigest()[:12])
+        sys.exit(2)
     if updated != source:
         Path(sys.argv[2]).write_text(updated)

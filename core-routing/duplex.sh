@@ -50,6 +50,14 @@ ready || { echo METER_NOT_READY; exit 1; }
 systemctl show -p ExecStart --value lastos-limits | grep -F "$target serve" >/dev/null
 cp -p "$target" "$tmp/before"
 if [[ $mode == fair ]]; then
+    # At 1050 Mbps a 2 ms slice already exceeds the largest supported read (256 KiB).
+    caps=$(python3 -c 'import json
+items = json.load(open("/etc/lastos-limits.json")).values()
+print(sum(0 < v.get("mbps", 0) < 1050 for v in items if not v.get("blocked")))')
+    if [[ $caps == 0 ]]; then
+        echo FAIR_NO_SMALL_CAP_SKIP_RESTART
+        exit 0
+    fi
     python3 -B fair_patch.py "$tmp/before" "$tmp/new"
     [[ -f $tmp/new ]] || { echo FAIR_ALREADY_INSTALLED; exit 0; }
     echo BEFORE
@@ -58,10 +66,7 @@ if [[ $mode == fair ]]; then
     python3 -B test_fair.py "$tmp/new" --verify
     python3 -B test_parallel.py /usr/local/bin/xray "$tmp/new" 12
     python3 -B ../test-de-meter.py "$tmp/new"
-    if ! python3 -c 'import json,sys; sys.exit(not any(v.get("mbps") and not v.get("blocked") for v in json.load(open("/etc/lastos-limits.json")).values()))'; then
-        echo NO_ACTIVE_CAP_CONFIRMED_SKIP_RESTART
-        exit 0
-    fi
+
 else
     python3 -B duplex_patch.py "$tmp/before" "$tmp/new"
     [[ -f $tmp/new ]] || exit 0
