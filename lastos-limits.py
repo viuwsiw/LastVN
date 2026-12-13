@@ -420,16 +420,20 @@ class Meter:
 
     async def download(self, reader, writer):
         clock = asyncio.get_running_loop().time
+        pending = memoryview(b"")
         while True:
-            chunk = await reader.read(131072 if not self.rate or self.rate >= 37500000 else 65536)
-            if not chunk:
-                return True  # Clean EOF only, never on a policy cutoff.
+            if not pending:
+                pending = memoryview(await reader.read(131072))
+                if not pending:
+                    return True  # Clean EOF only, never on a policy cutoff.
             async with self.lock:
                 while True:
+                    # Re-evaluate the slice after a live limit change. A bulk
+                    # stream may hold the FIFO lock for ~2 ms of paced data.
+                    size = max(256, int(self.rate * .002)) if self.rate else len(pending)
                     if self.quota:
-                        allowed = chunk[:max(0, self.quota - self.used)]
-                    else:
-                        allowed = chunk
+                        size = min(size, max(0, self.quota - self.used))
+                    allowed = pending[:size]
                     if not allowed or self.blocked:
                         return
                     if not self.rate:
@@ -453,6 +457,7 @@ class Meter:
                         self.next_send = deadline
                         break
                 chunk = allowed
+                pending = pending[len(chunk):]
                 self.used += len(chunk)
                 if self.quota and self.used == self.quota:
                     flush_usage(self.db, (self,))

@@ -5,7 +5,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-meter = runpy.run_path(sys.argv[1] if len(sys.argv)>1 else str(Path(__file__).resolve().parents[1]/'lastos-limits.py'))['Meter']
+meter = runpy.run_path(sys.argv[1] if __name__ == '__main__' and len(sys.argv)>1 else str(Path(__file__).resolve().parents[1]/'lastos-limits.py'))['Meter']
 payload = b'12345678'*32768
 
 

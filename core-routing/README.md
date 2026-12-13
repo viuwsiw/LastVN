@@ -51,3 +51,23 @@ WireGuard маршрутизирует только внутренний IPv4 в
 Run `python3 -B de_dual.py apply` as root on the migrated DE host. The installer checks Xray configs, local IPv4 fallback with concurrent IPv6, public HTTPS reachability for each family and current service state. A successful update restarts lastos-limits and xray, disconnecting existing sessions once. The direct outbound uses both address families for domain targets and starts the next TCP attempt after 200 ms when necessary. Literal destinations, RU routes and final block rules stay in place. The default IPv6-only list of DNS servers gains IPv4 resolvers from the same providers. Custom lists remain unchanged. No channel bonding, UDP duplication or client-side changes.
 
 Run `python3 -B tv_check.py` during playback for 60 s of host-wide counters. Socket counts cover TCP destination port 443 only, not client-specific measurements or proof of media delivery. Roll back with `python3 -B /root/lastvn-dualstack/de_dual.py rollback`. If settings have changed since installation the rollback refuses to overwrite them.
+
+### Одновременная работа RU и DE
+
+На немецком узле запустите из корня проекта `python3 -B core-routing/mixed_check.py`.
+В первую часть минуты воспроизводите видео, затем несколько раз откройте VK, сохраняя видео.
+Отчёт показывает общие счётчики узла за интервалы по пять секунд. RU_TCP считает сокеты
+до SOCKS, WG включает трафик всех клиентов. Знак вопроса означает отсутствие измерения.
+Рост fqDrops указывает на потери в очередях абонентов. Рост TCPTimeouts сам по себе
+не определяет маршрут. Запишите секунду зависания и активный профиль.
+
+`bash core-routing/duplex.sh check fair` проверяет обновление без установки.
+`bash core-routing/duplex.sh apply fair` обновляет обработчик download для известных
+версий с поддержкой TCP half-close при наличии активных лимитов mbps. Для одного
+пользователя сохраняется общая квота. Короткие порции данных ограничивают время
+ожидания за крупными загрузками. HTB, правила Xray и параметры канала сохраняются.
+Перезапуск lastos-limits прервёт текущие соединения. Для возврата исходного файла
+выполните `bash /root/lastvn-fair-backup/duplex.sh rollback fair`.
+
+Тест test_parallel.py использует два локальных SOCKS-ответчика и тестовый IP вместо
+GeoIP. Он не проверяет QUIC, WireGuard, внешнюю сеть или приложение на телефоне.

@@ -3,6 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 target=/usr/local/sbin/lastos-limits
 backup=/root/lastvn-duplex-backup
+mode=duplex
+if [[ ${2:-} == fair || $PWD == /root/lastvn-fair-backup ]]; then
+    mode=fair
+    backup=/root/lastvn-fair-backup
+fi
 [[ $EUID == 0 && -f /etc/lastvn-central-de && -f "$target" && ! -L "$target" ]] || { echo DE_ONLY; exit 1; }
 exec 9>/run/lock/lastos-admin.lock
 flock -n 9 || { echo ADMIN_BUSY; exit 1; }
@@ -27,7 +32,7 @@ restore(){
     mv -f "$tmp/restore" "$target"
     if restart; then
         mv "$backup" "$backup.restored.$(date +%s)"
-        echo DUPLEX_ROLLBACK_OK
+        echo "${mode^^}_ROLLBACK_OK"
     else
         echo CHECK_LASTOS_LIMITS
         return 1
@@ -44,16 +49,31 @@ esac
 ready || { echo METER_NOT_READY; exit 1; }
 systemctl show -p ExecStart --value lastos-limits | grep -F "$target serve" >/dev/null
 cp -p "$target" "$tmp/before"
-python3 -B duplex_patch.py "$tmp/before" "$tmp/new"
-[[ -f $tmp/new ]] || exit 0
-echo BEFORE
-if python3 -B test_duplex.py "$tmp/before" > "$tmp/result"; then
-    echo BUG_NOT_REPRODUCED
-    exit 0
+if [[ $mode == fair ]]; then
+    python3 -B fair_patch.py "$tmp/before" "$tmp/new"
+    [[ -f $tmp/new ]] || { echo FAIR_ALREADY_INSTALLED; exit 0; }
+    echo BEFORE
+    python3 -B test_fair.py "$tmp/before"
+    echo AFTER
+    python3 -B test_fair.py "$tmp/new" --verify
+    python3 -B test_parallel.py /usr/local/bin/xray "$tmp/new" 12
+    python3 -B ../test-de-meter.py "$tmp/new"
+    if ! python3 -c 'import json,sys; sys.exit(not any(v.get("mbps") and not v.get("blocked") for v in json.load(open("/etc/lastos-limits.json")).values()))'; then
+        echo NO_ACTIVE_CAP_CONFIRMED_SKIP_RESTART
+        exit 0
+    fi
+else
+    python3 -B duplex_patch.py "$tmp/before" "$tmp/new"
+    [[ -f $tmp/new ]] || exit 0
+    echo BEFORE
+    if python3 -B test_duplex.py "$tmp/before" > "$tmp/result"; then
+        echo BUG_NOT_REPRODUCED
+        exit 0
+    fi
+    cat "$tmp/result"
+    [[ $(grep -c 'up-first OK' "$tmp/result") == 2 && $(grep -c 'down-first FAIL' "$tmp/result") == 2 ]] || { echo UNKNOWN_FAILURE; exit 1; }
+    echo AFTER
 fi
-cat "$tmp/result"
-[[ $(grep -c 'up-first OK' "$tmp/result") == 2 && $(grep -c 'down-first FAIL' "$tmp/result") == 2 ]] || { echo UNKNOWN_FAILURE; exit 1; }
-echo AFTER
 python3 -B test_duplex.py "$tmp/new"
 if [[ ${1:-check} == check ]]; then echo CHECK_ONLY; exit 0; fi
 [[ ! -e $backup ]] || { echo EXISTING_BACKUP; exit 1; }
@@ -73,4 +93,4 @@ if ! restart; then
     exit 1
 fi
 trap - INT TERM HUP
-echo DE_DUPLEX_OK
+echo "DE_${mode^^}_OK"
