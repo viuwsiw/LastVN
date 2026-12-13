@@ -23,3 +23,14 @@ class Feed(TestCase):
         update(old,{cookie:row},{99:'xray'},labels,data)
         update({cookie:row},{cookie:row},{},labels,data)
         self.assertEqual(data['xray/out443-v4'],Counter(timeouts=1,sent=5000,repeat=2000,retrans=0))
+
+    def test_ports(self):
+        from tcp_watch import group
+        from ipaddress import ip_address
+        for port in (2443,19443,19450,443):
+            self.assertEqual(group(ip_address('192.0.2.1'),port,48400),f'in{port}-v4')
+
+    def test_read(self):
+        from compare_feed import size_info
+        src = 'class Meter:\n    async def download(self, reader):\n        chunk = await reader.read(1024 * 64)'
+        self.assertEqual(size_info(src),('BinOp',[64,1024]))

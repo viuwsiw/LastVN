@@ -20,6 +20,9 @@ def totals():
     return tuple(result[k] for k in ('TCPTimeouts', 'RetransSegs', 'TCPSynRetrans', 'TCPAbortOnTimeout'))
 
 
+LISTENERS = {80,443,2443,19443,19444,19445,19450,29443}
+
+
 def group(peer, local_port, remote_port):
     peer = getattr(peer, 'ipv4_mapped', None) or peer
     if peer.is_loopback:
@@ -29,8 +32,8 @@ def group(peer, local_port, remote_port):
     if str(peer) == '2a14:a084:20ad::2' and remote_port == 19450:
         return 'RU-WSS'
     family = str(peer.version)
-    if local_port in (443, 19443, 29443):
-        return 'in443-v'+family
+    if local_port in LISTENERS:
+        return f'in{local_port}-v{family}'
     if remote_port == 443:
         return 'out443-v'+family
     return 'other-v'+family
