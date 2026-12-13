@@ -87,6 +87,8 @@ server {
 
     location = $path {
         proxy_pass http://127.0.0.1:$WS_BACKEND;
+        proxy_buffer_size 16k;
+        proxy_buffers 4 16k;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header Upgrade \$http_upgrade;
