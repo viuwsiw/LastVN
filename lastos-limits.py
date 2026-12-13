@@ -423,7 +423,7 @@ class Meter:
         while True:
             chunk = await reader.read(131072 if not self.rate or self.rate >= 37500000 else 65536)
             if not chunk:
-                return
+                return True  # Clean EOF only, never on a policy cutoff.
             async with self.lock:
                 while True:
                     if self.quota:
@@ -470,9 +470,10 @@ class Meter:
             if self.blocked or (self.quota and self.used >= self.quota):
                 return
             remote_reader, remote_writer = await asyncio.open_connection("127.0.0.1", GATEWAY_PORT)
+            progress = [0]
             tasks = [
                 asyncio.create_task(self.download(remote_reader, writer)),
-                asyncio.create_task(self.upload(reader, remote_writer)),
+                asyncio.create_task(self.upload(reader, remote_writer, progress)),
             ]
             # A client may finish sending before the remote finishes replying.
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -480,6 +481,18 @@ class Meter:
                 pipe.result()
             if tasks[0] not in done:
                 await tasks[0]
+            elif tasks[0].result() is True and tasks[1] not in done:
+                # Downstream FIN is not a request to discard upstream data.
+                writer.write_eof()
+                previous = progress[0]
+                while not self.blocked and not (self.quota and self.used >= self.quota):
+                    finished, _ = await asyncio.wait([tasks[1]], timeout=120)
+                    if finished:
+                        tasks[1].result()
+                        break
+                    if progress[0] == previous:
+                        break
+                    previous = progress[0]
         except (ConnectionError, OSError):
             pass
         finally:
@@ -491,10 +504,11 @@ class Meter:
                     stream.close()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def upload(self, reader, writer):
+    async def upload(self, reader, writer, progress):
         while chunk := await reader.read(131072):
             writer.write(chunk)
             self.uploaded += len(chunk)
+            progress[0] += len(chunk)
             await writer.drain()
         writer.write_eof()
 
