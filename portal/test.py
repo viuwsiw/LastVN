@@ -11,7 +11,15 @@ import install
 class DeliveryTests(unittest.TestCase):
     def test_status(self):
         with patch.dict(a.health.results, {'de':(True,a.time.monotonic()),'ru':(True,a.time.monotonic()-90)}):
-            self.assertEqual(a.health.snapshot(),{'de':True,'ru':None})
+            self.assertEqual(a.health.snapshot(),{'de':True,'ru':None,'mail':None})
+
+    def test_mail_ports(self):
+        with patch('socket.create_connection',side_effect=TimeoutError) as connect:
+            self.assertFalse(a.health.mail_available())
+            self.assertEqual([x.args[0][1] for x in connect.call_args_list],[465,587])
+        with patch('socket.create_connection') as connect:
+            self.assertTrue(a.health.mail_available())
+            connect.assert_called_once_with(('smtp.yandex.ru',465),timeout=3)
 
     def test_tls_retry(self):
         with patch('smtplib.SMTP_SSL',side_effect=TimeoutError),patch('smtplib.SMTP') as plain:
@@ -123,9 +131,18 @@ class Tests(unittest.TestCase):
 
     def test_card(self):
         s=install.patch(Path('../lastos-subscriptions.py').read_text())
+        self.assertEqual(install.upgrade(s),s)
         env={'__name__':'fixture'}
         exec(s,env)
         env.update(CENTRAL_DE=True,DE_ONLY=True)
+        import base64
+        for split in (False,'split'):
+            meta=dict(env['app_metadata']('x'*64,123,456,789,uploaded=456,ru_split=split))
+            notice=base64.b64decode(meta['announce'][7:]).decode()
+            self.assertLessEqual(len(notice),200)
+            for key,link in [('support-url','https://lastvn.ru/'),('profile-web-page-url','https://92-243-74-67.sslip.io/')]:
+                self.assertEqual(meta[key],link)
+                self.assertIn(link,notice)
         self.assertIn('Моя подписка',env['card']('old',1,2,3,'/sub/test').decode())
 
     def test_site(self):

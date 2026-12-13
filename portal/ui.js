@@ -47,7 +47,7 @@ function show(s,msg=''){
   if(!user)return openPage('profile');
   data={};fields='<p id="user"></p>';
   if(user.url){
-   fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку ↗</a>'+jump('copy','Скопировать ссылку')
+   fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку ↗</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
   }else fields+='<p style="margin-top:18px">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram ↗</a>';
   links=(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
  }
@@ -57,13 +57,20 @@ function show(s,msg=''){
   if(user.url)box.querySelector('#sub').href=user.url
  }
  box.querySelector('[role=status]').textContent=msg;
+ for(const input of box.querySelectorAll('input[type=password]')){
+  const toggle=document.createElement('button');toggle.type='button';toggle.className='reveal';toggle.textContent='Показать';
+  input.parentElement.classList.add('secret');
+  input.after(toggle);
+  toggle.onclick=()=>{input.type=input.type==='password'?'text':'password';toggle.textContent=input.type==='password'?'Показать':'Скрыть'};
+ }
  if(!modal.open)modal.showModal();
+ box.querySelector('input,button,a')?.focus({preventScroll:true});
  modal.scrollTop=0;
  box.onsubmit=async e=>{
   e.preventDefault();
   const values=Object.fromEntries(new FormData(box)),button=box.querySelector('[type=submit]');
   if(values.next&&values.next!==values.repeat){box.querySelector('[role=status]').textContent='Пароли не совпадают';return}
-  delete values.repeat;button.disabled=true;
+  delete values.repeat;button.disabled=true;const original=button.textContent;button.textContent='Подождите…';
   const form=s==='verify'?{...data,...values}:s==='activate'?{...data,...values,op:s}:{op:s,...values};
   try{
    const r=await api(form);
@@ -71,7 +78,7 @@ function show(s,msg=''){
    data=r.screen==='verify'?{...form,challenge:r.challenge}:r.screen==='activate'?form:{};
    if(r.screen==='profile'||r.screen==='offer'){await refresh();show(r.screen==='offer'?'offer':user?'profile':'login')}
    else show(r.screen,r.message)
-  }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false}
+  }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false;button.textContent=original}
  }
 }
 async function refresh(){const r=await api({op:'me'});user=r.login?r:null;enter.textContent=user?'Кабинет':'Войти'}
@@ -79,13 +86,18 @@ async function openPage(s){
  if(s==='profile'){try{await refresh()}catch(e){show('login',e.message);return}if(!user)s='login'}
  show(s)
 }
+modal.querySelector('.brand').onclick=()=>modal.close();
 modal.onclose=()=>{box.replaceChildren();data={}};
 modal.onclick=async e=>{
  const dest=e.target.dataset.go;
  if(!dest)return;
  try{
   if(dest==='close'){modal.close();return}
-  if(dest==='copy'){await navigator.clipboard.writeText(user.url);e.target.textContent='Ссылка скопирована';return}
+  if(dest==='copy'){
+   try{await navigator.clipboard.writeText(user.url);e.target.textContent='Ссылка скопирована'}
+   catch{const input=document.createElement('input');input.readOnly=true;input.value=user.url;input.setAttribute('aria-label','Ссылка для ручного копирования');e.target.replaceWith(input);input.select()}
+   return
+  }
   if(dest==='logout'){await api({op:'logout'});user=null;enter.textContent='Войти';modal.close();return}
   data={};openPage(dest)
  }catch(err){box.querySelector('[role=status]').textContent=err.message}
@@ -96,15 +108,25 @@ if(location.protocol==='https:'||location.hostname==='localhost'){
  refresh().then(()=>{if(location.hash==='#account')show(user?'profile':'login')}).catch(()=>{})
 }
 
+const nodes=document.querySelector('.nodes'),checks=document.querySelector('#checks');
+nodes.onclick=()=>{checks.hidden=!checks.hidden;nodes.setAttribute('aria-expanded',String(!checks.hidden))};
 async function updateNodes(){
  let state={};
  try{state=await api({op:'status'})}catch{}
- for(const id of ['ru','de']){
+ const rows=[];
+ for(const id of ['ru','de','mail']){
   const node=document.getElementById(id), ok=state[id];
   node.className=ok===true?'up':ok===false?'down':'';
-  node.querySelector('b').textContent=ok===true?'Онлайн':ok===false?'Нет связи':'Нет данных';
-  node.title='Проверка TLS с сервера DE каждые 30 секунд';
+  const label=ok===true?'Доступен':ok===false?'Нет связи':'Нет данных';
+  node.querySelector('b').textContent=label;
+  const row=document.createElement('div');row.textContent=node.firstChild.textContent+' · '+label;rows.push(row);
  }
+ document.querySelector('#report').replaceChildren(...rows);
 }
 updateNodes();
 setInterval(()=>{if(!document.hidden)updateNodes()},30000);
+const menu=document.querySelector('#menu'),toggleMenu=document.querySelector('#toggle');
+function navOpen(open){menu.classList.toggle('open',open);toggleMenu.setAttribute('aria-expanded',String(open));toggleMenu.textContent=open?'Закрыть':'Меню'}
+toggleMenu.onclick=()=>navOpen(!menu.classList.contains('open'));
+document.addEventListener('click',e=>{if(e.target!==toggleMenu)navOpen(false)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){navOpen(false);checks.hidden=true;nodes.setAttribute('aria-expanded','false')}});

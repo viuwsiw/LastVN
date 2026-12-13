@@ -201,6 +201,16 @@ def counters(nick):
     return used, uploaded, item.get("quota", 0), item.get("mbps", 0)
 
 
+def portal_links(notice):
+    links = ()
+    if CENTRAL_DE:
+        home = 'https://92-243-74-67.sslip.io/'
+        prefix = 'https://lastvn.ru/\n' + home + '\n'
+        notice = prefix + notice
+        links = (('profile-web-page-url', home), ('support-url', 'https://lastvn.ru/'))
+    return (("announce", "base64:" + base64.b64encode(notice[:200].encode()).decode("ascii")), *links)
+
+
 def app_metadata(nick, used, quota, rate, *, uploaded=None, ru_split=False):
     short_nick = nick if len(nick) <= 10 else nick[:9] + "…"
     title = ru_split if ru_split else f"LastVN · {short_nick}"
@@ -219,7 +229,7 @@ def app_metadata(nick, used, quota, rate, *, uploaded=None, ru_split=False):
         userinfo = f"upload={uploaded}; download={used or 0}; total=0; expire=0"
     return (
         ("profile-title", "base64:" + base64.b64encode(title.encode()).decode("ascii")),
-        ("announce", "base64:" + base64.b64encode(notice[:200].encode()).decode("ascii")),
+        *portal_links(notice),
         ("subscription-userinfo", userinfo),
         ("profile-update-interval", "1"),
     )

@@ -21,7 +21,24 @@ def monitor(key):
         time.sleep(30)
 
 
+def mail_available():
+    for port in (465,587):
+        try:
+            with socket.create_connection(('smtp.yandex.ru',port),timeout=3):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def monitor_mail():
+    while True:
+        results['mail']=(mail_available(),time.monotonic())
+        time.sleep(30)
+
+
 def start():
+    threading.Thread(target=monitor_mail,daemon=True).start()
     for key in CHECKS:
         threading.Thread(target=monitor,args=(key,),daemon=True).start()
 
@@ -29,7 +46,7 @@ def start():
 def snapshot():
     now=time.monotonic()
     out={}
-    for key in CHECKS:
+    for key in (*CHECKS,"mail"):
         value,stamp=results.get(key,(None,0))
         out[key]=value if now-stamp < 70 else None
     return out

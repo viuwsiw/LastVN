@@ -17,7 +17,7 @@ def main(tmp):
     a.SNAP.write_text(json.dumps({'demo':dict(token=token,active=True,used=14312321344,uploaded=1431321344,quota=0,rate=0)}))
     codes=[]
     a.send=lambda mail,purpose,code:codes.append(code)
-    a.health.snapshot=lambda: {'ru':True,'de':True}
+    a.health.snapshot=lambda: {'ru':True,'de':True,'mail':True}
     a.init()
     sock=tmp+'/server'
     srv=a.Server(sock,a.Handler)
@@ -57,11 +57,20 @@ def main(tmp):
             p.screenshot(path=str(Path.cwd()/(name+'.png')))
         p.goto(a.HOST)
         p.locator('#ru.up').wait_for()
-        assert p.locator('.motto').get_attribute('href')=='https://t.me/iuanvl'
+        assert p.locator('.support').get_attribute('href')=='https://t.me/iuanvl'
+        p.locator('#mail.up').wait_for()
+        p.locator('.nodes').click()
+        assert '465' in p.locator('#checks').inner_text()
+        p.locator('.nodes').click()
         screen('status')
         p.set_viewport_size(dict(width=375,height=800))
         assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
         screen('status-mobile')
+        p.locator('#toggle').click()
+        p.locator('#menu a[href="#setup"]').click()
+        p.locator('.guide button').nth(1).click()
+        assert 'v2rayNG' in p.locator('.download').inner_text()
+        p.locator('.guide').screenshot(path='guide.png')
         assert p.locator('footer a[href="https://t.me/last_vn"]').count()==1
         p.locator('footer').scroll_into_view_if_needed()
         p.wait_for_timeout(600)
@@ -70,6 +79,9 @@ def main(tmp):
         p.set_viewport_size(dict(width=1280,height=850))
         p.locator('.cta').click()
         screen('register')
+        p.locator('.reveal').click()
+        assert p.locator('[name=password]').get_attribute('type')=='text'
+        p.locator('.reveal').click()
         submit(login='demo2',email='demo@example.org',password='test-password')
         p.locator('[name=code]').wait_for()
         submit(code=codes[-1])
@@ -92,6 +104,18 @@ def main(tmp):
         p.locator('#sub').click()
         p.get_by_text('Моя подписка',exact=True).wait_for()
         screen('subscription-mobile')
+        assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        p.locator('#showQR').click()
+        p.locator('#qr svg').wait_for()
+        assert p.locator('#qr').evaluate('el=>el.scrollWidth <= el.clientWidth')
+        screen('qrcode')
+        p.keyboard.press('Escape')
+        p.locator('.profiles button').first.click()
+        assert p.locator('.profiles li p').first.is_visible()
+        p.locator('.guide button').nth(2).click()
+        assert 'v2rayN' in p.locator('.download').inner_text()
+        p.locator('.profiles button').first.click()
+        p.evaluate('window.scrollTo(0,0)')
         p.set_viewport_size(dict(width=1280,height=920))
         screen('subscription')
         browser.close()

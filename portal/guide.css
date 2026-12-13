@@ -1,0 +1,11 @@
+.guide{background:linear-gradient(130deg,#a4e7ff0f,#03101f44);border:1px solid #d6faff29;border-radius:26px;padding:clamp(14px,3vw,27px);min-width:0}
+.guide [role=group]{display:flex;flex-wrap:wrap;gap:4px;padding:4px;background:#01091265;border-radius:17px}
+.guide button{flex:1;background:transparent;border-radius:13px;border:0;color:#b8cbd8;font:inherit;font-weight:650;font-size:14px;padding:11px 8px;cursor:pointer}
+.guide button[aria-pressed=true]{background:#a2f6e7;color:#032227}
+.guide ol{padding:0;list-style:none;counter-reset:guide;margin:24px 0}
+.guide li{counter-increment:guide;display:flex;gap:13px;align-items:baseline;color:#d2e1ee;line-height:1.55;font-size:15px;margin:15px 0}
+.guide li:before{content:counter(guide);flex:none;color:#91efdf;border:1px solid #90ffee40;border-radius:50%;text-align:center;font-size:13px;line-height:25px;width:25px}
+.guide a.download{display:inline-flex;font-size:15px;border:0;color:#8ef7e4;padding:7px 0}
+.guide a:hover,.guide button:hover{filter:brightness(1.2)}
+:focus-visible{outline:2px solid #aafbef;outline-offset:3px}
+@media(max-width:520px){.guide button{flex:1 1 43%}}

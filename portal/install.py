@@ -52,11 +52,46 @@ def nginx(text):
     return text
 
 
+def renderer():
+    def assets(*files):
+        return '\n'.join((HERE/name).read_text() for name in files)
+    return ('# LastVN interactive renderer\n'
+            + 'PORTAL_GUIDE = '+repr(assets('guide.html'))+'\n'
+            + 'PORTAL_CSS = '+repr(assets('guide.css','personal.css'))+'\n'
+            + 'PORTAL_JS = '+repr(assets('qr.js','personal.js','guide.js'))+'\n'
+            + assets('card.py')+'\n\n')
+
+
+def links(text):
+    if 'def portal_links(' in text and '*portal_links(notice),' in text:
+        return text
+    source = (HERE.parent/'lastos-subscriptions.py').read_text()
+    helper = source[source.index('def portal_links('):source.index('def app_metadata(')]
+    old = '("announce", "base64:" + base64.b64encode(notice[:200].encode()).decode("ascii")),'
+    if text.count(old)!=1 or text.count('def app_metadata(')!=1:
+        raise ValueError('Unknown subscription metadata')
+    return text.replace(old,'*portal_links(notice),').replace('def app_metadata(',helper+'def app_metadata(')
+
+
+def upgrade(text):
+    if text.count('def classic_card(')!=1 or text.count('def card(')!=1 or text.count('def account_for(')!=1:
+        raise ValueError('Unknown portal version')
+    start = text.index('# LastVN interactive renderer') if '# LastVN interactive renderer' in text else text.index('def card(')
+    end = text.index('def account_for(',start)
+    if 'return classic_card(' not in text[start:end] or 'def ' in text[start:end].split('def card(',1)[1]:
+        raise ValueError('Unexpected local modifications')
+    result=text[:start]+renderer()+text[end:]
+    result=links(result)
+    compile(result,str(SUB),'exec')
+    return result
+
+
 def patch(text):
     if text.count('def card(')!=1 or 'def classic_card(' in text or 'def account_for(' not in text:
         raise ValueError('Unsupported subscription renderer')
     result=text.replace('def card(','def classic_card(',1).replace('def account_for(',
-        (HERE/'card.py').read_text()+'\n\ndef account_for(',1)
+        renderer()+'def account_for(',1)
+    result=links(result)
     compile(result,str(SUB),'exec')
     return result
 
@@ -103,6 +138,13 @@ def check_profiles():
                 client.request('GET','/sub/'+item['token']+suffix,headers={'Accept':accept})
                 response=client.getresponse()
                 body=response.read()
+                if suffix:
+                    import base64
+                    notice=base64.b64decode(response.getheader('announce','').removeprefix('base64:'))
+                    for key in ('support-url','profile-web-page-url'):
+                        url=response.getheader(key)
+                        if not url or url.encode() not in notice:
+                            raise RuntimeError('Missing subscription website')
                 if response.status!=200 or not body or (not suffix and 'Моя подписка'.encode() not in body):
                     raise RuntimeError('Subscription check failed')
             finally:

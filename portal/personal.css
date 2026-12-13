@@ -1,0 +1,23 @@
+nav .home{display:flex;align-items:center;gap:10px;border:0;padding:0;background:none;box-shadow:none;font-size:22px;color:white}
+.account{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#refresh{margin-left:auto;font-size:14px}
+#refresh,.profiles button{padding:4px;background:none;color:var(--accent)}
+.profiles button:after{content:" ＋"}.profiles button[aria-expanded=true]:after{content:" −"}
+.profiles li p{max-width:38ch;line-height:1.5;margin:5px;color:#c6d9e3}
+.actions #showQR,.actions a{background:#ffffff0a;color:white;border:1px solid var(--line);border-radius:32px;padding:14px 21px;text-align:center}
+.actions{gap:9px}.actions>*{font-size:15px}
+button:hover,a:hover{filter:brightness(1.15);text-decoration:underline}
+#notice input{width:100%;color:#eaffff;background:#061422;border:1px solid var(--line);padding:12px;border-radius:12px}
+#qr{width:min(370px,92vw);text-align:center;background:#0c1c2b;color:white;border:1px solid var(--line);border-radius:26px;padding:24px}
+#qr::backdrop{background:#010810cf;backdrop-filter:blur(8px)}
+#qr h2,.setupTitle{font-size:22px;letter-spacing:-.03em;color:white}
+#qr p{font-size:14px;color:#c3d6e0;line-height:1.5}
+#qr figure{margin:16px auto;width:95%;background:white;border-radius:16px;overflow:hidden}
+#qr svg{display:block;width:100%;height:auto}
+.setupTitle{margin:24px 0 16px}.help{display:flex;justify-content:space-between;gap:8px;margin-top:34px;flex-wrap:wrap}
+.help a{font-size:14px;color:var(--accent)}
+@media(max-width:550px){.actions>*{flex:1 1 43%;white-space:nowrap}.actions>:first-child{flex-basis:100%}.actions a,.actions #showQR{padding:12px 8px;font-size:14px}nav .home{font-size:18px}.metric p{overflow-wrap:anywhere}}
+#qr{white-space:normal;overflow-wrap:anywhere}
+#qr p{white-space:normal}
+#qr button{width:100%;padding:14px}
+@media(max-width:365px){.actions a,.actions #showQR{font-size:12px;padding:12px 6px}}
