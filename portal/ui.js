@@ -17,17 +17,41 @@ async function live(el){
     row('Процессор',val('cpu','%'),d.cpu)+row('Память',val('ram','%'),d.ram)+'</div><p>Пользователи и соединения</p><div class="gauges">'+
     row('С трафиком / всего',val('active')+' / '+val('total'))+row('Подключены',val('connected'))+
     row('Соединения',val('connections'))+row('Пул QoS',val('pool',' Мбит/с'))+'</div><small>Активность по QoS · '+(d.stamp?'замер в '+new Date(d.stamp*1000).toLocaleTimeString('ru-RU'):'нет свежего замера')+'</small>'
-  }catch(e){el.textContent=e.message;return}
+  }catch(e){el.textContent=e.message;if(!e.transient)return}
  }
  if(el.isConnected)timer=setTimeout(()=>live(el),5000)
 }
 
 async function api(form){
- const req=await fetch('/account/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});
- if(!req.headers.get('content-type')?.includes('application/json'))throw Error('Кабинет доступен после установки на сервер.');
- const result=await req.json();
- if(result.error)throw Error(result.error);
- return result
+ const read=['status','admin','me'].includes(form.op);
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),read?8000:35000);
+ try{
+  const req=await fetch('/account/',{
+   method:'POST',redirect:'manual',headers:{'Content-Type':'application/json','Accept':'application/json'},
+   body:JSON.stringify(form),signal:controller.signal
+  });
+  if(req.type==='opaqueredirect'||(req.status>=300&&req.status<400))
+   throw Error('Сервер перенаправил запрос кабинета. Проверьте адрес сайта.');
+  const fail=message=>Object.assign(Error(message+' (HTTP '+req.status+')'),{transient:req.status>=500||req.ok||req.status===408});
+  if(req.status>=500)throw fail('Сервис временно недоступен.');
+  const mime=(req.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+  if(req.status===204)throw fail('Сервер вернул пустой ответ.');
+  if(mime!=='application/json'&&!/^application\/[a-z0-9._+-]+\+json$/.test(mime))
+   throw fail(req.ok?'Вместо данных кабинета сервер вернул другой формат.':'Запрос отклонён.');
+  const body=await req.text();
+  if(!body.trim())throw fail('Сервер вернул пустой ответ.');
+  let result;
+  try{result=JSON.parse(body)}catch{throw fail('Не удалось прочитать JSON сервера.')}
+  if(!result||typeof result!=='object'||Array.isArray(result))throw fail('Неверный формат данных кабинета.');
+  if(typeof result.error==='string'&&result.error)throw Error(result.error);
+  if(!req.ok)throw fail('Запрос отклонён.');
+  return result
+ }catch(e){
+  if(e.name==='AbortError'||e instanceof TypeError)
+   throw Object.assign(Error(read?'Нет ответа от сервера.':'Ответ не получен. Проверьте результат перед повтором.'),{transient:true});
+  throw e
+ }finally{clearTimeout(timeout)}
 }
 const labels={
  login:['Войти','Для первого входа используйте имя из подписки и временный пароль.'],
@@ -137,9 +161,12 @@ modal.onclick=async e=>{
 };
 const nodes=document.querySelector('.nodes'),checks=document.querySelector('#checks');
 nodes.onclick=()=>{checks.hidden=!checks.hidden;nodes.setAttribute('aria-expanded',String(!checks.hidden))};
+let checking=false;
 async function updateNodes(){
+ if(checking)return;
+ checking=true;
  let state={};
- try{state=await api({op:'status'})}catch{}
+ try{state=await api({op:'status'})}catch{}finally{checking=false}
  const rows=[];
  for(const id of ['ru','de','mail']){
   const node=document.getElementById(id), ok=state[id];
@@ -155,6 +182,7 @@ async function updateNodes(){
  status.className=state.mail===true?'up':state.mail===false?'down':'';
 }
 updateNodes();
+window.addEventListener('online',updateNodes);
 setInterval(()=>{if(!document.hidden)updateNodes()},30000);
 const menu=document.querySelector('#menu'),toggleMenu=document.querySelector('#toggle');
 function navOpen(open){menu.classList.toggle('open',open);toggleMenu.setAttribute('aria-expanded',String(open));toggleMenu.textContent=open?'Закрыть':'Меню'}
