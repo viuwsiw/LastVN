@@ -10,7 +10,7 @@
 #   sudo bash lastvn.sh link <имя>       — подписка и ключ для клиента
 #   sudo bash lastvn.sh status           — статус сервисов
 #   sudo bash lastvn.sh tune             — ускорение сети (BBR, TCP-буферы)
-#   sudo bash lastvn.sh logs             — ссылки на логи тестов и состояния сервера
+#   sudo bash lastvn.sh logs             — локальные журналы тестов и состояния сервера
 #   sudo bash lastvn.sh split [порт|off] — выгрузка через Cloudflare Worker, скачивание напрямую
 #   sudo bash lastvn.sh selftest         — самопроверка входов клиентом Xray на сервере
 #   sudo bash lastvn.sh selfsteal [домен] — маскировка под свой сайт (против шейпинга DPI)
@@ -68,10 +68,51 @@ install_deps() {
   fi
 }
 
-install_xray() {
-  yellow "Устанавливаю Xray-core (официальный скрипт XTLS/Xray-install)..."
-  bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
-  [[ -x "$XRAY_BIN" ]] || die "xray не установился"
+install_xray() (
+  set -euo pipefail
+  local archive checksum dir
+  case $(uname -m) in
+    x86_64) archive=Xray-linux-64.zip
+      checksum=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 ;;
+    aarch64) archive=Xray-linux-arm64-v8a.zip
+      checksum=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be ;;
+    *) die "Нет проверенного архива для этой архитектуры" ;;
+  esac
+  [[ ! -e $XRAY_BIN && ! -e /etc/systemd/system/xray.service ]] || die "Xray уже установлен"
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 \
+    "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/$archive" -o "$dir/core.zip"
+  printf '%s  %s\n' "$checksum" "$dir/core.zip" | sha256sum -c -
+  unzip -q "$dir/core.zip" xray geoip.dat geosite.dat -d "$dir"
+  install -Dm755 "$dir/xray" "$XRAY_BIN"
+  install -d /usr/local/share/xray "$XRAY_DIR"
+  install -m644 "$dir"/geo*.dat /usr/local/share/xray/
+  cat > /etc/systemd/system/xray.service <<'UNIT'
+# LastVN managed
+[Unit]
+After=network-online.target
+[Service]
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+LoadCredential=config.json:/usr/local/etc/xray/config.json
+Environment=XRAY_LOCATION_ASSET=/usr/local/share/xray
+ExecStart=/usr/local/bin/xray run -c %d/config.json
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+)
+
+tls_host() {
+  local host
+  host=$(cat /etc/lastvn-tls/hostname) || die "Настройте /etc/lastvn-tls"
+  [[ $host =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]] || die "Некорректное имя TLS"
+  openssl x509 -in /etc/lastvn-tls/fullchain.pem -noout -checkend 0 >/dev/null || die "Проверьте сертификат"
+  openssl x509 -in /etc/lastvn-tls/fullchain.pem -noout -checkhost "$host" | grep -q 'does match' || die "Сертификат не соответствует имени"
+  [[ -s /etc/lastvn-tls/privkey.pem ]] || die "Нет ключа TLS"
+  echo "$host"
 }
 
 # Ускорение сети: BBR + большие TCP-буферы (важны для гигабита и высокого пинга).
@@ -144,7 +185,9 @@ check_sni() {
 
 # ---------- конфиг Xray ----------
 # Канал VPN: VLESS + XHTTP + Reality на внешнем порту (443).
-write_config() {
+write_config() (
+  umask 077
+  [[ ! -e $CONFIG ]] || chmod 600 "$CONFIG"
   local port=$1 sni=$2 priv=$3 sid=$4 path=$5 clients=$6 target=${7:-"$2:443"}
   mkdir -p "$XRAY_DIR"
   jq -n \
@@ -220,8 +263,8 @@ write_config() {
         | if $ls != "" then .streamSettings.realitySettings.target = ($ls + ":443")
                            | .streamSettings.realitySettings.serverNames = [$ls] else . end]' "$CONFIG" > "$tmp" && mv "$tmp" "$CONFIG"
   done
-  chmod 644 "$CONFIG"
-}
+  chmod 600 "$CONFIG"
+)
 
 # Пользователи из текущего конфига: [{id, email}] (работает и со старой схемой «только XHTTP»).
 config_clients() {
@@ -239,7 +282,7 @@ test_and_restart() {
 edit_config() {
   local tmp; tmp=$(mktemp)
   jq "$@" "$CONFIG" > "$tmp" && mv "$tmp" "$CONFIG"
-  chmod 644 "$CONFIG"
+  chmod 600 "$CONFIG"
 }
 
 user_uuid() {
@@ -267,10 +310,23 @@ make_link() {
 
 user_token() { awk -v n="$1" '$1==n {print $2}' "$TOKENS" 2>/dev/null; }
 
+sub_base() {
+  local host port rest
+  if [[ -s /etc/lastvn-ws/profile.tsv ]]; then
+    IFS=$'\t' read -r host port rest < /etc/lastvn-ws/profile.tsv
+  else
+    host=$(tls_host) || return 1
+    port=$SUB_PORT
+  fi
+  [[ $host =~ ^[a-zA-Z0-9.-]+$ && $port =~ ^[0-9]+$ ]] || return 1
+  echo "https://$host:$port"
+}
+
 sub_url() {
-  # shellcheck disable=SC1090
   source "$STATE"
-  echo "http://$SERVER_IP:$SUB_PORT/sub/$(user_token "$1")"
+  local base
+  base=$(sub_base) || return 1
+  echo "$base/sub/$(user_token "$1")"
 }
 
 # JSON-конфиг Xray для режима split (Happ понимает JSON-подписки; downloadSettings из ссылки vless:// он игнорирует).
@@ -301,7 +357,10 @@ make_split_json() {
 
 # Пересобираем файлы подписок: по одному файлу на пользователя, тело — base64 со ссылками.
 rebuild_subs() {
-  mkdir -p "$WEB/sub"
+  local webgroup=www-data
+  getent group www-data >/dev/null || webgroup=nginx
+  install -d -m2750 -g "$webgroup" "$WEB/sub"
+  local oldmask; oldmask=$(umask); umask 027
   rm -f "$WEB/sub/"*
   local name token
   while read -r name token; do
@@ -311,14 +370,19 @@ rebuild_subs() {
       make_split_json "$name" > "$WEB/sub/$token-split"
     fi
   done < "$TOKENS"
-  chmod -R a+rX "$WEB"
+  umask "$oldmask"
+  chmod 755 "$WEB"
+  chmod 644 "$WEB"/*.html "$WEB"/logo.png
+  if [[ -e $WEB/down.bin ]]; then chmod 644 "$WEB/down.bin"; fi
 }
 
 add_token() { echo "$1 $(openssl rand -hex 16)" >> "$TOKENS"; chmod 600 "$TOKENS"; }
 
 write_web() {
   local ip=$1 sub_port=$2 support=$3
-  mkdir -p "$WEB/sub"
+  local webgroup=www-data
+  getent group www-data >/dev/null || webgroup=nginx
+  install -d -m2750 -g "$webgroup" "$WEB/sub"
   write_logo "$WEB/logo.png"
   cat > "$WEB/index.html" <<EOF
 <!doctype html><html lang="ru"><head><meta charset="utf-8">
@@ -330,18 +394,27 @@ EOF
 
   local title_b64 support_hdr=""
   title_b64=$(printf '%s' "$TITLE" | base64 -w0)
+  [[ -z $support || $support =~ ^https://[a-zA-Z0-9._/-]+$ ]] || die "Нужна HTTPS-ссылка поддержки без параметров"
   if [[ -n $support ]]; then support_hdr="add_header support-url \"$support\" always;"; fi
 
+  local host; host=$(tls_host) || return 1
   local logdir; logdir=$(log_dir)
-  mkdir -p "$logdir"
+  install -d -m700 "$logdir"
   cat > "$NGINX_CONF" <<EOF
 # LastVN: сервер подписок (Happ, INCY, v2rayNG, Hiddify и др.)
 log_format lastvn_speed '\$time_iso8601 ip=\$remote_addr down=\$arg_d up=\$arg_u note="\$arg_n" ua="\$http_user_agent"';
 
+limit_req_zone \$binary_remote_addr zone=lv_static:4m rate=5r/s;
 server {
-    listen $sub_port;
-    listen [::]:$sub_port;
-    server_name _;
+    listen $sub_port ssl;
+    listen [::]:$sub_port ssl;
+    server_name $host;
+    ssl_certificate /etc/lastvn-tls/fullchain.pem;
+    ssl_certificate_key /etc/lastvn-tls/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    limit_req zone=lv_static burst=30 nodelay;
+    limit_req_status 429;
+    client_max_body_size 4k;
     server_tokens off;
     root $WEB;
     access_log off;
@@ -352,20 +425,23 @@ server {
     # Спидтест «напрямую до сервера, без VPN»: /speed — страница, /down — 100 МБ, /up — приём POST.
     location = /speed { default_type text/html; charset utf-8; try_files /speed.html =404; }
     location = /down  { add_header Cache-Control "no-store" always; try_files /down.bin =404; }
-    location = /up    { client_max_body_size 0; client_body_buffer_size 1m; add_header Cache-Control "no-store" always; return 204; }
-    location = /up1   { client_max_body_size 0; client_body_buffer_size 1m; keepalive_requests 1; add_header Cache-Control "no-store" always; return 204; }
+    location = /up    { client_max_body_size 128m; client_body_buffer_size 1m; add_header Cache-Control "no-store" always; return 204; }
+    location = /up1   { client_max_body_size 128m; client_body_buffer_size 1m; keepalive_requests 1; add_header Cache-Control "no-store" always; return 204; }
     location = /log   { access_log $logdir/speed.log lastvn_speed; add_header Cache-Control "no-store" always; return 204; }
 
-    # Логи: только по секретному пути (токен первого пользователя), без листинга.
-    location /logs/ { default_type text/plain; charset utf-8; add_header Cache-Control "no-store" always; autoindex off; }
-
+    location /logs/ { return 404; }
     location /sub/ {
+        access_log off;
+        error_log /dev/null;
+        if (\$request_method !~ ^(GET|HEAD)$) { return 405; }
+        add_header Cache-Control "private, no-store" always;
+        add_header Referrer-Policy no-referrer always;
         default_type text/plain;
         charset utf-8;
         add_header profile-title "base64:$title_b64" always;
         add_header profile-update-interval "12" always;
         add_header subscription-userinfo "upload=0; download=0; total=0; expire=0" always;
-        add_header profile-web-page-url "http://$ip:$sub_port/" always;
+        add_header profile-web-page-url "https://$host:$sub_port/" always;
         add_header content-disposition "attachment; filename=\"LastVN\"" always;
         $support_hdr
         try_files \$uri =404;
@@ -428,7 +504,9 @@ $('b').onclick=async()=>{$('b').disabled=true;$('d').textContent=$('u').textCont
   $('b').disabled=false};
 </script></body></html>
 HTML
-  chmod -R a+rX "$WEB"
+  chmod 755 "$WEB"
+  chmod 644 "$WEB"/*.html "$WEB"/logo.png
+  if [[ -e $WEB/down.bin ]]; then chmod 644 "$WEB/down.bin"; fi
 }
 
 show_user() {
@@ -466,6 +544,7 @@ cmd_install() {
   installed && die "LastVN уже установлен. Для переустановки сначала: $0 uninstall"
 
   install_deps
+  tls_host >/dev/null
   port_free "$port"
   port_free "$sub_port"
   install_xray
@@ -481,6 +560,7 @@ cmd_install() {
 
   write_config "$port" "$sni" "$priv" "$sid" "$path" \
     "$(jq -nc --arg id "$uuid" --arg n "$name" '[{id:$id, email:$n}]')"
+  install -m600 /dev/null "$STATE"
   cat > "$STATE" <<EOF
 SERVER_IP=$ip
 PORT=$port
@@ -491,7 +571,7 @@ SHORT_ID=$sid
 XHTTP_PATH=$path
 EOF
   chmod 600 "$STATE"
-  : > "$TOKENS"
+  install -m600 /dev/null "$TOKENS"
   add_token "$name"
 
   open_port "$port"
@@ -556,7 +636,7 @@ cmd_status() {
   # shellcheck disable=SC1090
   source "$STATE"
   echo "Сервер:   $SERVER_IP:$PORT   SNI: $SNI   path: $XHTTP_PATH"
-  echo "Подписки: http://$SERVER_IP:$SUB_PORT/sub/..."
+  echo "Подписки: $(sub_base)/sub/..."
   echo "Xray:     $("$XRAY_BIN" version | head -1)"
   echo "xray:     $(systemctl is-active xray)"
   echo "nginx:    $(systemctl is-active nginx)"
@@ -575,17 +655,12 @@ install_mtg_bin() {
     aarch64|arm64) arch=arm64 ;;
     *) die "архитектура $(uname -m) не поддерживается для mtg" ;;
   esac
-  url=$(curl -fsSL https://api.github.com/repos/9seconds/mtg/releases/latest 2>/dev/null \
-        | jq -r --arg a "linux-$arch.tar.gz" '.assets[] | select(.name | endswith($a)) | .browser_download_url' 2>/dev/null | head -1 || true)
-  if [[ -z $url ]]; then
-    # Запасной путь без API: версия из редиректа /releases/latest -> /releases/tag/vX.Y.Z
-    local tag
-    tag=$(curl -fsSI https://github.com/9seconds/mtg/releases/latest | tr -d '\r' | sed -n 's#^[Ll]ocation:.*/tag/##p')
-    [[ -n $tag ]] || die "не нашёл релиз mtg на GitHub"
-    url="https://github.com/9seconds/mtg/releases/download/$tag/mtg-${tag#v}-linux-$arch.tar.gz"
-  fi
+  local checksum=11c038ea5eeebd5d49148048975c24f7b0c4fa4c1cf4f15a2410203e2da01812
+  if [[ $arch == arm64 ]]; then checksum=86e0fc6f50bfb453b7a6e8b91497c6661a7d64a3f607828e0e42f534d795ac5a; fi
+  url="https://github.com/9seconds/mtg/releases/download/v2.3.0/mtg-2.3.0-linux-$arch.tar.gz"
   tmp=$(mktemp -d)
-  curl -fsSL "$url" -o "$tmp/mtg.tar.gz"
+  curl -fsSL --proto '=https' --proto-redir '=https' "$url" -o "$tmp/mtg.tar.gz"
+  printf '%s  %s\n' "$checksum" "$tmp/mtg.tar.gz" | sha256sum -c -
   tar -xzf "$tmp/mtg.tar.gz" -C "$tmp"
   install -m 755 "$(find "$tmp" -type f -name mtg | head -1)" "$MTG_BIN"
   rm -rf "$tmp"
@@ -641,13 +716,12 @@ cmd_mtproto() {
   local secret; secret=$("$MTG_BIN" generate-secret --hex "$domain")
   [[ $secret == ee* ]] || die "не удалось сгенерировать секрет: $secret"
 
+  install -m600 /dev/null "$MTG_CONF"
   cat > "$MTG_CONF" <<CONF
 # LastVN: MTProto-прокси (FakeTLS под $domain)
 secret = "$secret"
 bind-to = "0.0.0.0:$port"
 CONF
-  chmod 644 "$MTG_CONF"   # mtg работает под DynamicUser; секрет всё равно уходит клиентам в ссылке
-
   cat > "$MTG_UNIT" <<UNIT
 [Unit]
 Description=LastVN MTProto proxy (mtg)
@@ -655,7 +729,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=$MTG_BIN run $MTG_CONF
+LoadCredential=mtg.toml:$MTG_CONF
+ExecStart=$MTG_BIN run %d/mtg.toml
 Restart=always
 RestartSec=3
 DynamicUser=true
@@ -702,7 +777,7 @@ cmd_upgrade() {
   LAB2_SNI=$(sed -n 's/^LAB2_SNI=//p' "$STATE" 2>/dev/null || true)
   local SPLIT_PORT; SPLIT_PORT=$(sed -n 's/^SPLIT_PORT=//p' "$STATE" 2>/dev/null || true)
   local LOGLEVEL; LOGLEVEL=$(sed -n 's/^LOGLEVEL=//p' "$STATE" 2>/dev/null || true)
-  cp "$CONFIG" "$CONFIG.bak"
+  install -m600 "$CONFIG" "$CONFIG.bak"
   write_config "$port" "$sni" "$priv" "$sid" "$path" "$clients" "$target"
   if ! "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null; then
     cp "$CONFIG.bak" "$CONFIG"
@@ -717,7 +792,7 @@ cmd_upgrade() {
   write_speedtest
   rebuild_subs
   install_monitor
-  echo "Спидтест до сервера (без VPN): http://$SERVER_IP:$SUB_PORT/speed"
+  echo "Спидтест до сервера (без VPN): $(sub_base)/speed"
   cmd_logs
   green "Конфиг обновлён (VLESS + XHTTP + Reality). Ключи, ссылки и подписки прежние."
   local name
@@ -768,7 +843,7 @@ write_http80() {
         proxy_set_header Connection \"\";
         proxy_request_buffering off;
         proxy_buffering off;
-        client_max_body_size 0;
+        client_max_body_size 128m;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
     }"
@@ -783,6 +858,8 @@ server {
     access_log off;
     location /.well-known/acme-challenge/ { root /var/www/lastvn-acme; }
     $split_loc
+    location ^~ /sub/ { access_log off; return 404; }
+    location ^~ /logs/ { access_log off; return 404; }
     location / { return 301 https://\$host\$request_uri; }
 }
 NGX
@@ -864,7 +941,7 @@ cmd_selfsteal() {
   LAB2_SNI=$(sed -n 's/^LAB2_SNI=//p' "$STATE" 2>/dev/null || true)
   local SPLIT_PORT; SPLIT_PORT=$(sed -n 's/^SPLIT_PORT=//p' "$STATE" 2>/dev/null || true)
   local LOGLEVEL; LOGLEVEL=$(sed -n 's/^LOGLEVEL=//p' "$STATE" 2>/dev/null || true)
-  cp "$CONFIG" "$CONFIG.bak"
+  install -m600 "$CONFIG" "$CONFIG.bak"
   write_config "$port" "$domain" "$priv" "$sid" "$path" "$clients" "127.0.0.1:$SELFSTEAL_PORT"
   if ! "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null; then
     cp "$CONFIG.bak" "$CONFIG"
@@ -883,17 +960,7 @@ cmd_selfsteal() {
 SELF="/usr/local/sbin/lastvn"
 MON_UNIT="/etc/systemd/system/lastvn-monitor.service"
 
-log_dir() {
-  local tok; tok=$(awk 'NR==1 {print $2}' "$TOKENS" 2>/dev/null || true)
-  [[ -n $tok ]] || tok=nologs
-  echo "$WEB/logs/$tok"
-}
-
-logs_url() {
-  # shellcheck disable=SC1090
-  source "$STATE"
-  echo "http://$SERVER_IP:$SUB_PORT/logs/$(basename "$(log_dir)")/"
-}
+log_dir() { echo /var/log/lastvn; }
 
 install_self() {
   # Копия скрипта в системный путь — для службы мониторинга и удобного вызова «lastvn ...».
@@ -910,7 +977,7 @@ net_bytes() {
 
 cmd_monitor_loop() {
   local dir iface prx ptx pidle ptotal n=0
-  dir=$(log_dir); mkdir -p "$dir"
+  dir=$(log_dir); install -d -m700 "$dir"
   iface=$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)
   [[ -n $iface ]] || iface=$(awk -F'\t' '$2=="00000000" {print $1; exit}' /proc/net/route 2>/dev/null || true)
   [[ -n $iface ]] || iface=eth0
@@ -992,11 +1059,8 @@ UNIT
 }
 
 cmd_logs() {
-  need_installed
-  echo "Логи (открываются в браузере):"
-  echo "  $(logs_url)status.txt  — состояние сервера, журналы xray и mtg"
-  echo "  $(logs_url)net.log     — трафик по секундам во время тестов"
-  echo "  $(logs_url)speed.log   — результаты спидтеста http://IP:$SUB_PORT/speed"
+  need_root; need_installed
+  echo "Локальные журналы в $(log_dir)"
 }
 
 # Лаборатория: копия VPN-входа на втором порту, чтобы сравнивать по логам (порт/режим).
@@ -1039,7 +1103,7 @@ cmd_split() {
     # shellcheck disable=SC1090
     source "$STATE"
     green "Подписка split (JSON для Happ):"
-    echo "  http://$SERVER_IP:$SUB_PORT/sub/$(awk 'NR==1 {print $2}' "$TOKENS")-split"
+    echo "  $(sub_base)/sub/$(awk 'NR==1 {print $2}' "$TOKENS")-split"
     return
   fi
   # shellcheck disable=SC1090
@@ -1071,7 +1135,7 @@ cmd_selftest() {
   # shellcheck disable=SC1090
   source "$STATE"
   local dir uuid out tmp
-  dir=$(log_dir); mkdir -p "$dir"; out="$dir/selftest.txt"
+  dir=$(log_dir); install -d -m700 "$dir"; out="$dir/selftest.txt"
   uuid=$(jq -r '.inbounds[0].settings.clients[0].id' "$CONFIG")
   tmp=$(mktemp -d)
   local reality
@@ -1156,7 +1220,11 @@ cmd_uninstall() {
   need_root
   read -r -p "Удалить Xray, подписки и все ключи пользователей? [y/N] " ans
   [[ $ans =~ ^[Yy]$ ]] || exit 0
-  bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ remove --purge || true
+  systemctl disable --now xray
+  if grep -qs '^# LastVN managed$' /etc/systemd/system/xray.service; then
+    rm -f "$XRAY_BIN" /etc/systemd/system/xray.service /usr/local/share/xray/{geoip,geosite}.dat
+    systemctl daemon-reload
+  fi
   if [[ -f $MTG_CONF ]]; then cmd_mtproto_remove; fi
   systemctl disable --now lastvn-monitor 2>/dev/null || true
   rm -f "$MON_UNIT" "$SELF"

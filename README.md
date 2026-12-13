@@ -1,3 +1,7 @@
+## Безопасная установка
+
+Для новой установки нужны systemd с LoadCredential, архитектура x86_64 или aarch64, DNS и действующий сертификат. Укажите домен в /etc/lastvn-tls/hostname, цепочку в fullchain.pem и ключ в privkey.pem в том же каталоге. Закройте ключ правами 600 и настройте обновление сертификата с перезагрузкой конфигурации nginx. Журналы доступны root локально в /var/log/lastvn. При обновлении существующего сервера сначала проверьте способ чтения конфигурации службой Xray.
+
 # LastVN
 
 Установщик для VPS, два канала:
@@ -21,12 +25,12 @@ ssh root@IP_СЕРВЕРА
 Скачиваем и запускаем:
 
 ```bash
-curl -fsSL -o lastvn.sh https://raw.githubusercontent.com/viuwsiw/LastVN/main/lastvn.sh && sudo bash lastvn.sh install
+sudo bash ./lastvn.sh install
 ```
 
 Лучше ставить на **чистую** систему: если порты 443 или 2096 заняты, установщик остановится и покажет, кем именно.
 
-В конце будет **ссылка-подписка** `http://IP:2096/sub/<токен>` и ключ `vless://`. В Happ/INCY: «+» → «Вставить из буфера».
+В конце будет **ссылка-подписка** `https://vpn.example.org:2096/sub/<токен>` и ключ `vless://`. В Happ/INCY: «+» → «Вставить из буфера».
 
 Параметры (необязательные):
 
@@ -42,12 +46,12 @@ sudo bash lastvn.sh install --port 443 --sub-port 2096 --sni www.microsoft.com -
 |---|---|
 | `profile-title` | `LastVN: первый, надежный` (base64; лимит Happ — 25 символов) |
 | `profile-update-interval` | 12 часов |
-| `profile-web-page-url` | `http://IP:2096/` — страница с логотипом |
+| `profile-web-page-url` | `https://vpn.example.org:2096/` — страница с логотипом |
 | `support-url` | если передан `--support-url` |
 
 Название меняется в переменной `TITLE` в начале `lastvn.sh`.
 
-**Про логотип.** Своя иконка провайдера в Happ и INCY подключается не через подписку, а через регистрацию провайдера в самих приложениях (Happ — provider ID, INCY — Premium API, поле `logoUrl`). Логотип уже лежит на сервере по адресу `http://IP:2096/logo.png`, эту ссылку можно указать при регистрации.
+**Про логотип.** Своя иконка провайдера в Happ и INCY подключается не через подписку, а через регистрацию провайдера в самих приложениях (Happ — provider ID, INCY — Premium API, поле `logoUrl`). Логотип уже лежит на сервере по адресу `https://vpn.example.org:2096/logo.png`, эту ссылку можно указать при регистрации.
 
 ## Управление
 
