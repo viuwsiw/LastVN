@@ -71,6 +71,22 @@ class Tests(unittest.TestCase):
     def begin(self):
         self.api('activate',login='old',password='1111',next=self.pw,link=a.SUB+self.token)
 
+    def test_question(self):
+        form=dict(reply='reader@example.org',topic='Подписка',question='Как перенести подписку?')
+        with patch.object(a.delivery,'config',return_value={'mail':'admin@example.org'}),patch.object(a.delivery,'deliver') as mail:
+            result=self.api('question',**form)
+            self.assertTrue(result['sent'])
+            msg,target,_=mail.call_args.args
+            self.assertEqual(target,'admin@example.org')
+            self.assertEqual(msg['Reply-To'],form['reply'])
+            for bad in [dict(reply='x@example.org\nBcc: spam@example.org'),dict(topic='unknown'),dict(question=a.SUB+self.token)]:
+                self.assertRaises(a.Problem,self.api,'question',**{**form,**bad})
+            mail.assert_called_once()
+
+    def test_question_failure(self):
+        with patch.object(a,'send_question',side_effect=TimeoutError):
+            self.assertRaises(a.Problem,self.api,'question',reply='test@example.org',topic='Другое',question='Вопрос')
+
     def test_existing(self):
         self.assertEqual(self.api('login',login='old',password='1111')['screen'],'activate')
         self.assertEqual(self.api('me')['screen'],'login')

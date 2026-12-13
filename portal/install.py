@@ -63,10 +63,14 @@ def renderer():
 
 
 def links(text):
-    if 'def portal_links(' in text and '*portal_links(notice),' in text:
-        return text
     source = (HERE.parent/'lastos-subscriptions.py').read_text()
     helper = source[source.index('def portal_links('):source.index('def app_metadata(')]
+    if text.count('def portal_links(')==1 and '*portal_links(notice),' in text:
+        start=text.index('def portal_links(')
+        end=text.index('def app_metadata(',start)
+        if text[start:end].count('def portal_links(')!=1 or '\ndef ' in text[start:end]:
+            raise ValueError('Unknown profile metadata')
+        return text[:start]+helper+text[end:]
     old = '("announce", "base64:" + base64.b64encode(notice[:200].encode()).decode("ascii")),'
     if text.count(old)!=1 or text.count('def app_metadata(')!=1:
         raise ValueError('Unknown subscription metadata')

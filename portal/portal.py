@@ -84,6 +84,18 @@ def send(mail, purpose, code):
     delivery.deliver(msg,mail,cfg)
 
 
+def send_question(reply, topic, body):
+    cfg = delivery.config()
+    recipient = cfg.get('support',cfg['mail'])
+    msg = EmailMessage()
+    msg['From'] = cfg['mail']
+    msg['To'] = recipient
+    msg['Reply-To'] = reply
+    msg['Subject'] = 'LastVN · Вопрос · ' + topic
+    msg.set_content(f'Почта для ответа (указана посетителем): {reply}\n\n{body}')
+    delivery.deliver(msg,recipient,cfg)
+
+
 def throttle(db, key, count, seconds):
     now = int(time.time())
     with db:
@@ -127,6 +139,24 @@ def run(db, form, cookie, ip):
                        quota=item['quota'],rate=item['rate'])
         return out,None
     throttle(db,'ip:'+ip,100,300)
+    if op=='question':
+        reply = form.get('reply','').strip().lower()
+        body = form.get('question','').strip()
+        topic = form.get('topic','')
+        check(len(reply)<=254 and re.fullmatch(r'[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,63}',reply),
+              'Проверьте адрес почты.')
+        check(topic in ('Подключение','Личный кабинет','Подписка','Другое'),'Выберите тему.')
+        check(5<=len(body)<=800,'Введите от 5 до 800 символов.')
+        check(not re.search(r'/sub/|(?:vless|trojan)://',body,re.I),'Уберите личную ссылку из вопроса.')
+        throttle(db,'question-ip:'+ip,6,600)
+        throttle(db,'question-reply:'+reply,3,3600)
+        throttle(db,'question-total',30,3600)
+        try:
+            send_question(reply,topic,body)
+        except Exception as exc:
+            print('Question error',type(exc).__name__,flush=True)
+            raise Problem('Письмо не отправлено. Повторите позже или напишите в Telegram.')
+        return {'sent':True},None
     if op in ('bind','change'):
         check(me,'Войдите заново.')
         name = me['name']

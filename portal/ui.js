@@ -1,4 +1,4 @@
-const modal=document.querySelector('dialog'), box=modal.querySelector('form'), enter=document.querySelector('#enter');
+const modal=document.querySelector('#panel'), box=modal.querySelector('form'), enter=document.querySelector('#enter');
 let data={}, user=null;
 async function api(form){
  const req=await fetch('/account/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});
@@ -47,8 +47,8 @@ function show(s,msg=''){
   if(!user)return openPage('profile');
   data={};fields='<p id="user"></p>';
   if(user.url){
-   fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку ↗</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
-  }else fields+='<p style="margin-top:18px">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram ↗</a>';
+   fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
+  }else fields+='<p style="margin-top:18px">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram</a>';
   links=(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
  }
  box.innerHTML='<h2>'+title+'</h2><p>'+intro+'</p>'+fields+'<p role="status"></p>'+(ok?'<button class="pill" type="submit">'+ok+'</button>':'')+links;
@@ -63,7 +63,7 @@ function show(s,msg=''){
   input.after(toggle);
   toggle.onclick=()=>{input.type=input.type==='password'?'text':'password';toggle.textContent=input.type==='password'?'Показать':'Скрыть'};
  }
- if(!modal.open)modal.showModal();
+
  box.querySelector('input,button,a')?.focus({preventScroll:true});
  modal.scrollTop=0;
  box.onsubmit=async e=>{
@@ -74,40 +74,33 @@ function show(s,msg=''){
   const form=s==='verify'?{...data,...values}:s==='activate'?{...data,...values,op:s}:{op:s,...values};
   try{
    const r=await api(form);
-   if(!modal.open||!button.isConnected)return;
+   if(!button.isConnected)return;
    data=r.screen==='verify'?{...form,challenge:r.challenge}:r.screen==='activate'?form:{};
-   if(r.screen==='profile'||r.screen==='offer'){await refresh();show(r.screen==='offer'?'offer':user?'profile':'login')}
+   if(r.screen==='profile'||r.screen==='offer'){history.replaceState(null,'','#account');await refresh();show(r.screen==='offer'?'offer':user?'profile':'login')}
    else show(r.screen,r.message)
   }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false;button.textContent=original}
  }
 }
-async function refresh(){const r=await api({op:'me'});user=r.login?r:null;enter.textContent=user?'Кабинет':'Войти'}
+async function refresh(){const r=await api({op:'me'});user=r.login?r:null;enter.textContent='Личный кабинет'}
 async function openPage(s){
  if(s==='profile'){try{await refresh()}catch(e){show('login',e.message);return}if(!user)s='login'}
  show(s)
 }
-modal.querySelector('.brand').onclick=()=>modal.close();
-modal.onclose=()=>{box.replaceChildren();data={}};
+
 modal.onclick=async e=>{
  const dest=e.target.dataset.go;
  if(!dest)return;
  try{
-  if(dest==='close'){modal.close();return}
+
   if(dest==='copy'){
    try{await navigator.clipboard.writeText(user.url);e.target.textContent='Ссылка скопирована'}
    catch{const input=document.createElement('input');input.readOnly=true;input.value=user.url;input.setAttribute('aria-label','Ссылка для ручного копирования');e.target.replaceWith(input);input.select()}
    return
   }
-  if(dest==='logout'){await api({op:'logout'});user=null;enter.textContent='Войти';modal.close();return}
+  if(dest==='logout'){await api({op:'logout'});user=null;location.hash='top';return}
   data={};openPage(dest)
  }catch(err){box.querySelector('[role=status]').textContent=err.message}
 };
-enter.onclick=()=>openPage('profile');
-document.querySelector('.cta').onclick=e=>{e.preventDefault();openPage(user?'profile':'register')};
-if(location.protocol==='https:'||location.hostname==='localhost'){
- refresh().then(()=>{if(location.hash==='#account')show(user?'profile':'login')}).catch(()=>{})
-}
-
 const nodes=document.querySelector('.nodes'),checks=document.querySelector('#checks');
 nodes.onclick=()=>{checks.hidden=!checks.hidden;nodes.setAttribute('aria-expanded',String(!checks.hidden))};
 async function updateNodes(){
@@ -122,6 +115,10 @@ async function updateNodes(){
   const row=document.createElement('div');row.textContent=node.firstChild.textContent+' · '+label;rows.push(row);
  }
  document.querySelector('#report').replaceChildren(...rows);
+ document.querySelector('#mailMessage').textContent=state.mail===true?'Письма будут поступать стабильно. Если нет письма — проверьте папку «Спам».':state.mail===false?'Письма с авторизацией могут не приходить. Подождите некоторое время, идёт устранение неполадок.':'Статус почты пока неизвестен.';
+ const status=document.querySelector('#mailState');
+ status.textContent='Почта · '+(state.mail===true?'Доступна':state.mail===false?'Недоступна':'Нет данных');
+ status.className=state.mail===true?'up':state.mail===false?'down':'';
 }
 updateNodes();
 setInterval(()=>{if(!document.hidden)updateNodes()},30000);
@@ -130,3 +127,35 @@ function navOpen(open){menu.classList.toggle('open',open);toggleMenu.setAttribut
 toggleMenu.onclick=()=>navOpen(!menu.classList.contains('open'));
 document.addEventListener('click',e=>{if(e.target!==toggleMenu)navOpen(false)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){navOpen(false);checks.hidden=true;nodes.setAttribute('aria-expanded','false')}});
+const ask=document.querySelector('#ask');
+ask.onsubmit=async e=>{
+ e.preventDefault();
+ const button=ask.querySelector('button'),note=ask.querySelector('p');
+ button.disabled=true;note.textContent='Отправляем…';
+ try{
+  await api({op:'question',...Object.fromEntries(new FormData(ask))});
+  ask.reset();note.textContent='Вопрос отправлен. Ответ придёт на указанную почту.';
+ }catch(error){note.textContent=error.message}
+ finally{button.disabled=false}
+};
+async function route(){
+ const hash=location.hash;
+ const account=['#account','#register'].includes(hash);
+ const questions=hash==='#questions'||hash==='#faq';
+ document.querySelector('#landing').hidden=account||questions;
+ document.querySelector('#questionsPage').hidden=!questions;
+ document.querySelector('#accountPage').hidden=!account;
+ document.title=account?'Личный кабинет · LastVN':questions?'Вопросы · LastVN':'LastVN — Частный VPN';
+ box.replaceChildren();data={};
+ if(account||questions)window.scrollTo({top:0,behavior:'instant'});
+ else if(hash)document.getElementById(hash.slice(1))?.scrollIntoView();
+ window.dispatchEvent(new Event('resize'));
+ if(!account)return;
+ box.textContent='Загрузка…';
+ try{
+  await refresh();
+  if(location.hash===hash)show(user?'profile':hash==='#register'?'register':'login');
+ }catch(e){if(location.hash===hash)show('login',e.message)}
+}
+window.addEventListener('hashchange',route);
+route();

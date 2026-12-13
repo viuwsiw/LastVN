@@ -24,6 +24,7 @@ def postbox(cfg, recipient, msg):
     payload = json.dumps({
         'FromEmailAddress':cfg['sender'],
         'Destination':{'ToAddresses':[recipient]},
+        **({'ReplyToAddresses':[str(msg['Reply-To'])]} if msg['Reply-To'] else {}),
         'Content':{'Simple':{'Subject':{'Data':str(msg['Subject']),'Charset':'UTF-8'},
                              'Body':{'Text':{'Data':msg.get_content(),'Charset':'UTF-8'}}}}
     }).encode()

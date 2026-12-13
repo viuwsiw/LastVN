@@ -39,3 +39,8 @@
   li.replaceChildren(btn,info);
  }
 })();
+const incy=document.createElement('a');
+incy.textContent='Открыть в INCY';
+incy.href='incy://add/'+location.origin+location.pathname;
+incy.id='incy';
+document.querySelector('.actions').prepend(incy);

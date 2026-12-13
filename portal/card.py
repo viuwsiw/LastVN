@@ -31,6 +31,6 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
     page = page.replace('Скопировать подписку</button>', 'Скопировать подписку</button>'+tools)
     page = page.replace('Открыть профиль</a>', 'Скачать профиль</a>').replace('<a href="'+escape(route,quote=True)+'?format=profile"', '<a download="LastVN.txt" href="'+escape(route,quote=True)+'?format=profile"')
     guide = '<h2 class="setupTitle">Как подключить устройство</h2>'+PORTAL_GUIDE
-    help_links = '<footer class="help"><a href="https://lastvn.ru/" rel="noreferrer">lastvn.ru</a><a href="https://92-243-74-67.sslip.io/" rel="noreferrer">92-243-74-67.sslip.io</a><a href="https://t.me/iuanvl" rel="noreferrer">Поддержка</a><a href="https://t.me/last_vn" rel="noreferrer">Группа LastVN</a></footer>'
+    help_links = '<footer class="help"><a href="/#questions">Вопросы</a><a href="https://lastvn.ru/" rel="noreferrer">lastvn.ru</a><a href="https://92-243-74-67.sslip.io/" rel="noreferrer">92-243-74-67.sslip.io</a><a href="https://t.me/iuanvl" rel="noreferrer">Поддержка</a><a href="https://t.me/last_vn" rel="noreferrer">Группа LastVN</a></footer>'
     page = page.replace('</main>',guide+help_links+'</main>')
     return page.replace('<script>'+SCRIPT+'</script>', '<script>'+PORTAL_JS+'</script>').encode()

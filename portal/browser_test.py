@@ -16,6 +16,8 @@ def main(tmp):
     token='b'*32
     a.SNAP.write_text(json.dumps({'demo':dict(token=token,active=True,used=14312321344,uploaded=1431321344,quota=0,rate=0)}))
     codes=[]
+    questions=[]
+    a.send_question=lambda *args:questions.append(args)
     a.send=lambda mail,purpose,code:codes.append(code)
     a.health.snapshot=lambda: {'ru':True,'de':True,'mail':True}
     a.init()
@@ -30,7 +32,7 @@ def main(tmp):
             c=http.client.HTTPConnection('localhost')
             c.sock=socket.socket(socket.AF_UNIX)
             c.sock.connect(sock)
-            c.request('POST','/account/',r.request.post_data,headers={k:v for k,v in r.request.all_headers().items() if k in ('cookie','origin','content-type')})
+            c.request('POST','/account/',r.request.post_data_buffer,headers={k:v for k,v in r.request.all_headers().items() if k in ('cookie','origin','content-type')})
             response=c.getresponse()
             r.fulfill(status=response.status,headers=dict(response.getheaders()),body=response.read())
             c.close()
@@ -49,7 +51,7 @@ def main(tmp):
         def submit(**fields):
             for name,val in fields.items():
                 p.locator('[name='+name+']').fill(val)
-            p.locator('button[type=submit]').click()
+            p.locator('#panel button[type=submit]').click()
         def go(dest):
             p.locator('[data-go='+dest+']').click()
         def screen(name):
@@ -60,7 +62,8 @@ def main(tmp):
         assert p.locator('.support').get_attribute('href')=='https://t.me/iuanvl'
         p.locator('#mail.up').wait_for()
         p.locator('.nodes').click()
-        assert '465' in p.locator('#checks').inner_text()
+        assert '465' not in p.locator('#checks').inner_text()
+        assert 'стабильно' in p.locator('#checks').inner_text()
         p.locator('.nodes').click()
         screen('status')
         p.set_viewport_size(dict(width=375,height=800))
@@ -69,7 +72,7 @@ def main(tmp):
         p.locator('#toggle').click()
         p.locator('#menu a[href="#setup"]').click()
         p.locator('.guide button').nth(1).click()
-        assert 'v2rayNG' in p.locator('.download').inner_text()
+        assert 'INCY' in p.locator('.download').inner_text()
         p.locator('.guide').screenshot(path='guide.png')
         assert p.locator('footer a[href="https://t.me/last_vn"]').count()==1
         p.locator('footer').scroll_into_view_if_needed()
@@ -77,6 +80,23 @@ def main(tmp):
         p.locator('footer').screenshot(path='footer.png')
         p.evaluate('window.scrollTo({top:0,behavior:"instant"})')
         p.set_viewport_size(dict(width=1280,height=850))
+        p.locator('#menu a[href="#questions"]').click()
+        p.locator('#ask').wait_for()
+        assert p.locator('#mailState').inner_text()=='Почта · Доступна'
+        screen('questions')
+        p.set_viewport_size(dict(width=375,height=800))
+        assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        p.locator('#ask').scroll_into_view_if_needed()
+        p.wait_for_timeout(350)
+        assert p.locator('#ask button').is_visible()
+        p.screenshot(path='questions-mobile.png',full_page=True)
+        p.set_viewport_size(dict(width=1280,height=850))
+        p.locator('[name=reply]').fill('reply@example.org')
+        p.locator('[name=question]').fill('Как подключиться?')
+        p.locator('#ask button').click()
+        p.get_by_text('Вопрос отправлен.',exact=False).wait_for()
+        assert len(questions)==1
+        p.locator('#questionsPage .back').click()
         p.locator('.cta').click()
         screen('register')
         p.locator('.reveal').click()
@@ -103,6 +123,7 @@ def main(tmp):
         screen('phone')
         p.locator('#sub').click()
         p.get_by_text('Моя подписка',exact=True).wait_for()
+        assert p.locator('#incy').get_attribute('href')=='incy://add/'+a.SUB+token
         screen('subscription-mobile')
         assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
         p.locator('#showQR').click()
@@ -113,7 +134,7 @@ def main(tmp):
         p.locator('.profiles button').first.click()
         assert p.locator('.profiles li p').first.is_visible()
         p.locator('.guide button').nth(2).click()
-        assert 'v2rayN' in p.locator('.download').inner_text()
+        assert 'INCY' in p.locator('.download').inner_text()
         p.locator('.profiles button').first.click()
         p.evaluate('window.scrollTo(0,0)')
         p.set_viewport_size(dict(width=1280,height=920))

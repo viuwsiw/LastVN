@@ -1,0 +1,25 @@
+<div id="questionsPage" class="view" hidden>
+ <a href="#top" class="back">← На главную</a>
+ <div class="columns">
+  <div><h1>Вопросы</h1><!--FAQ--></div>
+  <form class="sheet glass" id="ask">
+   <h2>Задать вопрос</h2>
+   <div id="mailState" role="status">Почта · Проверка</div>
+   <label>Почта для ответа<input name="reply" autocomplete="email" type="email" required maxlength="254" placeholder="name@example.com"></label>
+   <label>Тема<select name="topic"><option>Подключение</option><option>Личный кабинет</option><option>Подписка</option><option>Другое</option></select></label>
+   <label>Вопрос<textarea name="question" required minlength="5" maxlength="800" rows="5" placeholder="Опишите ситуацию. Не указывайте пароли, коды и личные ссылки."></textarea></label>
+   <button class="pill" type="submit">Отправить вопрос</button>
+   <p role="status"></p>
+  </form>
+ </div>
+</div>
+<div class="view" id="accountPage" hidden>
+ <a href="#top" class="back">← На главную</a>
+ <div class="columns">
+  <div><h1>Личный<br><span>кабинет</span></h1>
+   <p class="lead">Подписка, расход трафика и настройки доступа LastVN.</p>
+   <div class="shortcuts"><a href="#setup">Настроить INCY →</a><a href="#questions">Задать вопрос →</a></div>
+  </div>
+  <div id="panel" class="sheet glass"><form></form></div>
+ </div>
+</div>

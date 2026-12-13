@@ -21,3 +21,6 @@ button:hover,a:hover{filter:brightness(1.15);text-decoration:underline}
 #qr p{white-space:normal}
 #qr button{width:100%;padding:14px}
 @media(max-width:365px){.actions a,.actions #showQR{font-size:12px;padding:12px 6px}}
+.actions #incy{background:linear-gradient(125deg,#bafff7,#6cead7);color:#082129}
+.actions button[data-format]{background:#102637;color:#adf8ee;border:1px solid #aaffff35}
+@media(max-width:550px){.actions button[data-format]{flex-basis:100%}}
