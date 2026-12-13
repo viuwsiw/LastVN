@@ -1,1 +1,16 @@
 dialog{width:min(450px,94vw);padding:30px;border-radius:30px;color:white;max-height:92dvh;background:linear-gradient(145deg,#173744e8,#081320f7 65%)!important;box-shadow:inset 0 1px 1px #efffff38,0 40px 130px #000b!important;scrollbar-width:thin}dialog::backdrop{background:#01071088;backdrop-filter:blur(8px)}dialog h2{font-size:30px;margin:17px 0 8px}dialog p{font-size:14px}dialog label{display:block;font-size:14px;margin:15px 0 0;color:#d9e7eb}dialog input{width:100%;margin-top:7px;background:#020c1777;color:white;outline:none;border:1px solid #adf8ff38;font:inherit;border-radius:14px;padding:13px 15px}dialog input:focus{border-color:#77efd9}dialog button,dialog a{display:flex;justify-content:center;width:100%;font-size:14px;padding:10px 0 0;color:#94ece0;border:0;background:transparent}dialog .pill{padding:14px;margin:20px auto 4px;color:#05282e;background:linear-gradient(115deg,#bdfff7,#6cead7)}dialog .brand{font-size:21px;justify-content:start;padding:0;width:auto;color:white}dialog .brand svg{width:27px}dialog .close{position:absolute;top:24px;right:24px;border-radius:50%;width:35px;height:35px;align-items:center;font-size:22px;padding:0;color:white}dialog [role=status]{color:#ffcca7;margin-top:8px}dialog .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}dialog .stats p{border-radius:16px;padding:14px}dialog b{display:block;color:white;font-size:17px}dialog #user{overflow-wrap:anywhere}button:disabled{opacity:.55}header button{background:transparent;border:none}dialog a,dialog button{min-height:36px}
+
+.nodes{display:inline-flex;align-items:center;gap:15px;padding:12px 17px;border-radius:28px;font-size:13px;font-weight:700}
+.nodes span{display:flex;align-items:center;gap:7px}
+.nodes span+span{border-left:1px solid #fff3;padding-left:15px}
+.nodes b{font-weight:500;color:#b1bfcc}
+.nodes span:before{content:"";width:7px;height:7px;border-radius:50%;background:#a2abb9}
+.nodes .up:before{background:#75f5d6;box-shadow:0 0 11px #4af9cc}
+.nodes .up b{color:#8cf3de}
+.nodes .down:before{background:#ff9b83;box-shadow:0 0 10px #ff785580}
+.nodes .down b{color:#ffb19a}
+footer{display:grid;grid-template-columns:1fr auto 1fr}
+footer a:last-child{justify-self:end}
+.motto{color:#b4cbd3}
+.motto:hover{color:#8af2df}
+@media(max-width:550px){.nodes{font-size:11px;padding:10px;gap:9px}.nodes span{gap:5px}.nodes span+span{padding-left:9px}footer{grid-template-columns:1fr 1fr;row-gap:23px}.motto{grid-column:1/-1;grid-row:2;justify-self:center}}

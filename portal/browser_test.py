@@ -17,6 +17,7 @@ def main(tmp):
     a.SNAP.write_text(json.dumps({'demo':dict(token=token,active=True,used=14312321344,uploaded=1431321344,quota=0,rate=0)}))
     codes=[]
     a.send=lambda mail,purpose,code:codes.append(code)
+    a.health.snapshot=lambda: {'ru':True,'de':True}
     a.init()
     sock=tmp+'/server'
     srv=a.Server(sock,a.Handler)
@@ -55,6 +56,18 @@ def main(tmp):
             p.wait_for_timeout(200)
             p.screenshot(path=str(Path.cwd()/(name+'.png')))
         p.goto(a.HOST)
+        p.locator('#ru.up').wait_for()
+        assert p.locator('.motto').get_attribute('href')=='https://t.me/iuanvl'
+        screen('status')
+        p.set_viewport_size(dict(width=375,height=800))
+        assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        screen('status-mobile')
+        assert p.locator('footer a[href="https://t.me/last_vn"]').count()==1
+        p.locator('footer').scroll_into_view_if_needed()
+        p.wait_for_timeout(600)
+        p.locator('footer').screenshot(path='footer.png')
+        p.evaluate('window.scrollTo({top:0,behavior:"instant"})')
+        p.set_viewport_size(dict(width=1280,height=850))
         p.locator('.cta').click()
         screen('register')
         submit(login='demo2',email='demo@example.org',password='test-password')

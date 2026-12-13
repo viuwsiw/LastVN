@@ -137,7 +137,7 @@ def install():
     try:
         APP.mkdir()
         APP.chmod(0o755)
-        for file in ('portal.py','sync.py','index.html','install.py'):
+        for file in ('portal.py','postbox.py','delivery.py','health.py','sync.py','index.html','install.py'):
             run('install','-m','644',str(HERE/file),str(APP/file))
         for unit in SERVICES:
             run('install','-m','644',str(HERE/unit),str(UNITS/unit))

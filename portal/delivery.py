@@ -1,0 +1,103 @@
+"""LastVN verification mail. Never log message bodies, recipients or credentials."""
+import datetime
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import smtplib
+import ssl
+import sys
+from contextlib import contextmanager
+from email.utils import formatdate, make_msgid
+from pathlib import Path
+
+
+def config():
+    folder = Path(os.environ.get('CREDENTIALS_DIRECTORY', '/etc/lastvn-mail'))
+    return json.loads((folder/'smtp.json').read_bytes())
+
+
+def postbox(cfg, recipient, msg):
+    host = 'postbox.cloud.yandex.net'
+    path = '/v2/email/outbound-emails'
+    payload = json.dumps({
+        'FromEmailAddress':cfg['sender'],
+        'Destination':{'ToAddresses':[recipient]},
+        'Content':{'Simple':{'Subject':{'Data':str(msg['Subject']),'Charset':'UTF-8'},
+                             'Body':{'Text':{'Data':msg.get_content(),'Charset':'UTF-8'}}}}
+    }).encode()
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    headers = {'content-type':'application/json','host':host,'x-amz-date':stamp}
+    signed = ';'.join(headers)
+    canonical = '\n'.join(('POST',path,'',''.join(f'{k}:{v}\n' for k,v in headers.items()),
+                           signed,hashlib.sha256(payload).hexdigest()))
+    parts = (stamp[:8],'ru-central1','ses','aws4_request')
+    scope = '/'.join(parts)
+    key = ('AWS4'+cfg['secret']).encode()
+    for part in parts:
+        key = hmac.digest(key,part.encode(),'sha256')
+    string = 'AWS4-HMAC-SHA256\n'+stamp+'\n'+scope+'\n'+hashlib.sha256(canonical.encode()).hexdigest()
+    sig = hmac.digest(key,string.encode(),'sha256').hex()
+    headers['Authorization'] = f"AWS4-HMAC-SHA256 Credential={cfg['key_id']}/{scope}, SignedHeaders={signed}, Signature={sig}"
+    conn = http.client.HTTPSConnection(host,443,timeout=12)
+    try:
+        conn.request('POST',path,payload,headers)
+        response = conn.getresponse()
+        print('POSTBOX_443_HTTP',response.status,flush=True)
+        if response.status != 200 or not json.loads(response.read(65536)).get('MessageId'):
+            raise RuntimeError('POSTBOX_DELIVERY_FAILED')
+    finally:
+        conn.close()
+
+
+@contextmanager
+def authenticated(cfg):
+    context = ssl.create_default_context()
+    for port in (465,587):
+        server = None
+        try:
+            if port == 465:
+                server = smtplib.SMTP_SSL('smtp.yandex.ru',port,timeout=5,context=context)
+            else:
+                server = smtplib.SMTP('smtp.yandex.ru',port,timeout=5)
+                server.starttls(context=context)
+            server.login(cfg['mail'],cfg['password'])
+        except OSError as exc:
+            if server:
+                server.close()
+            print('YANDEX_SMTP',port,type(exc).__name__,getattr(exc,'smtp_code',getattr(exc,'errno',None)),flush=True)
+            if isinstance(exc,smtplib.SMTPAuthenticationError) or port==587:
+                raise
+            continue
+        try:
+            print('YANDEX_AUTH_OK',port,flush=True)
+            yield server
+        finally:
+            server.close()
+        return
+
+
+def deliver(msg,mail,cfg):
+    if 'postbox' in cfg:
+        return postbox(cfg['postbox'],mail,msg)
+    msg['Date'] = formatdate(localtime=True)
+    msg['Message-ID'] = make_msgid(domain=cfg['mail'].split('@')[-1])
+    with authenticated(cfg) as server:
+        server.send_message(msg,from_addr=cfg['mail'],to_addrs=[mail])
+        print('YANDEX_SMTP_ACCEPTED',flush=True)
+
+
+if __name__ == '__main__':
+    if Path('/etc/systemd/system/lastvn-portal.service.d/90-postbox.conf').exists():
+        settings=json.loads(Path('/etc/lastvn-mail/portal-postbox.json').read_bytes())
+    else:
+        settings=config()
+    if 'postbox' in settings:
+        print('POSTBOX_443_CONFIGURED')
+    else:
+        try:
+            with authenticated(settings):
+                pass
+        except OSError:
+            sys.exit('YANDEX_SMTP_UNAVAILABLE')

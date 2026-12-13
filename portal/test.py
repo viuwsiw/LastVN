@@ -8,6 +8,33 @@ import portal as a
 import install
 
 
+class DeliveryTests(unittest.TestCase):
+    def test_status(self):
+        with patch.dict(a.health.results, {'de':(True,a.time.monotonic()),'ru':(True,a.time.monotonic()-90)}):
+            self.assertEqual(a.health.snapshot(),{'de':True,'ru':None})
+
+    def test_tls_retry(self):
+        with patch('smtplib.SMTP_SSL',side_effect=TimeoutError),patch('smtplib.SMTP') as plain:
+            with a.delivery.authenticated(dict(mail='test',password='fake')):
+                pass
+            plain.return_value.starttls.assert_called_once()
+            plain.return_value.login.assert_called_once_with('test','fake')
+            self.assertEqual(plain.call_args.args[1],587)
+
+    def test_postbox(self):
+        msg=a.EmailMessage()
+        msg['Subject']='Test'
+        msg.set_content('example')
+        with patch('http.client.HTTPSConnection') as conn:
+            response=conn.return_value.getresponse.return_value
+            response.status=200
+            response.read.return_value=b'{"MessageId":"test"}'
+            a.delivery.postbox(dict(sender='test@example.org',key_id='id',secret='fake'),'user@example.org',msg)
+            self.assertEqual(conn.call_args.args,('postbox.cloud.yandex.net',443))
+            args=conn.return_value.request.call_args.args
+            self.assertEqual(json.loads(args[2])['Destination']['ToAddresses'],['user@example.org'])
+            self.assertIn('ru-central1/ses/aws4_request',args[3]['Authorization'])
+
 class Tests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

@@ -2,13 +2,12 @@
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
-import smtplib
+import delivery
+import health
 import socketserver
 import sqlite3
-import ssl
 import threading
 import time
 from contextlib import closing
@@ -76,15 +75,13 @@ def catalog():
 
 
 def send(mail, purpose, code):
-    cfg = json.loads((Path(os.environ['CREDENTIALS_DIRECTORY'])/'smtp.json').read_text())
+    cfg = delivery.config()
     msg = EmailMessage()
     msg['From'], msg['To'] = cfg['mail'], mail
     action = 'сброса пароля' if purpose == 'reset' else 'подтверждения почты'
     msg['Subject'] = 'LastVN · Код для ' + action
     msg.set_content(f'Код для {action} в LastVN — {code}.\nОн действует 10 минут. Никому его не сообщайте.\nЕсли вы не запрашивали код, проигнорируйте письмо.')
-    with smtplib.SMTP_SSL('smtp.yandex.ru',465,timeout=12,context=ssl.create_default_context()) as server:
-        server.login(cfg['mail'], cfg['password'])
-        server.send_message(msg)
+    delivery.deliver(msg,mail,cfg)
 
 
 def throttle(db, key, count, seconds):
@@ -105,6 +102,8 @@ def session(db, name):
 
 def run(db, form, cookie, ip):
     op = form.get('op','')
+    if op=='status':
+        return health.snapshot(),None
     now = int(time.time())
     name = form.get('login','').strip()
     mail = form.get('email','').strip().lower()
@@ -260,6 +259,7 @@ class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
 
 if __name__=='__main__':
     init()
+    health.start()
     path = Path('/run/lastvn-portal/http.sock')
     path.unlink(missing_ok=True)
     with Server(str(path),Handler) as server:

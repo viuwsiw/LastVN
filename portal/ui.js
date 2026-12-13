@@ -95,3 +95,16 @@ document.querySelector('.cta').onclick=e=>{e.preventDefault();openPage(user?'pro
 if(location.protocol==='https:'||location.hostname==='localhost'){
  refresh().then(()=>{if(location.hash==='#account')show(user?'profile':'login')}).catch(()=>{})
 }
+
+async function updateNodes(){
+ let state={};
+ try{state=await api({op:'status'})}catch{}
+ for(const id of ['ru','de']){
+  const node=document.getElementById(id), ok=state[id];
+  node.className=ok===true?'up':ok===false?'down':'';
+  node.querySelector('b').textContent=ok===true?'Онлайн':ok===false?'Нет связи':'Нет данных';
+  node.title='Проверка TLS с сервера DE каждые 30 секунд';
+ }
+}
+updateNodes();
+setInterval(()=>{if(!document.hidden)updateNodes()},30000);
