@@ -40,7 +40,11 @@ for i in {1..15}; do
     sleep 1
 done
 opts=(--noproxy '*' -fsS --max-time 8 --resolve "$host:19443:127.0.0.1")
-curl "${opts[@]}" "https://$host:19443/" | grep -F 'class="nodes glass"' >/dev/null
+if [[ -f /etc/nginx/conf.d/lastvn-domain.conf ]]; then
+    curl -fsS --noproxy '*' --max-time 8 --resolve lastvn.ru:443:127.0.0.1 https://lastvn.ru/ | grep -F 'class="nodes glass"' >/dev/null
+else
+    curl "${opts[@]}" "https://$host:19443/" | grep -F 'class="nodes glass"' >/dev/null
+fi
 curl "${opts[@]}" "https://$host:19443/account/" -H "Origin: https://$host" -H 'Content-Type: application/json' -d '{"op":"status"}' |
  python3 -c 'import json,sys; data=json.load(sys.stdin); print(data); sys.exit(set(data)!={"ru","de","mail"})'
 python3 -B -c 'import install; install.check_profiles()'

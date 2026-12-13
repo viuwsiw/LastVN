@@ -28,7 +28,11 @@ fi
 probe(){
     local url=https://$host:$1
     local opts=(--noproxy '*' -fsS --max-time 8 --resolve "$host:$1:127.0.0.1")
-    curl "${opts[@]}" "$url/" | grep -F 'id="enter"' >/dev/null &&
+    if [[ -f /etc/nginx/conf.d/lastvn-domain.conf ]]; then
+        [[ $(curl "${opts[@]}" "$url/" -o /dev/null -w '%{redirect_url}') == https://lastvn.ru/ ]] || return 1
+    else
+        curl "${opts[@]}" "$url/" | grep -F 'id="enter"' >/dev/null || return 1
+    fi
     curl "${opts[@]}" "$url/account/" -H "Origin: https://$host" -H 'Content-Type: application/json' -d '{"op":"me"}' |
         python3 -c 'import json,sys;sys.exit(json.load(sys.stdin).get("screen")!="login")'
 }
