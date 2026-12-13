@@ -147,8 +147,10 @@ def check_profiles():
                     notice=base64.b64decode(response.getheader('announce','').removeprefix('base64:'))
                     for key in ('support-url','profile-web-page-url'):
                         url=response.getheader(key)
-                        if not url or url.encode() not in notice:
+                        if url!='https://lastvn.ru/' or url.encode() not in notice or b'sslip.io' in notice:
                             raise RuntimeError('Missing subscription website')
+                if not suffix and (b'href="https://92-243-74-67.sslip.io/"' in body or b'href="https://lastvn.ru/"' not in body):
+                    raise RuntimeError('Unexpected subscription homepage')
                 if response.status!=200 or not body or (not suffix and 'Моя подписка'.encode() not in body):
                     raise RuntimeError('Subscription check failed')
             finally:

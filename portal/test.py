@@ -213,10 +213,15 @@ class Tests(unittest.TestCase):
             meta=dict(env['app_metadata']('x'*64,123,456,789,uploaded=456,ru_split=split))
             notice=base64.b64decode(meta['announce'][7:]).decode()
             self.assertLessEqual(len(notice),200)
-            for key,link in [('support-url','https://lastvn.ru/'),('profile-web-page-url','https://92-243-74-67.sslip.io/')]:
+            for key,link in [('support-url','https://lastvn.ru/'),('profile-web-page-url','https://lastvn.ru/')]:
                 self.assertEqual(meta[key],link)
                 self.assertIn(link,notice)
-        self.assertIn('Моя подписка',env['card']('old',1,2,3,'/sub/test').decode())
+            self.assertNotIn('sslip.io',notice)
+            self.assertEqual(notice.count('https://lastvn.ru/'),1)
+        card=env['card']('old',1,2,3,'/sub/test').decode()
+        self.assertIn('Моя подписка',card)
+        self.assertNotIn('href="https://92-243-74-67.sslip.io/"',card)
+        self.assertIn('href="https://lastvn.ru/"',card)
 
     def test_site(self):
         site=install.nginx('server {\n    location = / { return 200 "old"; }\n    location / { return 404; }\n}')

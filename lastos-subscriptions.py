@@ -218,7 +218,6 @@ def counters(nick):
 def portal_links(notice):
     links = ()
     if CENTRAL_DE:
-        home = 'https://92-243-74-67.sslip.io/'
         site = 'https://lastvn.ru/'
         values = dict(row.split(' · ',1) for row in notice.splitlines() if ' · ' in row)
         def compact(value):
@@ -230,15 +229,15 @@ def portal_links(notice):
         for field,label in [('Скачано','DOWN'),('Отправлено','UP'),('Квота скачивания','QUOTA'),('Скорость','SPEED')]:
             if field in values:
                 rows.append('| '+label.ljust(6)+compact(values[field].replace('без ограничения','без лимита')))
-        rows.extend(['+-------------------+',site,home])
+        rows.extend(['+-------------------+',site])
         notice = '\n'.join(rows)
         if len(notice)>200:
             rows[0]='+ LastVN +'
-            rows[-3]='+--------+'
+            rows[-2]='+--------+'
             notice = '\n'.join(rows)
         if len(notice)>200:
             notice = notice.replace('| ','|').replace('  ',' ')
-        links = (('profile-web-page-url', home), ('support-url', site))
+        links = (('profile-web-page-url', site), ('support-url', site))
     return (("announce", "base64:" + base64.b64encode(notice[:200].encode()).decode("ascii")), *links)
 
 
