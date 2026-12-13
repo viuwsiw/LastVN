@@ -78,10 +78,11 @@ def probe(binary,ca=None):
                   '-w','%{http_code}']
             if ca:
                 base+=['--cacert',ca]
-            for mode in ('domain','tls'):
+            for mode in ('domain','tls','fake-ip-tls'):
                 opt=['--socks5-hostname' if mode=='domain' else '--socks5','127.0.0.1:'+str(port)]
-                if mode=='tls':
-                    opt+=['--resolve','lastvn.ru:443:92.243.74.67']
+                if mode!='domain':
+                    ip='198.19.0.9' if mode=='fake-ip-tls' else '92.243.74.67'
+                    opt+=['--resolve','lastvn.ru:443:'+ip]
                 if sp.check_output(base+opt+['https://lastvn.ru/'])!=PAGE.read_bytes()+b'200':
                     raise RuntimeError('Unexpected portal response')
                 print(mode,'PORTAL_TLS_OK')
@@ -106,6 +107,34 @@ def write(p,body):
         f.flush()
         os.fsync(f.fileno())
     os.replace(f.name,p)
+
+
+def audit():
+    installed=[]
+    for path,service in de.UNITS.items():
+        cfg=json.loads(path.read_bytes())
+        rules=cfg['routing']['rules']
+        found=[n for n,r in enumerate(rules) if r.get('outboundTag')==TAG]
+        targets=[o for o in cfg['outbounds'] if o.get('tag')==TAG]
+        ok=(len(found)==1 and rules[found[0]]==RULE and targets==[OUT]
+            and all(r.get('outboundTag','').startswith('lastos-limit-') for r in rules[:found[0]]))
+        if (found or targets) and not ok:
+            sys.exit(service+' CUSTOM_ROUTE no changes')
+        clients=[i for i in cfg['inbounds'] if i.get('protocol') in ('vless','vmess','trojan','shadowsocks')]
+        tls=sum(bool(b.get('enabled') and 'tls' in b.get('destOverride',[]) and not b.get('metadataOnly'))
+                for b in (i.get('sniffing',{}) for i in clients))
+        print(service,'RULE_OK' if ok else 'RULE_MISSING','TLS sniffing',tls,'/',len(clients))
+        installed.append(ok)
+    if not any(installed):
+        install('check')
+        print('READY_TO_INSTALL')
+        return
+    if not all(installed):
+        sys.exit('PARTIAL_INSTALL no changes')
+    if not all(de.ready(p) for p in de.UNITS):
+        sys.exit('SERVICE_NOT_READY')
+    probe(de.XRAY)
+    print('ROUTE_PRESENT isolated test only; no changes')
 
 
 def install(mode):
@@ -172,9 +201,12 @@ def install(mode):
 
 
 if __name__=='__main__':
-    if os.geteuid() or not Path('/etc/lastvn-central-de').exists() or sys.argv[1:] not in (['apply'],['check'],['rollback']):
-        sys.exit('DE root: check | apply | rollback')
+    if os.geteuid() or not Path('/etc/lastvn-central-de').exists() or sys.argv[1:] not in (['apply'],['check'],['rollback'],['audit']):
+        sys.exit('DE root: audit | check | apply | rollback')
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        install(sys.argv[1])
+        if sys.argv[1]=='audit':
+            audit()
+        else:
+            install(sys.argv[1])
