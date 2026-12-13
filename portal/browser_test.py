@@ -21,6 +21,11 @@ def main(tmp):
     a.send=lambda mail,purpose,code:codes.append(code)
     a.health.snapshot=lambda: {'ru':True,'de':True,'mail':True}
     a.init()
+    a.tg.token='test'
+    a.tg.username='example_bot'
+    a.tg.OWNER=a.DATA/'owner'
+    a.tg.OWNER.write_text('123')
+    a.monitor.STATS=a.DATA/'metrics'
     sock=tmp+'/server'
     srv=a.Server(sock,a.Handler)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
@@ -139,6 +144,34 @@ def main(tmp):
         p.evaluate('window.scrollTo(0,0)')
         p.set_viewport_size(dict(width=1280,height=920))
         screen('subscription')
+        p.goto(a.HOST+'/#account')
+        go('logout')
+        p.wait_for_url('**/#top')
+        a.SNAP.write_text(a.SNAP.read_text().replace('demo','mama_test'))
+        p.locator('#enter').click()
+        submit(login='mama_test',password='1111')
+        submit(link=a.SUB+token,next='test-password',repeat='test-password')
+        go('tgbind')
+        with a.connect() as db:
+            code=a.tg.issue(a,db,123)
+        submit(password='test-password',code=code)
+        a.monitor.STATS.write_text(json.dumps(dict(stamp=int(a.time.time()),rx=851,tx=720,link=25000,pool=24000,active=1,connections=14,connected=1,cpu=27,ram=48)))
+        go('admin')
+        p.locator('#monitor meter').first.wait_for()
+        screen('admin')
+        p.set_viewport_size(dict(width=390,height=844))
+        assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        screen('admin-mobile')
+        go('profile')
+        go('logout')
+        p.wait_for_url('**/#top')
+        p.locator('.cta').click()
+        go('tgregister')
+        with a.connect() as db:
+            code=a.tg.issue(a,db,456)
+        submit(login='tguser',password='test-password',code=code)
+        p.get_by_text('Telegram ✓',exact=False).wait_for()
+        assert p.locator('[data-go=admin]').count()==0
         browser.close()
     srv.shutdown()
 

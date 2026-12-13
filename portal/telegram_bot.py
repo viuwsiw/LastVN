@@ -1,0 +1,186 @@
+"""Private Telegram conversations only. No incoming network listener."""
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+ADMIN = 'mama_test'
+OWNER = Path('/etc/lastvn-telegram/admin')
+token = username = ''
+schema = """
+CREATE TABLE IF NOT EXISTS telegram(name TEXT PRIMARY KEY, uid INTEGER UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS tg_codes(uid INTEGER PRIMARY KEY, secret TEXT UNIQUE, expires INTEGER);
+CREATE TABLE IF NOT EXISTS tg_admin(sid TEXT PRIMARY KEY, uid INTEGER, expires INTEGER);
+"""
+
+
+def owner():
+    try:
+        value = int(OWNER.read_text())
+        return value if value>0 else None
+    except (OSError,ValueError):
+        return None
+
+
+def call(key, method, **body):
+    c = http.client.HTTPSConnection('api.telegram.org',timeout=30 if method=='getUpdates' else 8)
+    try:
+        c.request('POST','/bot'+key+'/'+method,json.dumps(body),{'Content-Type':'application/json'})
+        r = c.getresponse()
+        data = json.loads(r.read())
+        if not data['ok']:
+            raise RuntimeError('Telegram API unavailable')
+        return data['result']
+    finally:
+        c.close()
+
+
+def secret(code):
+    return hmac.new(token.encode(),code.encode(),hashlib.sha256).hexdigest()
+
+
+def issue(a,db,uid):
+    a.throttle(db,'tg-issue:'+str(uid),5,300)
+    code = secrets.token_hex(6).upper()
+    with db:
+        db.execute('DELETE FROM tg_codes WHERE expires<=?',(time.time(),))
+        db.execute('INSERT OR REPLACE INTO tg_codes VALUES(?,?,?)',(uid,secret(code),int(time.time())+300))
+    return code
+
+
+def linked(db,name):
+    row = db.execute('SELECT uid FROM telegram WHERE name=?',(name,)).fetchone()
+    return row and row[0]
+
+
+def authorized(a,db,uid):
+    if not uid or uid!=owner() or linked(db,ADMIN)!=uid:
+        return False
+    item = a.catalog().get(ADMIN)
+    return bool(item and item['active'] and db.execute('SELECT 1 FROM users WHERE name=? AND binding=?',
+                (ADMIN,a.digest(item['token']))).fetchone())
+
+
+def verify(a,db,form,me,sid,ip):
+    op = form['op']
+    signup = op=='tgregister'
+    a.check(token and username and (signup or me),'Войдите заново или проверьте доступность бота.')
+    name = form.get('login','').strip() if signup else me['name']
+    a.check(a.LOGIN.fullmatch(name))
+    a.throttle(db,'tg-ip:'+ip,10,300)
+    a.throttle(db,'tg-name:'+name,8,300)
+    a.throttle(db,'tg-verify',100,300)
+    pw = form.get('password','')
+    if signup:
+        a.check(name.lower()!=ADMIN and name not in a.catalog() and not db.execute(
+            'SELECT 1 FROM users WHERE name=?',(name,)).fetchone(),'Логин занят. Выберите «Войти».')
+        salt,hashed = a.new_password(pw)
+    elif op=='tgbind':
+        a.check(hmac.compare_digest(a.password(pw,me['salt']),me['pw']))
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT uid FROM tg_codes WHERE secret=? AND expires>?',
+                         (secret(form.get('code','').strip().upper()),time.time())).fetchone()
+        a.check(row,a.EXPIRED)
+        uid = row[0]
+        if not signup:
+            a.check(db.execute('SELECT 1 FROM sessions JOIN users USING(name) WHERE id=? AND name=? AND pw=? AND expires>?',
+                              (sid,name,me['pw'],time.time())).fetchone())
+        if op!='tgunlock':
+            a.check(owner(),'Администратор ещё настраивает Telegram. Попробуйте позже.')
+            a.check((name==ADMIN)==(uid==owner()),'Проверьте Telegram ID администратора на сервере.')
+            a.check(not db.execute('SELECT 1 FROM telegram WHERE uid=? OR name=?',(uid,name)).fetchone(),
+                    'Telegram уже привязан.')
+            if signup:
+                db.execute('INSERT INTO users VALUES(?,?,?,NULL,NULL)',(name,salt,hashed))
+            db.execute('INSERT INTO telegram VALUES(?,?)',(name,uid))
+        if name==ADMIN or op=='tgunlock':
+            a.check(name==ADMIN and authorized(a,db,uid))
+            db.execute('DELETE FROM tg_admin WHERE expires<=?',(time.time(),))
+            db.execute('INSERT OR REPLACE INTO tg_admin VALUES(?,?,?)',(sid,uid,int(time.time())+3600))
+        db.execute('DELETE FROM tg_codes WHERE uid=?',(uid,))
+        return a.session(db,name) if signup else ({'screen':'profile'},None)
+
+
+def summary(d,tab):
+    val = lambda k,s='': str(d[k])+s if k in d else '—'
+    lines = ['LastVN  ·  DE   '+(time.strftime('%H:%M:%S UTC',time.gmtime(d['stamp'])) if 'stamp' in d else 'нет замера')]
+    if tab in ('live','nodes'):
+        for k,title in [('de','Германия'),('ru','Россия'),('mail','Авторизация')]:
+            lines.append({True:'🟢',False:'🔴',None:'⚪'}[d['nodes'][k]]+' '+title)
+        lines.append('Соединения QoS   '+val('connections'))
+    if tab=='live':
+        lines += ['CPU   '+val('cpu','%')+'    RAM   '+val('ram','%'),
+                  '↓ RX   '+val('rx',' Мбит/с'),'↑ TX   '+val('tx',' Мбит/с'),
+                  'Канал по настройке   '+val('link',' Мбит/с'),'Пул QoS   '+val('pool',' Мбит/с')]
+    if tab in ('live','users'):
+        lines += ['С трафиком QoS   '+val('active'),'Подключены QoS   '+val('connected'),
+                  'Доступ разрешён   '+val('enabled'),'Всего подписок   '+val('total')]
+    return '\n'.join(lines)
+
+
+def handle(a,db,update):
+    cb = update.get('callback_query')
+    msg = cb.get('message',{}) if cb else update.get('message',{})
+    uid = (cb or msg).get('from',{}).get('id')
+    chat = msg.get('chat',{})
+    if not uid or chat.get('type')!='private' or chat.get('id')!=uid:
+        return
+    action = cb.get('data') if cb else msg.get('text','').split('@')[0].strip()
+    if cb:
+        call(token,'answerCallbackQuery',callback_query=cb['id'])
+    admin = False
+    buttons = [[('Получить код','code'),('Мой ID','/id')]]
+    text = 'LastVN · Подтверждение аккаунта\nПолучите код и введите его в личном кабинете.'
+    try:
+        admin = authorized(a,db,uid)
+        if admin:
+            buttons = [[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Пользователи','users'),('↻ Обновить',action if action in ('users','nodes') else 'live')]]+buttons
+        if action=='/id':
+            text = 'Ваш Telegram ID — '+str(uid)
+        elif action in ('code','/code','/start verify'):
+            text = 'Код LastVN на 5 минут\n'+issue(a,db,uid)+'\nНикому не сообщайте код. Вводите его только на сайте LastVN.'
+        elif admin:
+            text = summary(a.dashboard(),action if action in ('users','nodes') else 'live')
+        elif linked_name := db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone():
+            text = 'Telegram привязан · '+linked_name[0]
+    except a.Problem as exc:
+        text = str(exc)
+    keyboard = [[dict(text=t,callback_data=v) for t,v in row] for row in buttons]
+    if cb and action in ('live','nodes','users') and admin:
+        if text==msg.get('text'):
+            return
+        call(token,'editMessageText',chat_id=uid,message_id=msg['message_id'],text=text,reply_markup=dict(inline_keyboard=keyboard))
+    else:
+        call(token,'sendMessage',chat_id=uid,text=text,reply_markup=dict(inline_keyboard=keyboard))
+
+
+def poll(a):
+    global username
+    offset = 0
+    while True:
+        try:
+            if not username:
+                username = call(token,'getMe')['username']
+            for update in call(token,'getUpdates',offset=offset,timeout=20,allowed_updates=['message','callback_query']):
+                offset = update['update_id']+1
+                with closing(a.connect()) as db:
+                    handle(a,db,update)
+        except Exception as exc:
+            print('Telegram polling',type(exc).__name__,flush=True)
+            time.sleep(4)
+
+
+def start(a):
+    global token
+    path = Path(os.environ.get('CREDENTIALS_DIRECTORY','/run/credentials/lastvn-portal.service'))/'bot.token'
+    if path.is_file():
+        token = path.read_text().strip()
+        threading.Thread(target=poll,args=(a,),daemon=True).start()

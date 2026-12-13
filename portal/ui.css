@@ -58,3 +58,13 @@ button:active,a.pill:active{transform:scale(.97)}
 #menu{gap:18px;font-size:14px}
 @media(max-width:940px){.columns{grid-template-columns:1fr;gap:34px}.view{padding-top:12px}.back{margin-bottom:26px}.view h1 br{display:none}.view h1 span:before{content:' '}.view h1{font-size:40px}.lead{font-size:16px}.sheet h2,#panel h2{font-size:25px}#panel input,#ask input,#ask textarea,#ask select{font-size:16px}#enter{font-size:12px;padding:11px 12px}#toggle{font-size:12px;margin-right:4px;padding:7px}}
 .sheet.glass{backdrop-filter:none}
+#monitor{margin:18px 0;color:#a6bbc9;font-size:13px}
+#monitor .signals{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:20px}
+#monitor .signals span{border:1px solid #b9f1fb21;background:#08162160;padding:6px 10px;border-radius:20px;font-size:12px}
+#monitor .up{color:#8bf9de}#monitor .down{color:#ffa789}
+#monitor .gauges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:9px 0 16px}
+#monitor .gauges div{padding:13px;background:linear-gradient(120deg,#90edff14,#88caff05);border:1px solid #cfefff18;border-radius:16px}
+#monitor b{margin:5px 0;font-variant-numeric:tabular-nums;font-size:clamp(14px,2vw,18px)}
+#monitor meter{display:block;width:100%;height:10px;border:none;background:none}
+#monitor meter::-webkit-meter-bar{background:#031725;border:none}
+#monitor meter::-webkit-meter-optimum-value{background:linear-gradient(90deg,#4dcadf,#92ffcc);border-radius:8px}

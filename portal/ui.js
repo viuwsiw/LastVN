@@ -1,5 +1,27 @@
 const modal=document.querySelector('#panel'), box=modal.querySelector('form'), enter=document.querySelector('#enter');
-let data={}, user=null;
+let data={}, user=null, bot='', timer;
+function telegramLink(){
+ return '<a class="pill" href="https://t.me/'+bot+'?start=verify" target="_blank" rel="noopener noreferrer">Открыть @'+bot+' ↗</a>'
+}
+async function live(el){
+ if(!el.isConnected)return;
+ if(!document.hidden){
+  try{
+   const d=await api({op:'admin'});
+   if(!el.isConnected)return;
+   const val=(k,s='')=>d[k]==null?'—':d[k].toLocaleString('ru-RU')+s;
+   const row=(name,value,percent)=>'<div>'+name+'<b>'+value+'</b>'+(Number.isFinite(percent)?'<meter min="0" max="100" value="'+percent+'"></meter>':'')+'</div>';
+   const nodes=Object.entries({de:'Германия',ru:'Россия',mail:'Авторизация'}).map(([k,n])=>'<span class="'+(d.nodes[k]===true?'up':d.nodes[k]===false?'down':'')+'">'+n+' · '+(d.nodes[k]===true?'OK':d.nodes[k]===false?'Сбой':'—')+'</span>').join('');
+   el.innerHTML='<div class="signals">'+nodes+'</div><p>Канал DE · '+val('link',' Мбит/с')+' по настройке</p><div class="gauges">'+
+    row('↓ Входящий',val('rx',' Мбит/с'),100*d.rx/d.link)+row('↑ Исходящий',val('tx',' Мбит/с'),100*d.tx/d.link)+
+    row('Процессор',val('cpu','%'),d.cpu)+row('Память',val('ram','%'),d.ram)+'</div><p>Пользователи и соединения</p><div class="gauges">'+
+    row('С трафиком / всего',val('active')+' / '+val('total'))+row('Подключены',val('connected'))+
+    row('Соединения',val('connections'))+row('Пул QoS',val('pool',' Мбит/с'))+'</div><small>Активность по QoS · '+(d.stamp?'замер в '+new Date(d.stamp*1000).toLocaleTimeString('ru-RU'):'нет свежего замера')+'</small>'
+  }catch(e){el.textContent=e.message;return}
+ }
+ if(el.isConnected)timer=setTimeout(()=>live(el),5000)
+}
+
 async function api(form){
  const req=await fetch('/account/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});
  if(!req.headers.get('content-type')?.includes('application/json'))throw Error('Кабинет доступен после установки на сервер.');
@@ -9,13 +31,17 @@ async function api(form){
 }
 const labels={
  login:['Войти','Для первого входа используйте имя из подписки и временный пароль.'],
- register:['Создать аккаунт','Подтвердите почту, чтобы получить личный кабинет. VPN-доступ выдаёт администратор.'],
+ register:['Создать аккаунт','Подтвердите почту или выберите Telegram. VPN-доступ выдаёт администратор.'],
  activate:['Смените пароль','Подтвердите действующую подписку и придумайте новый пароль. Почта пока не нужна.'],
  offer:['Привязать почту?','Она пригодится для восстановления пароля. Этот шаг можно пропустить.'],
  bind:['Привязать почту','Введите действующий пароль и адрес для получения кода.'],
  reset:['Восстановить доступ','Введите логин. Если почта подтверждена, на неё придёт код.'],
  verify:['Проверьте почту','Код действует 10 минут. Проверьте также папку «Спам».'],
  change:['Смена пароля','Используйте не менее 10 символов.'],
+ tgregister:['Через Telegram','Откройте бота, нажмите «Старт» или «Получить код». Подписку подключает администратор.'],
+ tgbind:['Привязать Telegram','Получите код в личном чате с ботом и подтвердите привязку паролем кабинета.'],
+ tgunlock:['Вход в мониторинг','Получите новый код в Telegram. Доступ откроется на один час.'],
+ admin:['Обзор сервера','DE · Автообновление каждые 5 секунд'],
  profile:['Моя подписка','']
 };
 function field(name,title,type='text',auto='off',extra=''){
@@ -28,15 +54,21 @@ const nextField=field('next','Новый пароль','password','new-password'
 const emailField=field('email','Электронная почта','email','email','maxlength="254"');
 const gib=v=>v==null?'—':(v/1073741824).toFixed(2)+' ГиБ';
 function show(s,msg=''){
+ clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
   fields=loginField+passwordField;ok='Войти';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
  }else if(s==='register'){
-  fields=emailField+loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Получить код';links=jump('login','Уже есть подписка? Войти')
+  fields=emailField+loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Получить код';links=(bot?jump('tgregister','Без почты · Через Telegram'):'')+jump('login','Уже есть подписка? Войти')
+ }else if(['tgregister','tgbind','tgunlock'].includes(s)){
+  fields=telegramLink()+(s==='tgregister'?loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"'):s==='tgbind'?passwordField:'')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
+  ok='Подтвердить';links=jump(s==='tgregister'?'register':'profile','Назад')
+ }else if(s==='admin'){
+  fields='<div id="monitor">Получаем данные…</div>';links=jump('profile','Моя подписка')
  }else if(s==='activate'){
   fields=field('link','Личная ссылка подписки','url')+nextField;ok='Сохранить пароль';links=jump('login','Назад')
  }else if(s==='offer'){
-  links=jump('bind','Привязать почту')+jump('profile','Позже')
+  links=(bot?jump('tgbind','Привязать Telegram'):'')+jump('bind','Привязать почту')+jump('profile','Позже')
  }else if(s==='verify'){
   fields=field('code','Код из письма','text','one-time-code','inputmode="numeric" pattern="[0-9]{6}" maxlength="6"')+(data.op==='reset'?nextField:'');ok='Подтвердить';links=jump(data.op,'Запросить код заново')
  }else if(s==='bind'||s==='reset'){
@@ -46,14 +78,16 @@ function show(s,msg=''){
  }else if(s==='profile'){
   if(!user)return openPage('profile');
   data={};fields='<p id="user"></p>';
+  if(user.admin!==undefined)fields+='<button class="pill" type="button" data-go="'+(user.admin?'admin':'tgunlock')+'">Обзор сервера →</button>';
   if(user.url){
    fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
   }else fields+='<p style="margin-top:18px">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram</a>';
-  links=(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
+  links=(bot&&!user.telegram?jump('tgbind','Привязать Telegram'):'')+(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
  }
  box.innerHTML='<h2>'+title+'</h2><p>'+intro+'</p>'+fields+'<p role="status"></p>'+(ok?'<button class="pill" type="submit">'+ok+'</button>':'')+links;
+ if(s==='admin')live(box.querySelector('#monitor'));
  if(s==='profile'){
-  box.querySelector('#user').textContent=user.login+' · '+(user.email||'Почта не привязана');
+  box.querySelector('#user').textContent=user.login+' · '+(user.email||'Почта не привязана')+(user.telegram?' · Telegram ✓':'');
   if(user.url)box.querySelector('#sub').href=user.url
  }
  box.querySelector('[role=status]').textContent=msg;
@@ -81,7 +115,7 @@ function show(s,msg=''){
   }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false;button.textContent=original}
  }
 }
-async function refresh(){const r=await api({op:'me'});user=r.login?r:null;enter.textContent='Личный кабинет'}
+async function refresh(){const r=await api({op:'me'});bot=/^[a-zA-Z0-9_]{5,32}$/.test(r.bot||'')?r.bot:'';user=r.login?r:null;enter.textContent='Личный кабинет'}
 async function openPage(s){
  if(s==='profile'){try{await refresh()}catch(e){show('login',e.message);return}if(!user)s='login'}
  show(s)

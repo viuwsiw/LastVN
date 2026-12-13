@@ -1,4 +1,5 @@
 """Publish a minimal read-only snapshot for the unprivileged portal."""
+import monitor
 import json
 import runpy
 import sys
@@ -32,7 +33,7 @@ def export():
 if __name__=='__main__':
     if sys.argv[1:]==['pending']:
         with connect() as db:
-            for row in db.execute('SELECT name,mail FROM users WHERE binding IS NULL ORDER BY name'):
+            for row in db.execute("SELECT name,coalesce(mail,'tg:'||uid) FROM users LEFT JOIN telegram USING(name) WHERE binding IS NULL ORDER BY name"):
                 print(*row)
     elif len(sys.argv)>1:
         name,email = sys.argv[1:]
@@ -41,12 +42,16 @@ if __name__=='__main__':
         if not data.get(name,{}).get('active'):
             sys.exit('No active LastOS subscription for this login')
         with connect() as db:
-            if not db.execute('UPDATE users SET binding=? WHERE name=? AND mail=?',
-                              (digest(data[name]['token']),name,email.lower())).rowcount:
-                sys.exit('Verified login and email do not match')
+            if not db.execute('UPDATE users SET binding=? WHERE name=? AND (mail=? OR name IN (SELECT name FROM telegram WHERE uid=?))',
+                              (digest(data[name]['token']),name,email.lower(),int(email[3:]) if email.startswith('tg:') else -1)).rowcount:
+                sys.exit('Verified login and contact do not match')
             db.execute('DELETE FROM sessions WHERE name=?',(name,))
         print('SUBSCRIPTION_LINKED')
     else:
         while True:
             export()
+            try:
+                monitor.publish()
+            except OSError as exc:
+                print('Monitor write failed',type(exc).__name__,flush=True)
             time.sleep(5)

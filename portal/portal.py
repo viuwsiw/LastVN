@@ -1,4 +1,7 @@
 """LastVN account service. Only nginx can reach the Unix socket."""
+import sys
+import monitor
+import telegram_bot as tg
 import hashlib
 import hmac
 import json
@@ -66,7 +69,7 @@ def init():
         CREATE TABLE IF NOT EXISTS challenges(id TEXT PRIMARY KEY, purpose TEXT, name TEXT,
           mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
         CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
-        ''')
+        '''+tg.schema)
 
 
 def catalog():
@@ -112,6 +115,10 @@ def session(db, name):
     return {'screen':'profile'},key
 
 
+def dashboard():
+    return monitor.report(catalog(),health.snapshot())
+
+
 def run(db, form, cookie, ip):
     op = form.get('op','')
     if op=='status':
@@ -125,20 +132,31 @@ def run(db, form, cookie, ip):
         for table in ('sessions','challenges'):
             db.execute(f'DELETE FROM {table} WHERE expires<=?',(now,))
     me = db.execute('SELECT users.* FROM sessions JOIN users USING(name) WHERE id=?',(sid,)).fetchone()
+    if op=='admin':
+        row = db.execute('SELECT uid FROM tg_admin WHERE sid=? AND expires>?',(sid,time.time())).fetchone()
+        check(me and me['name']==tg.ADMIN and row and tg.authorized(sys.modules[__name__],db,row[0]),
+              'Для просмотра повторно подтвердите вход через Telegram.')
+        return dashboard(),None
     if op=='logout':
         with db:
             db.execute('DELETE FROM sessions WHERE id=?',(sid,))
         return {'screen':'login'},''
     if op=='me':
         if not me:
-            return {'screen':'login'},None
+            return {'screen':'login','bot':tg.username},None
         item = catalog().get(me['name'])
-        out = dict(screen='profile',login=me['name'],email=me['mail'])
+        out = dict(screen='profile',login=me['name'],email=me['mail'],bot=tg.username,
+                   telegram=bool(tg.linked(db,me['name'])))
+        if me['name']==tg.ADMIN and tg.authorized(sys.modules[__name__],db,tg.owner()):
+            out['admin'] = bool(db.execute('SELECT 1 FROM tg_admin WHERE sid=? AND uid=? AND expires>?',
+                                           (sid,tg.owner(),time.time())).fetchone())
         if item and digest(item['token'])==me['binding'] and item['active']:
             out.update(url=SUB+item['token'],used=item['used'],uploaded=item['uploaded'],
                        quota=item['quota'],rate=item['rate'])
         return out,None
     throttle(db,'ip:'+ip,100,300)
+    if op in ('tgregister','tgbind','tgunlock'):
+        return tg.verify(sys.modules[__name__],db,form,me,sid,ip)
     if op=='question':
         reply = form.get('reply','').strip().lower()
         body = form.get('question','').strip()
@@ -196,7 +214,7 @@ def run(db, form, cookie, ip):
         throttle(db,'password:'+name,10,300)
         check(not user['mail'] and hmac.compare_digest(password(pw,user['salt']),user['pw']))
     if op=='register':
-        check(not user and name not in catalog(),'Логин занят. Для действующей подписки выберите «Войти».')
+        check(name.lower()!=tg.ADMIN and not user and name not in catalog(),'Логин занят. Для действующей подписки выберите «Войти».')
         check(10<=len(pw)<=128,'Пароль должен содержать от 10 до 128 символов.')
     if op=='reset':
         mail = user['mail'] if user and user['mail'] else ''
@@ -290,6 +308,7 @@ class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
 if __name__=='__main__':
     init()
     health.start()
+    tg.start(sys.modules[__name__])
     path = Path('/run/lastvn-portal/http.sock')
     path.unlink(missing_ok=True)
     with Server(str(path),Handler) as server:

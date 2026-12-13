@@ -87,6 +87,63 @@ class Tests(unittest.TestCase):
         with patch.object(a,'send_question',side_effect=TimeoutError):
             self.assertRaises(a.Problem,self.api,'question',reply='test@example.org',topic='Другое',question='Вопрос')
 
+    def telegram(self):
+        for attr,value in [('token','test'),('username','example_bot'),('OWNER',a.DATA/'owner')]:
+            p=patch.object(a.tg,attr,value)
+            p.start()
+            self.addCleanup(p.stop)
+        a.tg.OWNER.write_text('123')
+
+    def test_tg_user(self):
+        self.telegram()
+        code=a.tg.issue(a,self.db,456)
+        self.api('tgregister',login='user',password=self.pw,code=code)
+        self.assertTrue(self.api('me')['telegram'])
+        self.assertNotIn('url',self.api('me'))
+        self.assertRaises(a.Problem,self.api,'admin')
+        self.assertRaises(a.Problem,self.api,'tgregister',login='other',password=self.pw,code=code)
+        self.assertRaises(a.Problem,self.api,'tgregister',login='other',password=self.pw,code=a.tg.issue(a,self.db,456))
+        self.assertRaises(a.Problem,self.api,'tgregister',login='other',password=self.pw,code=a.tg.issue(a,self.db,123))
+        self.assertRaises(a.Problem,self.api,'tgregister',login='mama_test',password=self.pw,code=code)
+        self.begin()
+        self.api('tgbind',password=self.pw,code=a.tg.issue(a,self.db,789))
+        self.assertRaises(a.Problem,self.api,'admin')
+        with patch.object(a.tg,'call') as call:
+            msg=dict(chat=dict(type='group',id=789),text='/start',**{'from':dict(id=789)})
+            a.tg.handle(a,self.db,dict(message=msg))
+            call.assert_not_called()
+            msg['chat']['type']='private'
+            a.tg.handle(a,self.db,dict(message=msg))
+            self.assertNotIn('CPU',call.call_args.kwargs['text'])
+
+    def test_admin(self):
+        self.telegram()
+        a.SNAP.write_text(a.SNAP.read_text().replace('old','mama_test'))
+        self.api('activate',login='mama_test',password='1111',next=self.pw,link=a.SUB+self.token)
+        self.assertRaises(a.Problem,self.api,'admin')
+        self.assertRaises(a.Problem,self.api,'tgbind',password=self.pw,code=a.tg.issue(a,self.db,456))
+        self.api('tgbind',password=self.pw,code=a.tg.issue(a,self.db,123))
+        self.assertTrue(self.api('me')['admin'])
+        self.assertEqual(self.api('admin')['total'],1)
+        self.assertNotIn(self.token,json.dumps(self.api('admin')))
+        with patch.object(a.tg,'call') as call:
+            msg=dict(chat=dict(type='private',id=123),text='/start',**{'from':dict(id=123)})
+            a.tg.handle(a,self.db,dict(message=msg))
+            self.assertIn('CPU',call.call_args.kwargs['text'])
+        self.api('logout')
+        self.api('login',login='mama_test',password=self.pw)
+        self.assertRaises(a.Problem,self.api,'admin')
+        self.api('tgunlock',code=a.tg.issue(a,self.db,123))
+        self.assertTrue(self.api('me')['admin'])
+        a.SNAP.write_text('{}')
+        self.assertRaises(a.Problem,self.api,'admin')
+
+    def test_metrics(self):
+        text = 'lastvn_sample_timestamp_seconds 100\nlastvn_connections{port="16100"} 12\n'
+        text += ''.join('lastvn_bps{port="16100",direction="'+d+'"} 4.0\n' for d in ['upload','download'])
+        self.assertEqual(a.monitor.qos(text,101),dict(active=1,connected=1,connections=12))
+        self.assertEqual(a.monitor.qos(text,121),{})
+
     def test_existing(self):
         self.assertEqual(self.api('login',login='old',password='1111')['screen'],'activate')
         self.assertEqual(self.api('me')['screen'],'login')
