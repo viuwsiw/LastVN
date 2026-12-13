@@ -67,7 +67,8 @@ async function visitLog(el,action='list',before=''){
  const browser=/Edg\//.test(ua)?'Edge':/Firefox|FxiOS/.test(ua)?'Firefox':/YaBrowser/.test(ua)?'Яндекс':/Chrome|CriOS/.test(ua)?'Chrome':/Safari/.test(ua)?'Safari':'';
  get('netDevice').textContent=[device,browser].filter(Boolean).join(' · ');
  function display(d){
-  get('netIp').textContent=d.ip||'Недоступен';
+  get('netIp').textContent=d.ip||'Не определён';
+  get('netFallback').hidden=!!d.ip||location.origin==='https://lastvn.ru:19443';
   get('netFlag').textContent=/^[A-Z]{2}$/.test(d.cc)?String.fromCodePoint(...[...d.cc].map(c=>127397+c.charCodeAt(0))):'';
   get('netPlace').textContent=[d.country||d.cc,d.city].filter(Boolean).join(', ')||'Не определено';
   get('netShare').hidden=!d.enabled||!d.ip;
@@ -108,7 +109,7 @@ async function visitLog(el,action='list',before=''){
   }catch{}finally{busy=false}
  }
  refresh.onclick();presence();
- document.addEventListener('visibilitychange',presence);
+ document.addEventListener('visibilitychange',()=>{presence();if(!document.hidden)refresh.onclick()});
  window.addEventListener('online',()=>{refresh.onclick();presence()});
  setInterval(presence,60000);
 })();

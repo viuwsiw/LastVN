@@ -132,6 +132,15 @@ class Tests(unittest.TestCase):
             msg=dict(chat=dict(type='private',id=123),text='/start',**{'from':dict(id=123)})
             a.tg.handle(a,self.db,dict(message=msg))
             self.assertIn('CPU',call.call_args.kwargs['text'])
+            for action,expected in [('/admin','🌐 Сайт'),('/web','Визитов всего')]:
+                a.tg.handle(a,self.db,dict(message=dict(msg,text=action)))
+                self.assertIn(expected,str(call.call_args.kwargs))
+            for uid in (123,456):
+                cb=dict(id='test',data='web:0',message=dict(chat=dict(type='private',id=uid)),**{'from':dict(id=uid)})
+                a.tg.handle(a,self.db,dict(callback_query=cb))
+                self.assertEqual('mama_test' in call.call_args.kwargs['text'],uid==123)
+                if uid==123:
+                    self.assertTrue(call.call_args.kwargs['protect_content'])
         self.api('logout')
         self.api('login',login='mama_test',password=self.pw)
         self.assertRaises(a.Problem,self.api,'admin')
@@ -268,6 +277,7 @@ class Tests(unittest.TestCase):
         self.begin()
         self.api('logout')
         self.api('login',login='old',password=self.pw)
+        self.assertIn(' · 2',a.visits.bot_report(self.db,'web:0')[0])
         stats=a.visits.stats(self.db)
         self.assertEqual((stats['accounts'],stats['logins']),(1,2))
         self.assertRaises(a.Problem,self.api,'visits',action='clear')

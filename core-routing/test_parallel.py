@@ -43,7 +43,7 @@ async def run(binary, source, rounds):
             db.execute(f'CREATE TABLE {table} (nick TEXT PRIMARY KEY, bytes INTEGER)')
         cls = runpy.run_path(str(source))['Meter']
         cls.connection.__globals__['GATEWAY_PORT'] = port(back)
-        account = cls('sample', dict(quota=0,mbps=0), db)
+        account = cls('sample', dict(quota=0,mbps=0,port=16101), db)
         relay = await listen(account.connection)
         sites = json.loads(Path(__file__).with_name('sites.json').read_text())
         cfg = dict(

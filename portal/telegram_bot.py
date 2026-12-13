@@ -1,5 +1,6 @@
 """Private Telegram conversations only. No incoming network listener."""
 import manager
+import visits
 import hashlib
 import hmac
 import http.client
@@ -158,10 +159,11 @@ def dispatch(a,db,uid,action,cb,msg):
         except (a.Problem,OSError,ValueError):
             if action not in ('/id','code','/code','/start verify'):
                 raise a.Problem('Данные LastOS временно недоступны. Проверьте службу lastvn-data.')
-        if not admin and (action in ('/admin','/start admin','live','nodes','users','counts') or action.startswith('m:')):
+        web = action=='/web' or bool(cb and re.fullmatch(r'web(?::[0-9]{1,6})?',action))
+        if not admin and (web or action in ('/admin','/start admin','live','nodes','users','counts') or action.startswith('m:')):
             raise a.Problem('Доступ к управлению закрыт. Проверьте привязку Telegram и действующую подписку в кабинете.')
         if admin:
-            output = manager.menu(a,uid,'m:list' if cb and action=='users' else action,bool(cb))
+            output = visits.bot_report(db,action) if web else manager.menu(a,uid,'m:list' if cb and action=='users' else action,bool(cb))
             if output:
                 text, rows = output
                 if text is not None:
@@ -169,7 +171,7 @@ def dispatch(a,db,uid,action,cb,msg):
                     call(token,'sendMessage',chat_id=uid,text=text,protect_content=True,
                          link_preview_options={'is_disabled':True},reply_markup=dict(inline_keyboard=keyboard))
                 return
-            buttons = [[('⚙ LastOS · Управление','m:list')],[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Статистика','counts'),('↻ Обновить',action if action in ('counts','nodes') else 'live')]]+buttons
+            buttons = [[('⚙ LastOS · Управление','m:list'),('🌐 Сайт','web')],[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Статистика','counts'),('↻ Обновить',action if action in ('counts','nodes') else 'live')]]+buttons
         if action=='/id':
             text = 'Ваш Telegram ID — '+str(uid)
         elif action in ('code','/code','/start verify'):

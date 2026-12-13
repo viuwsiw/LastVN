@@ -59,7 +59,7 @@ def menu(a, uid, action, callback):
         if page: nav.append(('← Назад','m:list:'+str(page-1)))
         if len(names)>8*(page+1): nav.append(('Далее →','m:list:'+str(page+1)))
         if nav: rows.append(nav)
-        return f'LastOS · Пользователи ({len(names)})\n🟢 Доступ  🟠 Отключён  ⚪ Ключ отозван\nВыберите учётную запись.',rows+[[('📊 Обзор сервера','live')]]
+        return f'LastOS · Пользователи ({len(names)})\n🟢 Доступ  🟠 Отключён  ⚪ Ключ отозван\nВыберите учётную запись.',rows+[[('📊 Обзор сервера','live'),('🌐 Сайт','web')]]
     if op=='new':
         waiting[uid]=(time.monotonic()+120,'add','')
         return 'Введите логин латиницей. Можно использовать цифры, точку, дефис и подчёркивание. До 64 символов.',[[('Отмена','m:list')]]
