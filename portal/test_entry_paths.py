@@ -11,6 +11,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 import domain
+import split_front
 import portal
 from test_domain import port
 
@@ -62,7 +63,7 @@ def run(tmp, nginx, haproxy, xray):
         .replace("/run/lastvn-portal", str(tmp))
     )
     (tmp / "nginx.conf").write_text("events {} http { access_log off; " + text + " }")
-    cfg = domain.front(Path(__file__).with_name("front.cfg").read_text())
+    cfg = split_front.render(domain.front(Path(__file__).with_name("front.cfg").read_text()), Path(__file__).with_name("split_hello.lua").resolve())
     (tmp / "ha.cfg").write_text(
         cfg.replace("[::]:443 v4v6", "127.0.0.1:" + str(front))
         .replace(":29444", ":" + str(web))
