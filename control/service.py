@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+import subscriptions as subs
 from auth import Auth, Denied, context, cookie, require
 from oidc import Telegram
 
@@ -17,6 +18,28 @@ ERROR = {"error": "Запрос отклонён. Проверьте данны�
 def dispatch(auth, channel, data):
     op = data["op"]
     form = data.get("form", {})
+    if channel == "client" and op == "profile_fetch" and data.get("internal") is True:
+        import base64
+        import re
+        from urllib.parse import urlsplit
+
+        require(re.fullmatch("[A-Za-z0-9_-]{43}", form["token"]))
+        uuid = subs.credential(auth, form["token"])
+        templates = json.loads(
+            (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "profiles.json").read_text()
+        )
+        require(isinstance(templates, list) and 0 < len(templates) <= 32)
+        lines = []
+        for t in templates:
+            require(
+                t.startswith("vless://{uuid}@")
+                and t.isascii()
+                and t.isprintable()
+                and "sslip.io" not in t.lower()
+                and urlsplit(t).hostname
+            )
+            lines.append(t.replace("{uuid}", uuid))
+        return base64.b64encode("\n".join(lines).encode()).decode()
     if channel == "bot":
         if op == "notifications":
             return [
@@ -50,6 +73,20 @@ def dispatch(auth, channel, data):
         row = auth.row("SELECT uid FROM user_identities WHERE telegram=?", tg)
         require(row)
         uid = row[0]
+        if op == "plan":
+            return subs.view(auth, uid)
+        if op == "plans":
+            subs.admin(auth, uid)
+            return [
+                dict(r)
+                for r in auth.db.execute(
+                    """SELECT g.id,u.login,g.verb,g.days FROM sub_grants g JOIN users u ON g.uid=u.id WHERE actor=? AND until_ts>?""",
+                    (uid, auth.now()),
+                )
+            ]
+        if op == "approve_plan":
+            require(isinstance(form["grant"], str) and form["grant"])
+            return subs.change(auth, uid, {}, grant=form["grant"])
         if op == "requests":
             return auth.list_requests(uid)
         if op == "queue":
@@ -83,6 +120,18 @@ def dispatch(auth, channel, data):
         require(row["role"] == "ADMIN")
         if op == "queue":
             return auth.list_requests(row["uid"], True)
+        if op == "operations":
+            return subs.operations(auth, row["uid"])
+        if op == "overview":
+            return subs.overview(auth, row["uid"])
+        if op in ("manage", "plan_bot", "admin_device"):
+            actor = auth.reauth(key, ctx, form["password"])
+            if op == "admin_device":
+                return subs.device(auth, form["uid"], form, actor)
+            form = dict(form, days=int(form["days"]))
+            return subs.change(
+                auth, actor, form, sid=row["sid"] if op == "plan_bot" else None
+            )
         if op == "prepare_bot":
             return auth.prepare_bot(
                 key, ctx, form["password"], form["id"], form["action"]
@@ -133,6 +182,10 @@ def dispatch(auth, channel, data):
         auth.logout(key, ctx, op == "logout_all")
         return {"set_cookie": cookie()}
     uid = auth.current(key, ctx)["uid"]
+    if op == "device":
+        return subs.device(auth, auth.reauth(key, ctx, form["password"]), form)
+    if op == "plan":
+        return subs.view(auth, uid)
     if op == "me":
         user = auth.row("SELECT login,role,mail FROM users WHERE id=?", uid)
         subscription = auth.row(
@@ -224,6 +277,7 @@ def serve(root, auth):
                 ready.fileobj.handle_request()
             if time.monotonic() >= deadline:
                 auth.cleanup()
+                subs.tick(auth)
                 deadline = time.monotonic() + 60
 
 

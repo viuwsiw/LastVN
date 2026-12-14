@@ -28,6 +28,10 @@ SEALED = {
     "mail_verify",
     "prepare_bot",
     "decide",
+    "manage",
+    "plan_bot",
+    "admin_device",
+    "device",
 }
 
 
@@ -73,6 +77,15 @@ def process(channel, method, path, headers, raw, call=rpc, external=public):
         require(len(headers.get_all(name, [])) <= 1)
     require(headers["Host"] == "lastvn.ru" and not headers.get("Transfer-Encoding"))
     ip = str(ip_address(headers["X-Real-IP"]))
+    if channel == "client" and method == "GET" and path.startswith("/sub/"):
+        return (
+            200,
+            [],
+            call(
+                "client",
+                {"op": "profile_fetch", "internal": True, "form": {"token": path[5:]}},
+            ),
+        )
     cookies = {}
     for part in headers.get("Cookie", "").split(";"):
         name, _, value = part.strip().partition("=")
@@ -126,8 +139,16 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001 - prevent disclosure of authentication material
             status, headers, data = 503, [], {"error": "Сервис авторизации не отвечает"}
         body = json.dumps(data, ensure_ascii=False).encode() if status != 303 else b""
+        profile = self.path.startswith("/sub/")
+        if profile:
+            body = data.encode("ascii") if status == 200 else b""
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        if profile:
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
+        self.send_header(
+            "Content-Type",
+            "text/plain" if profile else "application/json; charset=utf-8",
+        )
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")

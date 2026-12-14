@@ -4,12 +4,14 @@ import json
 import os
 import secrets
 import socket
+from datetime import UTC
 from pathlib import Path
 from urllib.parse import parse_qs
 
 from auth import COOKIE, Denied, require
 from oidc import CALLBACK
 from service import ORIGIN
+from subscriptions import TITLES
 
 RUN = Path(os.environ.get("LASTVN_AUTH_RUN", "/run/lastvn-auth"))
 
@@ -164,6 +166,48 @@ class Bot:
             if not cb and uid in self.waiting and not action.startswith("/"):
                 self.waiting.remove(uid)
                 text = ask("invite", username=action)
+            elif action == "plan" or action == "/plan":
+                plan = ask("plan")
+                if plan:
+                    from datetime import datetime
+
+                    date = datetime.fromtimestamp(plan["expires"], UTC).strftime(
+                        "%d.%m.%Y %H:%M UTC"
+                    )
+                    status = (
+                        "Истекла"
+                        if plan["expired"]
+                        else {
+                            "ACTIVE": "Активна",
+                            "PAUSED": "Приостановлена",
+                            "BLOCKED": "Заблокирована",
+                            "BLOCKED_PAUSED": "Заблокирована",
+                        }[plan["status"]]
+                    )
+                    text = f"{status} · срок до {date} · до 1500 Мбит/с · устройств {len(plan['devices'])}/3"
+                    for d in plan["devices"]:
+                        text += "\n" + d["label"]
+                        m = d["stats"]
+                        if m:
+                            text += f" · {m['total'] / 1e6:.1f} МБ"
+                            if m["online"] is not None:
+                                text += f" · ↓ {m['down'] / 1e6:.2f} ↑ {m['up'] / 1e6:.2f} Мбит/с"
+                            else:
+                                text += " · нет свежих данных"
+                else:
+                    text = "Ожидается активация подписки"
+            elif action in ("/plans", "plans"):
+                text = "Подтверждение изменений подписок из кабинета"
+                for g in ask("plans")[:10]:
+                    title = TITLES[g["verb"]] + " · " + g["login"]
+                    if g["verb"] == "extend":
+                        title += " · " + str(g["days"]) + " дн."
+                    rows.append(
+                        [{"text": title, "callback_data": "approve_plan:" + g["id"]}]
+                    )
+            elif cb and action.startswith("approve_plan:"):
+                ask("approve_plan", grant=action.split(":")[1])
+                text = "Подписка обновлена."
             elif cb and action == "invite":
                 ask("requests")
                 self.waiting.add(uid)
@@ -232,12 +276,17 @@ class Bot:
                 if nav:
                     rows.append(nav)
                 text = "\n".join(lines)
+                if admin:
+                    rows.append(
+                        [{"text": "Управление подписками", "callback_data": "plans"}]
+                    )
                 if not admin:
                     rows.append(
                         [{"text": "Пригласить пользователя", "callback_data": "invite"}]
                     )
         except (Denied, ValueError, OSError):
             text = "Действие недоступно. Проверьте привязку Telegram и статус подписки."
+        rows.append([{"text": "Моя подписка", "callback_data": "plan"}])
         rows.append([{"text": "Мои приглашения", "callback_data": "requests"}])
         self.send(
             "sendMessage",
