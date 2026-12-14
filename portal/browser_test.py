@@ -57,7 +57,7 @@ def main(tmp):
         p=browser.new_page(viewport=dict(width=1280,height=850),reduced_motion='reduce')
         p.set_default_timeout(10000)
         p.route('**/*',route)
-        p.on('pageerror',lambda e:print(e))
+        errors=[];p.on('pageerror',lambda e:errors.append(str(e)))
         def submit(**fields):
             for name,val in fields.items():
                 p.locator('[name='+name+']').fill(val)
@@ -80,10 +80,14 @@ def main(tmp):
         def screen(name):
             p.wait_for_timeout(200)
             p.screenshot(path=str(Path.cwd()/(name+'.png')))
+        p.add_init_script('HTMLCanvasElement.prototype.getContext=()=>null')
         p.goto(a.HOST)
         p.locator('#ru.up').wait_for()
         assert p.locator('.support').get_attribute('href')=='https://t.me/iuanvl'
         p.locator('#auth.up').wait_for()
+        assert p.locator('#auth b').bounding_box()['height']>8
+        assert p.locator('#auth b').inner_text()=='Доступен'
+        assert p.locator('.pause').is_hidden()
         p.locator('.nodes').click()
         assert '465' not in p.locator('#checks').inner_text()
         assert 'Почтовый сервер доступен' in p.locator('#checks').inner_text()
@@ -230,6 +234,7 @@ def main(tmp):
         submit(login='tguser',password='test-password',code=code)
         p.get_by_text('Telegram ✓',exact=False).wait_for()
         assert p.locator('[data-go=admin]').count()==0
+        assert not errors, errors
         browser.close()
     srv.shutdown()
 

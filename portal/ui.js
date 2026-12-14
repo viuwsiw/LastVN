@@ -26,7 +26,12 @@ async function live(el){
 async function api(form){
  const sending=['register','bind','reset'].includes(form.op)&&!form.challenge;
  try{
-  const result=await requestForm(form);
+  let result;
+  try{result=await requestForm(form)}
+  catch(e){
+   if(!['status','me'].includes(form.op)||!e.transient)throw e;
+   result=await requestForm(form)
+  }
   if(sending&&!(result.screen==='verify'&&result.challenge))throw Error('Сервис авторизации не отвечает');
   return result
  }catch(e){
@@ -63,7 +68,7 @@ async function requestForm(form){
   return result
  }catch(e){
   if(e.name==='AbortError'||e instanceof TypeError)
-   throw Object.assign(Error(read?'Нет ответа от сервера.':'Ответ не получен. Проверьте результат перед повтором.'),{transient:true});
+   throw Object.assign(Error(read?(e.name==='AbortError'?'Нет ответа от сервера за 8 секунд.':'Нет ответа от сервера. Ошибка сети.'):'Ответ не получен. Проверьте результат перед повтором.'),{transient:true});
   throw e
  }finally{clearTimeout(timeout)}
 }

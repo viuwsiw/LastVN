@@ -47,5 +47,11 @@ let request=async()=>{throw TypeError('offline')};
   request=async()=>Response.json({error:'Занято'},{status:400});
   await assert.rejects(api({op}),/Занято/);
  }
+ for(const op of ['me','status']){
+  calls=0;
+  request=async()=>{if(calls===1)throw TypeError('offline');return Response.json({ok:true})};
+  assert.deepEqual(await api({op}),{ok:true});
+  assert.equal(calls,2)
+ }
  console.log('RECOVERY_OK')
 })()

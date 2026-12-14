@@ -90,9 +90,11 @@ header button {
   font-weight: 700;
 }
 .nodes span {
-  display: flex;
+  display: grid;
+  grid-template-columns: 7px auto;
   align-items: center;
-  gap: 7px;
+  gap: 3px 7px;
+  text-align: left;
 }
 .nodes span + span {
   border-left: 1px solid #fff3;
@@ -123,12 +125,13 @@ footer a:last-child {
   color: #8af2df;
 }
 .nodes b {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+  grid-column: 2;
+  color: #bdcbd7;
+  font-size: .92em;
+  font-weight: 500;
 }
+.nodes .up b { color: #75f5d6; }
+.nodes .down b { color: #ff9b83; }
 .nodes:after {
   content: "⌄";
   color: #acf8e7;

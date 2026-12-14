@@ -23,6 +23,7 @@
 <details><summary>Профили работают во всех сетях?</summary><p>Доступность зависит от ограничений оператора. Гарантировать подключение во всех сетях нельзя.</p></details></div></section>
 <footer><a href="#top">© LastVN</a><a class="support" href="https://t.me/iuanvl">Поддержка</a><a href="https://t.me/last_vn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3 2 11l7 2 3 7 3-4 5 3 2-16Z M9 13l9-7-6 9v5"/></svg> @last_vn</a></footer>
 </div></main><script>const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d'),turn=document.querySelector('#turn'),pause=document.querySelector('.pause'),shine=document.querySelector('#shine');
+if(!ctx)throw Error('Canvas unavailable');
 let w,h,dpr,time=0,last=0,stopped=matchMedia('(prefers-reduced-motion:reduce)').matches,px=0,py=0;
 function draw(t){
  const c=ctx,m=w<=720,mid=m?w*.5:w*.724,unit=Math.min(1.23,w/(m?730:1380)),Y=h*.5;
@@ -57,7 +58,7 @@ function resize(){w=canvas.clientWidth;h=canvas.clientHeight;dpr=Math.min(device
 function frame(now){if(stopped)return;if(now-last>32){time+=Math.min(.06,(now-last)/1000)*.62;last=now;draw(time)}requestAnimationFrame(frame)}
 function state(){pause.setAttribute('aria-label',stopped?'Включить анимацию':'Остановить анимацию');pause.querySelector('path').setAttribute('d',stopped?'M7 5 18 12 7 19Z':'M9 5v14m6-14v14');if(!stopped)requestAnimationFrame(frame)}
 pause.onclick=()=>{stopped=!stopped;state()};
-onpointermove=e=>{px=e.clientX/innerWidth-.5;py=e.clientY/innerHeight-.5};onresize=resize;resize();state();
+onpointermove=e=>{px=e.clientX/innerWidth-.5;py=e.clientY/innerHeight-.5};resize();state();onresize=resize;
 </script></body></html><!--Copyright 2018 The Manrope Project Authors (https://github.com/googlefonts/manrope)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
