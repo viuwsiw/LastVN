@@ -49,7 +49,7 @@ def generator(src):
     return new
 
 
-def probe(binary,ca=None):
+def probe(binary,ca=None,check=None):
     # Local, password-protected test instance. No production inbounds or secrets.
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0))
@@ -83,9 +83,14 @@ def probe(binary,ca=None):
                 if mode!='domain':
                     ip='198.19.0.9' if mode=='fake-ip-tls' else '92.243.74.67'
                     opt+=['--resolve','lastvn.ru:443:'+ip]
+                if check is not None:
+                    check(mode,base+opt,'https://lastvn.ru')
+                    continue
                 if sp.check_output(base+opt+['https://lastvn.ru/'])!=PAGE.read_bytes()+b'200':
                     raise RuntimeError('Unexpected portal response')
                 print(mode,'PORTAL_TLS_OK')
+            if check is not None:
+                return
             resp=sp.check_output(base+opt+['-H','Origin: https://lastvn.ru','-H','Content-Type: application/json',
                                  '-d','{"op":"status"}','https://lastvn.ru/account/'])
             if not resp.endswith(b'200') or not {'ru','de','mail'}<=json.loads(resp[:-3]).keys():
@@ -109,7 +114,7 @@ def write(p,body):
     os.replace(f.name,p)
 
 
-def audit():
+def audit(*,inspect_only=False):
     installed=[]
     for path,service in de.UNITS.items():
         cfg=json.loads(path.read_bytes())
@@ -125,6 +130,8 @@ def audit():
                 for b in (i.get('sniffing',{}) for i in clients))
         print(service,'RULE_OK' if ok else 'RULE_MISSING','TLS sniffing',tls,'/',len(clients))
         installed.append(ok)
+    if inspect_only:
+        return
     if not any(installed):
         install('check')
         print('READY_TO_INSTALL')

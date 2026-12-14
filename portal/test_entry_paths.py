@@ -16,6 +16,7 @@ from test_domain import port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core-routing"))
 import portal_route
+import entry_check
 
 
 def run(tmp, nginx, haproxy, xray):
@@ -175,7 +176,12 @@ def run(tmp, nginx, haproxy, xray):
         # Exercise TLS sniffing via SOCKS and the FakeDNS destination separately.
         portal_route.PAGE = tmp / "index.html"
         portal_route.OUT = out
-        portal_route.probe(xray, cert)
+        def verify(*args):
+            results = entry_check.check(*args)
+            assert results[0] == "page=OK" and results[1].startswith("status=ru/de/auth/mail=")
+            assert results[1][-2] == "1" and results[2:] == ["me=OK", "auth_key=OK"]
+        assert entry_check.direct(443, front, cert)[2:] == ["me=OK", "auth_key=OK"]
+        portal_route.probe(xray, cert, check=verify)
 
 
 if __name__ == "__main__":
