@@ -83,10 +83,20 @@ def main(tmp):
         p.goto(a.HOST)
         p.locator('#ru.up').wait_for()
         assert p.locator('.support').get_attribute('href')=='https://t.me/iuanvl'
-        p.locator('#mail.up').wait_for()
+        p.locator('#auth.up').wait_for()
         p.locator('.nodes').click()
         assert '465' not in p.locator('#checks').inner_text()
-        assert 'стабильно' in p.locator('#checks').inner_text()
+        assert 'Почтовый сервер доступен' in p.locator('#checks').inner_text()
+        # A busy mail worker and a failed SMTP probe must not hide node status.
+        a.health.snapshot=lambda: {'ru':True,'de':True,'mail':False}
+        with a.MAIL_SLOT:
+            p.evaluate("window.dispatchEvent(new Event('online'))")
+            p.locator('#mailState.down').wait_for(state="attached",timeout=2500)
+            assert p.locator('#auth.up').count()==1
+            assert p.locator('#de.up,#ru.up').count()==2
+        a.health.snapshot=lambda: {'ru':True,'de':True,'mail':True}
+        p.evaluate("window.dispatchEvent(new Event('online'))")
+        p.locator('#mailState.up').wait_for(state="attached")
         p.locator('.nodes').click()
         screen('status')
         p.set_viewport_size(dict(width=375,height=800))

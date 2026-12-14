@@ -11,7 +11,7 @@ async function live(el){
    if(!el.isConnected)return;
    const val=(k,s='')=>!Number.isFinite(d[k])?'—':d[k].toLocaleString('ru-RU')+s;
    const row=(name,value,percent)=>'<div>'+name+'<b>'+value+'</b>'+(Number.isFinite(percent)?'<meter min="0" max="100" value="'+percent+'"></meter>':'')+'</div>';
-   const nodes=Object.entries({de:'Германия',ru:'Россия',mail:'Авторизация'}).map(([k,n])=>'<span class="'+(d.nodes[k]===true?'up':d.nodes[k]===false?'down':'')+'">'+n+' · '+(d.nodes[k]===true?'OK':d.nodes[k]===false?'Сбой':'—')+'</span>').join('');
+   const nodes=Object.entries({de:'Германия',ru:'Россия',mail:'Почта'}).map(([k,n])=>'<span class="'+(d.nodes[k]===true?'up':d.nodes[k]===false?'down':'')+'">'+n+' · '+(d.nodes[k]===true?'OK':d.nodes[k]===false?'Сбой':'—')+'</span>').join('');
    el.innerHTML='<div class="signals">'+nodes+'</div><p>Канал DE · '+val('link',' Мбит/с')+' по настройке</p><div class="gauges">'+
     row('↓ Входящий',val('rx',' Мбит/с'),100*d.rx/d.link)+row('↑ Исходящий',val('tx',' Мбит/с'),100*d.tx/d.link)+
     row('Процессор',val('cpu','%'),d.cpu)+row('Память',val('ram','%'),d.ram)+'</div><p>Пользователи и соединения</p><div class="gauges">'+

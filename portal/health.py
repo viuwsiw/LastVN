@@ -1,3 +1,4 @@
+import delivery
 import socket
 import ssl
 import threading
@@ -31,9 +32,24 @@ def mail_available():
     return False
 
 
+def configured_mail():
+    try:
+        cfg = delivery.config()
+        if 'postbox' in cfg:
+            if not all(cfg['postbox'].get(k) for k in ('sender','key_id','secret')):
+                return False
+            host = 'postbox.cloud.yandex.net'
+            with socket.create_connection((host,443),timeout=3) as raw:
+                with ssl.create_default_context().wrap_socket(raw,server_hostname=host):
+                    return True
+        return bool(cfg.get('mail') and cfg.get('password') and mail_available())
+    except (OSError,ValueError,TypeError,AttributeError):
+        return False
+
+
 def monitor_mail():
     while True:
-        results['mail']=(mail_available(),time.monotonic())
+        results['mail']=(configured_mail(),time.monotonic())
         time.sleep(30)
 
 

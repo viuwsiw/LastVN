@@ -106,7 +106,24 @@ def process(channel, method, path, headers, raw, call=rpc, external=public):
         if op == "auth_key":
             return 200, [], auth_box.issue(scope)
         if op in PUBLIC and channel == "client":
-            return 200, [], external(form, ip, headers.get("User-Agent", "")[:512])
+            info = external(form, ip, headers.get("User-Agent", "")[:512])
+            if op == "status" and form.get("detail") == "auth":
+                try:
+                    caps = call(
+                        "client",
+                        {
+                            "op": "capabilities",
+                            "origin": ORIGIN,
+                            "csrf_ok": True,
+                            "peer": ip,
+                            "agent": headers.get("User-Agent", "")[:512],
+                            "form": {},
+                        },
+                    )
+                    info["auth"] = isinstance(caps, dict) and "telegram" in caps
+                except (OSError, ValueError, Denied):
+                    info["auth"] = False
+            return 200, [], info
         require(op not in SEALED)
         if op == "sealed":
             form = auth_box.unwrap(form["jwe"], scope, SEALED)

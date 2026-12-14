@@ -29,6 +29,7 @@ DATA = Path('/var/lib/lastvn-portal')
 SNAP = Path('/run/lastvn-data/accounts.json')
 LOGIN = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 LOCK = threading.BoundedSemaphore(3)
+MAIL_SLOT = threading.BoundedSemaphore(1)
 DENIED = 'Проверьте логин, пароль и ссылку подписки.'
 EXPIRED = 'Код неверен или истёк. Запросите новый код.'
 
@@ -123,6 +124,29 @@ def dashboard():
     return monitor.report(catalog(),health.snapshot())
 
 
+def public_status(form):
+    result = health.snapshot()
+    if form.get('detail') == 'auth' and not PUBLIC_ONLY:
+        try:
+            uri = (DATA/'accounts.db').resolve().as_uri()+'?mode=ro'
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
+                db.execute('SELECT name FROM users LIMIT 0')
+                db.execute('SELECT id FROM sessions LIMIT 0')
+            result['auth'] = True
+        except sqlite3.Error:
+            result['auth'] = False
+    return result
+
+
+def deliver_limited(fn, *args):
+    # Reserve two of the three workers for non-mail operations.
+    check(MAIL_SLOT.acquire(blocking=False), 'Почта занята. Повторите запрос позже.')
+    try:
+        fn(*args)
+    finally:
+        MAIL_SLOT.release()
+
+
 def run(db, form, cookie, ip, ua=''):
     op = form.get('op','')
     if PUBLIC_ONLY:
@@ -187,7 +211,7 @@ def run(db, form, cookie, ip, ua=''):
         throttle(db,'question-reply:'+reply,3,3600)
         throttle(db,'question-total',30,3600)
         try:
-            send_question(reply,topic,body)
+            deliver_limited(send_question,reply,topic,body)
         except Exception as exc:
             print('Question error',type(exc).__name__,flush=True)
             raise Problem('Письмо не отправлено. Повторите позже или напишите в Telegram.')
@@ -249,7 +273,7 @@ def run(db, form, cookie, ip, ua=''):
         code = f'{secrets.randbelow(1000000):06}'
         if mail:
             try:
-                send(mail,op,code)
+                deliver_limited(send,mail,op,code)
             except Exception:
                 raise Problem('Сервис авторизации не отвечает') from None
             with db:
@@ -286,6 +310,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
 
+    def account(self,data,cookie):
+        with LOCK, closing(connect()) as db:
+            check(data.get('op') not in auth_box.OPS,'Обновите страницу для защищённого входа.')
+            if data.get('op')=='sealed':
+                try:
+                    data=auth_box.unwrap(data['jwe'],cookie)
+                except Exception:
+                    raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
+            return run(db,data,cookie,self.headers.get('X-Real-IP','local'),self.headers.get('User-Agent',''))
+
     def do_POST(self):
         key = None
         try:
@@ -298,14 +332,10 @@ class Handler(BaseHTTPRequestHandler):
             check(isinstance(data,dict) and all(isinstance(v,str) for v in data.values()))
             cookies = SimpleCookie(self.headers.get('Cookie',''))
             cookie = cookies[COOKIE].value if COOKIE in cookies else ''
-            with LOCK, closing(connect()) as db:
-                check(data.get('op') not in auth_box.OPS,'Обновите страницу для защищённого входа.')
-                if data.get('op')=='sealed':
-                    try:
-                        data=auth_box.unwrap(data['jwe'],cookie)
-                    except Exception:
-                        raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
-                result,key = run(db,data,cookie,self.headers.get('X-Real-IP','local'),self.headers.get('User-Agent',''))
+            if data.get('op')=='status':
+                result = public_status(data)
+            else:
+                result,key = self.account(data,cookie)
             status = 200
         except Problem as exc:
             status,result = 400,{'error':str(exc)}

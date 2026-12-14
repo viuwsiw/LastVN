@@ -13,6 +13,21 @@ class DeliveryTests(unittest.TestCase):
         with patch.dict(a.health.results, {'de':(True,a.time.monotonic()),'ru':(True,a.time.monotonic()-90)}):
             self.assertEqual(a.health.snapshot(),{'de':True,'ru':None,'mail':None})
 
+    def test_health_transport(self):
+        with patch.object(a.delivery,'config',return_value={'postbox':{'sender':'a','key_id':'b','secret':'c'}}),patch('socket.create_connection') as tcp,patch('ssl.create_default_context'):
+            self.assertTrue(a.health.configured_mail())
+            tcp.assert_called_once_with(('postbox.cloud.yandex.net',443),timeout=3)
+        with patch.object(a.delivery,'config',side_effect=FileNotFoundError):
+            self.assertFalse(a.health.configured_mail())
+
+    def test_health_independent(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(a,'DATA',Path(tmp)):
+            self.assertNotIn('auth',a.public_status({}))
+            self.assertFalse(a.public_status({'detail':'auth'})['auth'])
+            self.assertFalse((Path(tmp)/'accounts.db').exists())
+            a.init()
+            self.assertTrue(a.public_status({'detail':'auth'})['auth'])
+
     def test_mail_ports(self):
         with patch('socket.create_connection',side_effect=TimeoutError) as connect:
             self.assertFalse(a.health.mail_available())
