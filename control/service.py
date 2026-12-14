@@ -21,9 +21,25 @@ def dispatch(auth, channel, data):
         if op == "notifications":
             return [
                 dict(r)
-                for r in auth.db.execute("""SELECT n.id,n.body,i.telegram FROM notices n
-                JOIN user_identities i ON i.uid=n.uid ORDER BY n.id LIMIT 20""")
+                for r in auth.db.execute(
+                    """SELECT n.id,n.body,i.telegram FROM notices n
+                JOIN user_identities i ON i.uid=n.uid
+                LEFT JOIN notification_retry r ON r.id=n.id
+                WHERE coalesce(r.next_try,0)<=?
+                ORDER BY n.id LIMIT 20""",
+                    (auth.now(),),
+                )
             ]
+        if op == "retry":
+            with auth.db:
+                auth.db.execute(
+                    """INSERT INTO notification_retry(id,tries,next_try)
+                    SELECT id,1,?+30 FROM notices WHERE id=?
+                    ON CONFLICT(id) DO UPDATE SET tries=min(tries+1,8),
+                    next_try=?+min(3600,30*(1<<tries))""",
+                    (auth.now(), form["id"], auth.now()),
+                )
+            return
         if op == "delivered":
             with auth.db:
                 auth.db.execute("DELETE FROM notices WHERE id=?", (form["id"],))
@@ -74,6 +90,12 @@ def dispatch(auth, channel, data):
         if op == "decide":
             return auth.decide(key, ctx, form["password"], form["id"], form["action"])
         raise Denied()
+    if op == "capabilities":
+        return {"telegram": bool(auth.tg), "mail": bool(auth.mailer)}
+    if op == "mail_bind":
+        return auth.request_mail(key, ctx, form["password"], form["mail"])
+    if op == "mail_verify":
+        return auth.verify_mail(key, ctx, form["code"])
     if op == "begin":
         return auth.begin(browser, form["purpose"], ctx)
     if op == "callback":
@@ -112,7 +134,18 @@ def dispatch(auth, channel, data):
         return {"set_cookie": cookie()}
     uid = auth.current(key, ctx)["uid"]
     if op == "me":
-        return {"id": uid, "mail_recovery": bool(auth.mailer)}
+        user = auth.row("SELECT login,role,mail FROM users WHERE id=?", uid)
+        subscription = auth.row(
+            "SELECT status,expires FROM subscriptions WHERE uid=?", uid
+        )
+        return {
+            "id": uid,
+            "login": user["login"],
+            "admin": user["role"] == "ADMIN",
+            "mail": user["mail"],
+            "expires": auth.current(key, ctx)["expires"],
+            "subscription": dict(subscription) if subscription else None,
+        }
     if op == "requests":
         return auth.list_requests(uid)
     if op == "invite":
@@ -205,8 +238,24 @@ if __name__ == "__main__":
         if params.get("client_id")
         else None
     )
+    mailer = None
+    path = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "smtp.json"
+    if path.is_file():
+        from mail_transport import Mailer
+
+        try:
+            mailer = Mailer(path)
+        except (ValueError, KeyError, TypeError, OSError):
+            print("MAIL_DISABLED", file=sys.stderr)
+    previous = None
+    if params.get("previous_accounts"):
+        from previous import Contacts
+
+        previous = Contacts(params["previous_accounts"])
     auth = Auth(
         Path(os.environ["STATE_DIRECTORY"]) / "control.db",
         tg,
+        mailer,
+        previous=previous,
     )
     serve(directory, auth)

@@ -1,0 +1,24 @@
+[Unit]
+Description=LastVN %i HTTP gateway
+After=lastvn-auth.service
+Wants=lastvn-auth.service
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+User=lastvn-%i
+Group=lastvn-%i-http
+SupplementaryGroups=lastvn-%i-api
+RuntimeDirectory=lastvn-%i
+RuntimeDirectoryMode=0750
+ExecStart=/opt/lastvn-auth/venv/bin/python -B /opt/lastvn-auth/gateway.py %i
+UMask=0007
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=5

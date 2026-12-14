@@ -1,6 +1,7 @@
 """Private clients for the web process and Telegram poller. No public listener."""
 
 import json
+import os
 import secrets
 import socket
 from pathlib import Path
@@ -10,7 +11,7 @@ from auth import COOKIE, Denied, require
 from oidc import CALLBACK
 from service import ORIGIN
 
-RUN = Path("/run/lastvn-auth")
+RUN = Path(os.environ.get("LASTVN_AUTH_RUN", "/run/lastvn-auth"))
 
 
 def rpc(channel, payload, root=RUN):
@@ -257,5 +258,6 @@ class Bot:
                     protect_content=True,
                 )
             except (OSError, RuntimeError):
+                self.call("bot", {"op": "retry", "form": {"id": item["id"]}})
                 continue
             self.call("bot", {"op": "delivered", "form": {"id": item["id"]}})

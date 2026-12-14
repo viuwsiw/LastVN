@@ -1,7 +1,9 @@
 from pathlib import Path
+import sys
 import re
 import base64, hashlib
 root=Path(__file__).parent
+control = __name__=='__main__' and sys.argv[1:]==['--control']
 read=lambda name:(root/name).read_text()
 s=read('base.html').replace('<!--connection-->',read('connection.html'))
 s=re.sub(r'</nav>.*?</header>','</nav><button type="button" id="toggle" aria-expanded="false" aria-controls="menu">Меню</button><a id="enter" class="glass pill" href="#account">Личный кабинет</a></header><div id="landing">',s)
@@ -11,7 +13,14 @@ s=s.replace('<!--guide-->',read('guide.html'))
 faq=s[s.index('<section id="faq">'):s.index('<footer>')]
 sections=read('sections.html').replace('<!--FAQ-->',faq.replace('<h2>Вопросы</h2>',''))
 s=s.replace(faq,'</div>'+sections).replace('href="#faq"','href="#questions"')
-s=s.replace('</script>',';(()=>{'+read('auth_box.js')+read('ui.js')+read('guide.js')+read('connection.js')+'})();</script>')
+shared=read('public_ui.js')
+ui=read('ui.js').replace('/*PUBLIC_UI*/',shared)
+crypto_js=read('auth_box.js')
+if control:
+    crypto_js='function sealForm(form,admin){const api=payload=>requestControl(payload,admin);'+crypto_js+'return seal(form)}\n'
+    ui=read('../control/account.js')+'\n'+shared+'\nroute();'
+    s=s.replace('Создайте аккаунт и подтвердите почту или Telegram. Для подключения напишите @iuanvl в Telegram.', 'Регистрация доступна по одобренному приглашению. Подтвердите аккаунт через Telegram и дождитесь активации подписки.')
+s=s.replace('</script>',';(()=>{'+crypto_js+ui+read('guide.js')+read('connection.js')+'})();</script>')
 
 # Keep the static page self-contained on both TLS listeners.
 font = base64.b64encode((root/'M.woff2').read_bytes()).decode('ascii')
@@ -28,4 +37,4 @@ policy = (f"default-src 'none'; script-src {source_hash(script)}; style-src {sou
           "font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'")
 meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}"><meta name="referrer" content="no-referrer">'
 s = s.replace('<!--styles-->', meta + '<style>' + styles + '</style>')
-(root/'index.html').write_text(s)
+(root/('control.html' if control else 'index.html')).write_text(s)

@@ -21,6 +21,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
+PUBLIC_ONLY = False
 HOST = 'https://92-243-74-67.sslip.io'
 SUB = HOST + ':19443/sub/'
 COOKIE = '__Host-lastvn'
@@ -124,6 +125,9 @@ def dashboard():
 
 def run(db, form, cookie, ip, ua=''):
     op = form.get('op','')
+    if PUBLIC_ONLY:
+        check(op in ('status','question','presence','connection','share_connection'))
+        cookie = ''
     if op=='auth_key':
         throttle(db,'auth-key:'+ip,60,60)
         return auth_box.issue(cookie),None
@@ -330,7 +334,9 @@ if __name__=='__main__':
     init()
     visits.start_cleanup(connect)
     health.start()
-    tg.start(sys.modules[__name__])
+    PUBLIC_ONLY = sys.argv[1:] == ['--public-only']
+    if not PUBLIC_ONLY:
+        tg.start(sys.modules[__name__])
     path = Path('/run/lastvn-portal/http.sock')
     path.unlink(missing_ok=True)
     with Server(str(path),Handler) as server:

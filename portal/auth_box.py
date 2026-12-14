@@ -33,7 +33,7 @@ def decode(part):
     return base64.b64decode(part+'='*(-len(part)%4),altchars=b'-_',validate=True)
 
 
-def unwrap(payload,cookie):
+def unwrap(payload,cookie,allowed=OPS):
     header,wrapped,iv,cipher,tag = payload.split('.')
     fields=json.loads(decode(header))
     kid=fields['kid']
@@ -49,6 +49,6 @@ def unwrap(payload,cookie):
     if len(key)!=32 or len(nonce)!=12 or len(mac)!=16:
         raise ValueError
     data=json.loads(AESGCM(key).decrypt(nonce,decode(cipher)+mac,header.encode('ascii')))
-    if not isinstance(data,dict) or not all(isinstance(v,str) for v in data.values()) or data.get('op') not in OPS:
+    if not isinstance(data,dict) or not all(isinstance(v,str) for v in data.values()) or data.get('op') not in allowed:
         raise ValueError
     return data

@@ -451,3 +451,131 @@ class Tests(unittest.TestCase):
         self.a.mailer = None
         self.assertRaises(Denied, self.a.request_reset, "first@invalid.test", CTX)
         self.assertEqual(self.a.row("SELECT COUNT(*) FROM resets")[0], 0)
+
+    def previous(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        from previous import Contacts
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "accounts.db"
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE users(name TEXT PRIMARY KEY,mail TEXT);
+            CREATE TABLE telegram(name TEXT PRIMARY KEY,uid INTEGER);
+            INSERT INTO users VALUES('returning','old@invalid.test'),('no_contacts',NULL),('other',NULL);
+            INSERT INTO telegram VALUES('returning',88),('other',89);
+        """)
+        self.a.previous = Contacts(path)
+        self.addCleanup(self.a.previous.db.close)
+        return db
+
+    def test_existing_by_mail(self):
+        db = self.previous()
+        a = self.a
+        self.assertRaises(Denied, a.login, "returning", "1111", CTX)
+        self.assertRaises(Denied, a.login, "returning", PW, CTX)
+        a.request_reset("OLD@invalid.test", CTX)
+        (token,) = self.mail
+        a.recover(token, PW, CTX)
+        self.assertRaises(Denied, a.recover, token, PW, CTX)
+        self.assertEqual(a.current(a.login("returning", PW, CTX), CTX)["role"], "USER")
+        self.assertEqual(db.execute("SELECT count(*) FROM users").fetchone()[0], 3)
+        self.assertFalse(a.available("name", "NO_CONTACTS"))
+        self.assertFalse(a.available("telegram", 89))
+        self.assertFalse(a.available("mail", "old@invalid.test"))
+        self.assertIsNone(a.row("SELECT * FROM users WHERE login='no_contacts'"))
+
+    def test_previous_address_changed(self):
+        db = self.previous()
+        self.a.request_reset("old@invalid.test", CTX)
+        with db:
+            db.execute("UPDATE users SET mail=NULL WHERE name='returning'")
+        self.assertRaises(Denied, self.a.recover, self.mail[0], PW, CTX)
+
+    def test_previous_telegram(self):
+        self.previous()
+        a = self.a
+        p = self.proof("recover", id=89, sub="oidc89", preferred_username="chief")
+        a.recover(p, PW, CTX, BROWSER)
+        uid = a.current(a.login("other", PW, CTX), CTX)["uid"]
+        self.assertEqual(
+            a.row("SELECT uid FROM user_identities WHERE telegram=89")[0], uid
+        )
+        self.assertIsNone(a.row("SELECT uid FROM subscriptions WHERE uid=?", uid))
+        self.assertRaises(Denied, a.recover, p, PW, CTX, BROWSER)
+
+    def test_mail_confirmation(self):
+        from unittest.mock import Mock
+
+        a = self.a
+        a.mailer = Mock()
+        key = a.login("first", PW, CTX)
+        other = a.login("first", PW, CTX)
+        a.request_mail(key, CTX, PW, "New@invalid.test")
+        address, code = a.mailer.confirm.call_args.args
+        self.assertEqual(address, "new@invalid.test")
+        self.assertRaises(Denied, a.verify_mail, other, CTX, code)
+        self.assertRaises(Denied, a.verify_mail, key, CTX, "wrong")
+        a.verify_mail(key, CTX, code)
+        self.assertRaises(Denied, a.current, other, CTX)
+        self.assertRaises(Denied, a.verify_mail, key, CTX, code)
+        a.login(address, PW, CTX)
+
+    def test_gateway(self):
+        from email.message import Message
+
+        from gateway import process
+
+        h = Message()
+        for name, value in [
+            ("Host", "lastvn.ru"),
+            ("Origin", ORIGIN),
+            ("Content-Type", "application/json"),
+            ("X-Real-IP", "192.0.2.1"),
+        ]:
+            h[name] = value
+
+        def request(body):
+            return process(
+                "client",
+                "POST",
+                "/account/",
+                h,
+                json.dumps(body).encode(),
+                lambda c, b: dispatch(self.a, c, b),
+            )
+
+        self.assertRaises(
+            Denied, request, {"op": "login", "identifier": "first", "password": PW}
+        )
+        self.assertRaises(Denied, request, {"op": "tgregister"})
+        self.assertRaises(Denied, request, {"op": "activate"})
+        h["Cookie"] = "__Host-lastvn_session=a; __Host-lastvn_session=b"
+        self.assertRaises(Denied, request, {"op": "capabilities"})
+        del h["Cookie"]
+        h["Origin"] = ORIGIN
+        self.assertRaises(Denied, request, {"op": "capabilities"})
+
+    def test_notice_retry(self):
+        from unittest.mock import Mock
+
+        from adapters import Bot
+
+        with self.a.db:
+            self.a.notify("first", "one")
+            self.a.notify("chief", "two")
+        send = Mock(side_effect=[OSError(), True, True])
+        bot = Bot(send, lambda channel, data: dispatch(self.a, channel, data))
+        bot.deliver()
+        bot.deliver()
+        self.assertEqual(send.call_count, 2)
+        self.clock += 30
+        bot.deliver()
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(self.a.row("SELECT COUNT(*) FROM notices")[0], 0)
+        self.assertEqual(self.a.row("SELECT COUNT(*) FROM notification_retry")[0], 0)

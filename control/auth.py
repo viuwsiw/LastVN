@@ -61,8 +61,11 @@ def cookie(token=""):
 
 
 class Auth:
-    def __init__(self, path, telegram=None, mailer=None, *, invite_ttl=DAY):
+    def __init__(
+        self, path, telegram=None, mailer=None, *, invite_ttl=DAY, previous=None
+    ):
         require(type(invite_ttl) is int and invite_ttl > 0)
+        self.previous = previous
         self.ttl = invite_ttl
         self.history = {}
         self.tg = telegram
@@ -102,7 +105,9 @@ class Auth:
                 "proofs",
                 "consumed",
                 "resets",
+                "initial_resets",
                 "approvals",
+                "mail_confirmations",
             ):
                 self.db.execute(f"DELETE FROM {table} WHERE expires<=?", (now,))
             for table in ("security_events", "admin_audit", "notices"):
@@ -215,7 +220,15 @@ class Auth:
                 identifier,
                 identifier,
             )
-            check_password(row["password"] if row else DUMMY, value)
+            try:
+                check_password(row["password"] if row else DUMMY, value)
+            except Denied:
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO security_events VALUES(?,?,?)",
+                        (self.now(), row["id"] if row else None, "Вход отклонён"),
+                    )
+                raise
             require(row)
         key = secrets.token_urlsafe(32)
         with self.db:
@@ -289,9 +302,41 @@ class Auth:
             else:
                 self.db.execute("DELETE FROM sessions WHERE sid=?", (digest(key),))
 
+    def available(self, field, value, uid=None):
+        if not self.previous:
+            return True
+        old = self.previous.lookup(field, value)
+        if not old:
+            return True
+        return bool(
+            uid
+            and self.row(
+                "SELECT 1 FROM account_links WHERE uid=? AND ref=?", uid, old["ref"]
+            )
+        )
+
+    def initial(self, old, encoded, p):
+        require(
+            old and not self.row("SELECT 1 FROM account_links WHERE ref=?", old["ref"])
+        )
+        uid = str(uuid4())
+        self.db.execute(
+            "INSERT INTO users(id,login,password,mail) VALUES(?,?,?,?)",
+            (uid, old["name"], encoded, old["mail"]),
+        )
+        self.db.execute("INSERT INTO account_links VALUES(?,?)", (uid, old["ref"]))
+        self.db.execute("DELETE FROM initial_resets WHERE ref=?", (old["ref"],))
+        if p:
+            self.db.execute(
+                "INSERT INTO user_identities VALUES(?,?,?)",
+                (uid, p["sub"], p["telegram"]),
+            )
+        return uid
+
     def bind(self, key, ctx, value, browser, proof):
         uid = self.reauth(key, ctx, value)
         p = self.proof(browser, proof, "bind")
+        require(self.available("telegram", p["telegram"], uid))
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             require(self.current(key, ctx)["uid"] == uid)
@@ -316,6 +361,18 @@ class Auth:
                     (digest(key), row["id"], self.now() + 600),
                 )
             self.mailer(row["mail"], key)
+        elif self.previous:
+            old = self.previous.lookup("mail", mail)
+            if old and not self.row(
+                "SELECT 1 FROM account_links WHERE ref=?", old["ref"]
+            ):
+                key = secrets.token_urlsafe(32)
+                with self.db:
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO initial_resets VALUES(?,?,?,?)",
+                        (digest(key), old["ref"], self.now() + 600, old["mail"]),
+                    )
+                self.mailer(old["mail"], key)
 
     def recover(self, key, new, ctx, browser=""):
         self.limit(("recover" + ctx[0], 8))
@@ -324,15 +381,36 @@ class Auth:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if p:
-                uid = self.identity(p)
+                old = (
+                    self.previous.lookup("telegram", p["telegram"])
+                    if self.previous
+                    else None
+                )
+                if old and not self.row(
+                    "SELECT 1 FROM account_links WHERE ref=?", old["ref"]
+                ):
+                    uid = self.initial(old, encoded, p)
+                else:
+                    uid = self.identity(p)
             else:
                 r = self.row(
                     "SELECT uid FROM resets WHERE token=? AND expires>?",
                     digest(key),
                     self.now(),
                 )
-                require(r)
-                uid = r[0]
+                if not r and self.previous:
+                    first = self.row(
+                        "SELECT ref,mail FROM initial_resets WHERE token=? AND expires>?",
+                        digest(key),
+                        self.now(),
+                    )
+                    require(first)
+                    old = self.previous.lookup("mail", first["mail"])
+                    require(old and old["ref"] == first["ref"])
+                    uid = self.initial(old, encoded, None)
+                else:
+                    require(r)
+                    uid = r[0]
             self.db.execute("UPDATE users SET password=? WHERE id=?", (encoded, uid))
             self.db.execute("DELETE FROM resets WHERE uid=?", (uid,))
             self.db.execute("DELETE FROM sessions WHERE uid=?", (uid,))
@@ -463,6 +541,9 @@ class Auth:
     def register(self, browser, proof, token, login, value):
         require(re.fullmatch("[a-zA-Z0-9_.-]{1,64}", login))
         p = self.proof(browser, proof, "register")
+        require(
+            self.available("name", login) and self.available("telegram", p["telegram"])
+        )
         encoded = password(value)
         uid = str(uuid4())
         with self.db:
@@ -490,3 +571,42 @@ class Auth:
             )
             for admin in self.db.execute("SELECT id FROM users WHERE role='ADMIN'"):
                 self.notify(admin[0], "Регистрация завершена. Требуется активация.")
+
+    def request_mail(self, key, ctx, value, mail):
+        require(self.mailer)
+        uid = self.reauth(key, ctx, value)
+        address = mail.strip().lower()
+        require(
+            len(address) <= 254
+            and re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}", address)
+        )
+        self.limit(("confirm" + uid, 3), ("target" + address, 3))
+        code = str(secrets.randbelow(10**8)).zfill(8)
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO mail_confirmations VALUES(?,?,?,?,?)",
+                (uid, digest(key), address, digest(key + ":" + code), self.now() + 600),
+            )
+            self.mailer.confirm(address, code)
+
+    def verify_mail(self, key, ctx, code):
+        uid = self.current(key, ctx)["uid"]
+        self.limit(("code" + uid, 5))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.row(
+                "SELECT mail FROM mail_confirmations WHERE uid=? AND sid=? AND token=? AND expires>?",
+                uid,
+                digest(key),
+                digest(key + ":" + code),
+                self.now(),
+            )
+            require(row)
+            require(self.available("mail", row["mail"], uid))
+            self.db.execute("UPDATE users SET mail=? WHERE id=?", (row["mail"], uid))
+            self.db.execute("DELETE FROM mail_confirmations WHERE uid=?", (uid,))
+            self.db.execute("DELETE FROM resets WHERE uid=?", (uid,))
+            self.db.execute(
+                "DELETE FROM sessions WHERE uid=? AND sid<>?", (uid, digest(key))
+            )
+            self.event(uid, "Электронная почта подтверждена")
