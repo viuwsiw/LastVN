@@ -1,5 +1,7 @@
 """Offline DE/RU policy delivery and bandwidth planner. No host configuration changes."""
 
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -16,12 +18,24 @@ def snapshot(a, node, key, lease):
         a.db.execute("BEGIN IMMEDIATE")
         now = a.now()
         rows = [
-            [uuid, digest(uid), min(end, now + lease)]
+            [uuid, digest(uid), end]
             for uuid, uid, end in a.db.execute(
                 """SELECT c.uuid,d.uid,s.expires FROM subscriptions s JOIN devices d ON s.uid=d.uid JOIN device_credentials c ON c.device=d.id WHERE status='ACTIVE' AND expires>? ORDER BY c.uuid""",
                 (now,),
             )
         ]
+        fingerprint = hmac.digest(
+            key, json.dumps(["desired", node, lease, rows]).encode(), "sha256"
+        ).hex()
+        pending = a.row(
+            "SELECT packet FROM node_delivery WHERE node=? AND fingerprint=? AND renew>?",
+            node,
+            fingerprint,
+            now,
+        )
+        if pending:
+            return pending[0]
+        rows = [[uid, group, min(end, now + lease)] for uid, group, end in rows]
         prev = a.row("SELECT version FROM node_state WHERE node=?", node)
         version = prev[0] + 1 if prev else 1
         body = json.dumps([version, now + lease, rows])
@@ -30,6 +44,10 @@ def snapshot(a, node, key, lease):
         a.db.execute(
             """INSERT INTO node_state VALUES(?,?,0,?,?) ON CONFLICT(node) DO UPDATE SET version=excluded.version,checksum=excluded.checksum,updated=excluded.updated""",
             (node, version, digest(body), now),
+        )
+        a.db.execute(
+            "INSERT OR REPLACE INTO node_delivery VALUES(?,?,?,?)",
+            (node, fingerprint, packet, now + max(1, lease // 2)),
         )
     return packet
 
@@ -49,6 +67,20 @@ def accept(db, node, key, packet, now):
         require(not old or version > old[0] or (version == old[0] and old[1] == body))
         db.execute("INSERT OR REPLACE INTO policy VALUES(?,?,?)", (node, version, body))
     return version, digest(body)
+
+
+def receipt(key, node, packet):
+    # Domain-separated key for acknowledgements. Bind to the exact ciphertext.
+    ack_key = hmac.digest(key, b"LastVN/v1/ack/" + node.encode(), "sha256")
+    return hmac.digest(ack_key, hashlib.sha256(packet).digest(), "sha256")
+
+
+def confirm(a, node, key, packet, proof):
+    require(hmac.compare_digest(receipt(key, node, packet), proof))
+    body = AESGCM(key).decrypt(packet[:12], packet[12:], node.encode()).decode()
+    version, end, _ = json.loads(body)
+    require(a.now() < end)
+    acknowledge(a, node, version, digest(body))
 
 
 def acknowledge(a, node, version, checksum):

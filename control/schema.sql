@@ -57,3 +57,6 @@ CREATE TABLE IF NOT EXISTS samples(
  device TEXT REFERENCES devices ON DELETE CASCADE, node TEXT CHECK(node IN ('DE','RU')),
  ts INTEGER NOT NULL, online INTEGER, up INTEGER, down INTEGER, total INTEGER,
  PRIMARY KEY(device,node));
+CREATE TABLE IF NOT EXISTS node_delivery(
+ node TEXT PRIMARY KEY REFERENCES node_state, fingerprint TEXT NOT NULL, packet BLOB NOT NULL,
+ renew INTEGER NOT NULL);
