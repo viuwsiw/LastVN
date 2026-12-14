@@ -1,0 +1,183 @@
+"""Offline TLS/Origin/WebCrypto test using real nginx, HAProxy, Xray and portal."""
+
+import json
+import secrets
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import time
+from contextlib import ExitStack, closing
+from pathlib import Path
+
+import domain
+import portal
+from test_domain import port
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core-routing"))
+import portal_route
+
+
+def run(tmp, nginx, haproxy, xray):
+    from playwright.sync_api import sync_playwright
+
+    web, front, socks = port(), port(), port()
+    (tmp / "logs").mkdir()
+    page = Path(__file__).with_name("index.html").read_bytes()
+    (tmp / "index.html").write_bytes(page)
+    cert, key = tmp / "fullchain.pem", tmp / "privkey.pem"
+    sp.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=lastvn.ru",
+            "-addext",
+            "subjectAltName=DNS:lastvn.ru",
+            "-out",
+            cert,
+            "-keyout",
+            key,
+        ],
+        check=True,
+        stderr=sp.DEVNULL,
+    )
+    pem = sp.check_output(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
+    der = sp.check_output(["openssl", "pkey", "-pubin", "-outform", "der"], input=pem)
+    import base64
+    import hashlib
+
+    pin = base64.b64encode(hashlib.sha256(der).digest()).decode()
+    text = (
+        domain.TLS.replace("29444", str(web))
+        .replace(str(domain.CERT), str(tmp))
+        .replace("/opt/lastvn-portal", str(tmp))
+        .replace("/run/lastvn-portal", str(tmp))
+    )
+    (tmp / "nginx.conf").write_text("events {} http { access_log off; " + text + " }")
+    cfg = domain.front(Path(__file__).with_name("front.cfg").read_text())
+    (tmp / "ha.cfg").write_text(
+        cfg.replace("[::]:443 v4v6", "127.0.0.1:" + str(front))
+        .replace(":29444", ":" + str(web))
+        .replace("24000", "128")
+        .replace(":29443", ":1")
+        .replace(":19443", ":1")
+    )
+    out = json.loads(json.dumps(portal_route.OUT))
+    out["settings"]["redirect"] = f"127.0.0.1:{web}"
+    tunnel = {
+        "log": {"loglevel": "none"},
+        "inbounds": [
+            {
+                "listen": "127.0.0.1",
+                "port": socks,
+                "protocol": "socks",
+                "settings": {"udp": False},
+                "sniffing": {
+                    "enabled": True,
+                    "destOverride": ["tls"],
+                    "routeOnly": True,
+                },
+            }
+        ],
+        "outbounds": [{"tag": "block", "protocol": "blackhole"}, out],
+        "routing": {"rules": [portal_route.RULE]},
+    }
+    (tmp / "x.json").write_text(json.dumps(tunnel))
+    portal.DATA = tmp
+    portal.SNAP = tmp / "snapshot"
+    portal.SNAP.write_text("{}")
+    portal.init()
+    password = secrets.token_urlsafe(24)
+    with closing(portal.connect()) as db, db:
+        db.execute(
+            "INSERT INTO users VALUES('fixture',?,?,NULL,NULL)",
+            portal.new_password(password),
+        )
+    with ExitStack() as stack:
+        api = stack.enter_context(portal.Server(str(tmp / "http.sock"), portal.Handler))
+        threading.Thread(target=api.serve_forever, daemon=True).start()
+        stack.callback(api.shutdown)
+        for args in (
+            [
+                nginx,
+                "-p",
+                str(tmp) + "/",
+                "-c",
+                tmp / "nginx.conf",
+                "-g",
+                "daemon off;",
+            ],
+            [haproxy, "-db", "-f", tmp / "ha.cfg"],
+            [xray, "run", "-c", tmp / "x.json"],
+        ):
+            proc = stack.enter_context(sp.Popen(args, stdout=sp.DEVNULL))
+            stack.callback(proc.terminate)
+            time.sleep(0.25)
+            assert proc.poll() is None
+        pw = stack.enter_context(sync_playwright())
+        for mode in ("front", "xray"):
+            args = [
+                "--no-sandbox",
+                "--ignore-certificate-errors-spki-list=" + pin,
+                "--disable-background-networking",
+            ]
+            if mode == "front":
+                args += [
+                    "--no-proxy-server",
+                    f"--host-resolver-rules=MAP lastvn.ru 127.0.0.1:{front}, MAP * ~NOTFOUND",
+                ]
+            else:
+                args += [
+                    f"--proxy-server=socks5://127.0.0.1:{socks}",
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                ]
+            browser = pw.chromium.launch(executable_path="/usr/bin/chromium", args=args)
+            try:
+                p = browser.new_page()
+                p.set_default_timeout(6000)
+                errors = []
+                p.on("pageerror", lambda exc, failures=errors: failures.append(exc))
+                p.on(
+                    "response",
+                    lambda r, failures=errors: (
+                        failures.append(r.status) if r.status >= 400 else None
+                    ),
+                )
+                now = time.monotonic()
+                portal.health.results.update(
+                    ru=(True, now), de=(True, now), mail=(False, now)
+                )
+                res = p.goto("https://lastvn.ru/")
+                assert res.status == 200 and res.body() == page
+                p.locator("#auth.up").wait_for()
+                assert p.locator("#ru.up,#de.up").count() == 2
+                p.locator("#enter").click()
+                p.locator("#panel input[name=login]").fill("fixture")
+                p.locator("#panel input[name=password]").fill(password)
+                p.locator("#panel button[type=submit]").click()
+                p.locator("#user").wait_for()
+                assert "fixture" in p.locator("#user").inner_text()
+                p.reload()
+                p.locator("#user").wait_for()
+                p.locator("[data-go=logout]").click()
+                p.wait_for_url("**/#top")
+                assert not errors, errors
+                print(mode, "TLS STATUS JWE LOGIN SESSION LOGOUT OK")
+            finally:
+                browser.close()
+        # Exercise TLS sniffing via SOCKS and the FakeDNS destination separately.
+        portal_route.PAGE = tmp / "index.html"
+        portal_route.OUT = out
+        portal_route.probe(xray, cert)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as root:
+        run(Path(root), *sys.argv[1:])
