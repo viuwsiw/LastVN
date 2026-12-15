@@ -33,7 +33,12 @@ async def run(binary, source, rounds):
             finally:
                 w.close()
 
-        de = await listen(lambda r,w: echo(r,w,b'DE'), '::1')
+        de_connections = []
+        def accept_de(r, w):
+            de_connections.append(True)
+            return asyncio.create_task(echo(r,w,b'DE'))
+
+        de = await listen(accept_de, '::1')
         ru = await listen(lambda r,w: echo(r,w,b'RU'))
         front, back = [await listen(None) for _ in range(2)]
         user = str(uuid.uuid4())
@@ -112,6 +117,29 @@ async def run(binary, source, rounds):
                     conn[1].close()
 
         await asyncio.gather(video(),notifications())
+        # The same DE flow must survive the loss of RU. Neither a domain
+        # nor an IP-only request may escape through the default backend.
+        stream = await connect(b'\x03\x0atiktok.com')
+        try:
+            await exchange(stream,b'DE',b'before\n')
+            count = len(de_connections)
+            ru.close()
+            await ru.wait_closed()
+            for address in (b'\x03\x06vk.com', b'\x01\xc0\x00\x02\x01'):
+                r,w = await connect(address)
+                try:
+                    w.write(b'notice\n')
+                    try:
+                        assert await asyncio.wait_for(r.read(1),5) == b''
+                    except ConnectionResetError:
+                        pass
+                finally:
+                    w.close()
+                await exchange(stream,b'DE',b'after\n')
+                assert len(de_connections)==count
+        finally:
+            stream[1].close()
+        print('RU_DOWN_CLOSED DE_STREAM_OK')
         assert account.used > rounds*10*16384
         print('PARALLEL_OK DE continuous frames',rounds*10,'RU connections',rounds)
 
