@@ -43,7 +43,7 @@ python3 -B -c 'import hq; hq.require(hq.roots()[0]["kind"]=="noqueue","Foreign l
 if [[ ${1:-} == --check ]]; then echo HQ_PROBE_OK; exit; fi
 install -d -m 755 /opt/lastvn-hq
 trap 'bash remove.sh' ERR
-install -m 755 hq.py metrics.py observe.sh remove.sh diagnose.sh /opt/lastvn-hq/
+install -m 755 hq.py metrics.py governor.py observe.sh remove.sh diagnose.sh /opt/lastvn-hq/
 install -m 644 lastvn-hq.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now lastvn-hq.service

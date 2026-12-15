@@ -1,11 +1,10 @@
 """Write a local Prometheus textfile. No account names or addresses."""
 import json
-import subprocess
+from governor import connections
 import time
-from pathlib import Path
 
 
-def sample(state, ports, prev, tc, leaf):
+def sample(state, ports, prev, tc, leaf, worker=None):
     now = time.monotonic()
     elapsed = now - prev.get('time', now)
     data = {'time': now}
@@ -13,14 +12,19 @@ def sample(state, ports, prev, tc, leaf):
     active = set()
     rows = json.loads(tc('-s -j class show dev lo'))
     classes = {row['handle']:row.get('stats',row) for row in rows if row.get('class',row.get('kind'))=='htb'}
-    sockets = subprocess.check_output(['ss','-Hnt','state','established'],text=True,timeout=4)
-    local = [line.split()[2] for line in sockets.splitlines() if len(line.split()) >= 4]
+    counts = worker.counts(now) if worker else connections()
+    if worker and worker.last_signal is not None and 0<=now-worker.last_signal<=12:
+        lines.append(f'lastvn_governor_level {worker.policy.level}')
+    drops = queue = 0
     for port in ports:
-        count = local.count(f'127.0.0.1:{port}')
-        lines.append(f'lastvn_connections{{port="{port}"}} {count}')
+        if counts is not None:
+            count = counts[f'127.0.0.1:{port}']
+            lines.append(f'lastvn_connections{{port="{port}"}} {count}')
         for d, direction in enumerate(('upload','download')):
             key = f'ab00:{leaf(port,d):x}'
             row = classes[key]
+            drops += row.get('drops',0)
+            queue = max(queue,row.get('qlen',0))
             labels = f'{{port="{port}",direction="{direction}"}}'
             for name in ('bytes','packets','drops','overlimits','backlog','qlen'):
                 if name in row:
@@ -33,6 +37,9 @@ def sample(state, ports, prev, tc, leaf):
                 lines.append(f'lastvn_bps{labels} {8*delta/elapsed:.1f}')
                 lines.append(f'lastvn_pps{labels} {max(0,row["packets"]-prev[key+"p"])/elapsed:.1f}')
             data[key+'p'] = row['packets']
+    data['drops'] = drops
+    if worker:
+        worker.network = (now, 85 if drops>prev.get('drops',drops) else 65 if queue>=64 else 0)
     lines.append(f'lastvn_active_users {len(active)}')
     lines.append(f'lastvn_sample_timestamp_seconds {int(time.time())}')
     tmp = state/'metrics.tmp'

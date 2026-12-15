@@ -181,6 +181,9 @@ def plan():
 
 def serve():
     from metrics import balance, sample
+    from governor import Worker
+    worker = Worker()
+    worker.start()
     ceilings = {}
     prev = {}
     old = None
@@ -209,7 +212,7 @@ def serve():
             old = update(old, *new)
             print('HQ_OK accounts', len(old[1]), 'legacy caps', capped, flush=True)
         try:
-            current = sample(STATE, old[1], prev, tc, leaf)
+            current = sample(STATE, old[1], prev, tc, leaf, worker)
         except Exception as exc:
             if isinstance(exc, KeyError) and str(exc).startswith("'ab00:"):
                 raise RuntimeError('Missing HTB class') from exc

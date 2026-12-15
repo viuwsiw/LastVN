@@ -1,5 +1,6 @@
 """Rehearsal on a detached Auth database. No service or live VPN writes."""
 
+from contextlib import closing
 import os
 import sqlite3
 
@@ -8,9 +9,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from auth import DAY, require
 
 
-def backup(db, key):
-    with sqlite3.connect(":memory:") as copy:
-        db.backup(copy)
+def backup(db, key, *, guard=None):
+    with closing(sqlite3.connect(":memory:")) as copy:
+        if guard is None:
+            db.backup(copy)
+        else:
+            db.backup(copy, pages=64, progress=lambda *_: guard())
+            guard(True)
         nonce = os.urandom(12)
         return nonce + AESGCM(key).encrypt(
             nonce, copy.serialize(), b"LastVN-control-v1"
