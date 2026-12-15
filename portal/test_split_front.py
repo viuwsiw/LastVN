@@ -64,7 +64,10 @@ def test(binary, cfg):
                         with ready[0].accept()[0] as peer:
                             peer.settimeout(2)
                             assert servers[ready[0]] == expected
-                            assert peer.recv(len(data)+(28 if expected==29444 else 0),socket.MSG_WAITALL).endswith(data)
+                            n = len(data)+(28 if expected==29444 else 0)
+                            with peer.makefile('rb') as stream:
+                                received = stream.read(n)
+                            assert len(received)==n and received.endswith(data)
         finally:
             proc.terminate()
             proc.wait()
