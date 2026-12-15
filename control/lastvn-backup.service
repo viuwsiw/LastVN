@@ -1,0 +1,29 @@
+[Unit]
+Description=LastVN verified local DE control snapshot
+After=lastvn-auth.service lastvn-hq.service
+ConditionPathExists=/etc/lastvn-central-de
+
+[Service]
+Type=oneshot
+User=lastvn-auth
+StateDirectory=lastvn-backup
+StateDirectoryMode=0700
+LoadCredential=backup.key:/etc/lastvn-backup/backup.key
+ExecStart=/opt/lastvn-auth/venv/bin/python -B /opt/lastvn-auth/scheduled.py
+TimeoutStartSec=150
+UMask=0077
+Nice=15
+CPUQuota=20%
+IOWeight=10
+IOSchedulingClass=idle
+MemoryMax=384M
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/lastvn-auth
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX

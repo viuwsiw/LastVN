@@ -1,0 +1,11 @@
+[Unit]
+Description=Check LastVN DE backup deadline and retry deferred jobs
+
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:00 UTC
+Persistent=true
+AccuracySec=30s
+Unit=lastvn-backup.service
+
+[Install]
+WantedBy=timers.target
