@@ -45,6 +45,12 @@ class Live(unittest.IsolatedAsyncioTestCase):
         return s.sockets[0].getsockname()[1]
 
     async def test_device_removal(self):
+        await self.exercise_node("DE")
+
+    async def test_ru_lease(self):
+        await self.exercise_node("RU")
+
+    async def exercise_node(self, region):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         a = Auth(Path(root.name) / "synthetic.db")
@@ -141,12 +147,23 @@ class Live(unittest.IsolatedAsyncioTestCase):
         else:
             self.fail("Xray unavailable")
         key = os.urandom(32)
-        node = Agent(db, "DE", key, handler, meters)
-        packet = snapshot(a, "DE", key, 60)
+        node = Agent(db, region, key, handler, meters, backup_dir=Path(root.name))
+        if region == "RU":
+            self.addCleanup(node.policy.close)
+        packet = snapshot(a, region, key, 60)
         proof = await node.sync(packet)
-        self.assertEqual(snapshot(a, "DE", key, 60), packet)
-        confirm(a, "DE", key, packet, proof)
-        self.assertRaises(Denied, confirm, a, "DE", key, packet, bytes(32))
+        self.assertEqual(snapshot(a, region, key, 60), packet)
+        confirm(a, region, key, packet, proof)
+        self.assertRaises(Denied, confirm, a, region, key, packet, bytes(32))
+
+        if region == "RU":
+            self.assertEqual(node.cache.path.read_bytes(), packet)
+            for uid in meters:
+                node.block(uid)
+            await handler.reconcile(set())
+            node = Agent(db, region, key, handler, meters, backup_dir=Path(root.name))
+            self.addCleanup(node.policy.close)
+            await node.sync()
 
         async def dial(uid):
             r, w = await asyncio.open_connection("127.0.0.1", listener)
@@ -166,8 +183,8 @@ class Live(unittest.IsolatedAsyncioTestCase):
         r2, w2 = await dial(second)
         with a.db:
             a.db.execute("DELETE FROM devices WHERE id=?", (first,))
-        newer = snapshot(a, "DE", key, 60)
-        confirm(a, "DE", key, newer, await node.sync(newer))
+        newer = snapshot(a, region, key, 60)
+        confirm(a, region, key, newer, await node.sync(newer))
         self.assertEqual(await asyncio.wait_for(r1.read(1), 2), b"")
         self.assertEqual(await handler.users("lab"), {second})
         with self.assertRaises(Denied):
@@ -175,6 +192,6 @@ class Live(unittest.IsolatedAsyncioTestCase):
         w2.write(b"intact")
         self.assertEqual(await asyncio.wait_for(r2.readexactly(6), 2), b"intact")
         # No subsequent control-plane calls. Local expiry alone must stop the flow.
-        await node.sync(snapshot(a, "DE", key, 3))
+        await node.sync(snapshot(a, region, key, 3))
         self.assertEqual(await asyncio.wait_for(r2.read(1), 4), b"")
         self.assertTrue(meters[second].blocked)

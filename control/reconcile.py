@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from auth import require
 from nodes import accept, allowed, receipt, render
 from oidc import digest
+from ru_cache import LeaseCache
 
 
 def alias(uid):
@@ -104,7 +106,9 @@ class Handler:
 
 
 class Agent:
-    def __init__(self, db, node, key, handler, meters, clock=time.time):
+    def __init__(
+        self, db, node, key, handler, meters, clock=time.time, *, backup_dir=None
+    ):
         self.db, self.node, self.key, self.handler, self.meters, self.clock = (
             db,
             node,
@@ -114,7 +118,10 @@ class Agent:
             clock,
         )
         self.lock = asyncio.Lock()
-        db.execute(
+        require(node in ("DE", "RU"))
+        self.cache = LeaseCache(db, backup_dir, key) if node == "RU" else None
+        self.policy = sqlite3.connect(":memory:") if self.cache else db
+        self.policy.execute(
             "CREATE TABLE IF NOT EXISTS policy(node TEXT PRIMARY KEY, version INTEGER, body TEXT)"
         )
         db.execute(
@@ -152,9 +159,24 @@ class Agent:
                 self.db.execute(
                     "INSERT OR REPLACE INTO watermark VALUES(?,?)", (self.node, now)
                 )
+            if self.cache:
+                if packet is not None:
+                    self.cache.stage(packet, now)
+                else:
+                    try:
+                        stored = self.cache.recover(now)
+                        if stored is not None:
+                            accept(self.policy, self.node, self.key, stored, now)
+                        else:
+                            with self.policy:
+                                self.policy.execute("DELETE FROM policy")
+                    except Exception:
+                        for uid in self.meters:
+                            self.block(uid)
+                        raise
             if packet is not None:
-                accept(self.db, self.node, self.key, packet, now)
-            target = set(allowed(self.db, self.node, now))
+                accept(self.policy, self.node, self.key, packet, now)
+            target = set(allowed(self.policy, self.node, now))
             for uid in self.meters.keys() - target:
                 self.block(uid)
             require(target <= self.meters.keys())
@@ -162,7 +184,7 @@ class Agent:
                 require(self.meters[uid].name == alias(uid))
             await self.handler.reconcile(target)
             # A long CLI call must never extend the lease or re-enable expired entries.
-            row = self.db.execute(
+            row = self.policy.execute(
                 "SELECT body FROM policy WHERE node=?", (self.node,)
             ).fetchone()
             if row is None:
@@ -171,6 +193,14 @@ class Agent:
             loop = asyncio.get_running_loop()
             now_after = self.clock()
             require(now_after >= now)
+            if self.cache and packet is not None:
+                require(
+                    now_after < end
+                    and target == set(allowed(self.policy, self.node, now_after))
+                )
+                self.cache.publish(packet)
+                now_after = self.clock()
+                require(now_after >= now)
             for uid, _, until in rows:
                 if uid not in target:
                     continue
@@ -193,7 +223,7 @@ class Agent:
             if packet is not None:
                 require(
                     now_after < end
-                    and target == set(allowed(self.db, self.node, now_after))
+                    and target == set(allowed(self.policy, self.node, now_after))
                 )
                 return receipt(self.key, self.node, packet)
             return None

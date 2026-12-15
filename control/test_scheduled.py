@@ -103,7 +103,7 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(self.run_slot(self.slot), "VERIFIED")
         self.assertEqual(self.run_slot(self.slot), "CURRENT")
         self.assertEqual(self.run_slot(self.slot + 1), "VERIFIED")
-        self.assertEqual(len(list(self.folder.iterdir())), 3)
+        self.assertEqual(len(list(self.folder.iterdir())), 4)
         data = (self.folder / f"data-{self.slot}.enc").read_bytes()
         with closing(restore(data, self.key)) as rebuilt:
             for table in ("security_events", "admin_audit", "sessions", "notices"):

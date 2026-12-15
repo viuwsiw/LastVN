@@ -1,6 +1,8 @@
 [Unit]
 Description=LastVN verified local DE control snapshot
 After=lastvn-auth.service lastvn-hq.service
+Wants=lastvn-config-backup.service
+After=lastvn-config-backup.service
 ConditionPathExists=/etc/lastvn-central-de
 
 [Service]

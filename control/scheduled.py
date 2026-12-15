@@ -11,6 +11,14 @@ from pathlib import Path
 
 from rollout import backup, restore
 
+DAY = 86400
+
+
+def week_start(timestamp):
+    # Monday, UTC, expressed as days since the Unix epoch.
+    day = int(timestamp) // DAY
+    return day - (day + 3) % 7
+
 
 class Deferred(Exception):
     """Retry later, keeping the previous verified snapshot."""
@@ -34,7 +42,13 @@ def check_pressure(metrics, now):
 
 
 def snapshot(
-    db, key, destination, metrics=Path("/run/lastvn-hq/lastvn.prom"), *, audit_day=None
+    db,
+    key,
+    destination,
+    metrics=Path("/run/lastvn-hq/lastvn.prom"),
+    *,
+    audit_day=None,
+    full_day=None,
 ):
     """Caller owns a private destination directory and a dedicated DB connection."""
     if (
@@ -57,7 +71,12 @@ def snapshot(
 
     guard()
     if audit_day is None:
-        blob = backup(db, key, guard=guard, prepare=prepare_data)
+        blob = backup(
+            db,
+            key,
+            guard=guard,
+            prepare=lambda db_copy: prepare_data(db_copy, full_day),
+        )
         tables = ("users", "subscriptions", "devices", "device_credentials")
     else:
         with closing(sqlite3.connect(":memory:")) as audit:
@@ -74,33 +93,44 @@ def snapshot(
                     audit.executemany("INSERT INTO admin_audit VALUES(?,?,?,?)", batch)
             blob = backup(audit, key, guard=guard)
         tables = ("admin_audit",)
+
+    def verify(path):
+        with closing(restore(path.read_bytes(), key)) as restored:
+            for table in tables:
+                restored.execute(f"SELECT 1 FROM {table} LIMIT 0")
+            if full_day is not None:
+                marker = restored.execute("SELECT day FROM snapshot_week").fetchall()
+                if marker != [(full_day,)]:
+                    raise ValueError("Invalid weekly snapshot")
+
+    publish(destination, blob, guard, verify)
+
+
+def publish(destination, blob, guard, verify):
+    """Only publish a verified encrypted file on the same filesystem."""
     guard(True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as out:
         tmp = Path(out.name)
-    try:
-        with tmp.open("wb") as stream:
+        try:
             for index in range(0, len(blob), 262144):
                 guard()
-                stream.write(blob[index : index + 262144])
-            stream.flush()
-            os.fsync(stream.fileno())
-        del blob
-        guard(True)
-        with closing(restore(tmp.read_bytes(), key)) as restored:
-            for table in tables:
-                restored.execute(f"SELECT 1 FROM {table} LIMIT 0")
-        guard(True)
-        os.replace(tmp, destination)
-        fd = os.open(destination.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
+                out.write(blob[index : index + 262144])
+            out.flush()
+            os.fsync(out.fileno())
+            guard(True)
+            verify(tmp)
+            guard(True)
+            os.replace(tmp, destination)
+            fd = os.open(destination.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
-    finally:
-        tmp.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
 
 
-def prepare_data(copy):
+def prepare_data(copy, full_day=None):
     # Work exclusively on the detached copy. Do not revive pending logins,
     # deliver old notices or extend the lifetime of security logs on restore.
     copy.execute("PRAGMA foreign_keys=ON")
@@ -108,7 +138,6 @@ def prepare_data(copy):
     with copy:
         for table in (
             "security_events",
-            "admin_audit",
             "notices",
             "sessions",
             "attempts",
@@ -120,6 +149,16 @@ def prepare_data(copy):
             "enrollment_tokens",
         ):
             copy.execute(f"DELETE FROM {table}")
+        copy.execute("DROP TABLE IF EXISTS snapshot_week")
+        if full_day is None:
+            copy.execute("DELETE FROM admin_audit")
+        else:
+            copy.execute("CREATE TABLE snapshot_week(day INTEGER NOT NULL)")
+            copy.execute("INSERT INTO snapshot_week VALUES(?)", (full_day,))
+            copy.execute(
+                "DELETE FROM admin_audit WHERE ts IS NULL OR ts<? OR ts>=?",
+                ((full_day - 7) * DAY, full_day * DAY),
+            )
     copy.execute("VACUUM")
 
 
@@ -130,7 +169,12 @@ def run_due(source, folder, key, metrics, now=None):
     with lock_directory(folder):
         slot = int(time.time() if now is None else now) // 21600
         day = slot // 4 - 1
-        jobs = [("data", slot, 28, None), ("audit", day, 7, day)]
+        week = week_start(slot * 21600)
+        jobs = [
+            ("data", slot, 28, None),
+            ("audit", day, 7, day),
+            ("full", week, 14, None),
+        ]
         status = "CURRENT"
         for kind, index, keep, audit_day in jobs:
             output = folder / f"{kind}-{index}.enc"
@@ -148,7 +192,14 @@ def run_due(source, folder, key, metrics, now=None):
                 )
             ) as db:
                 db.execute("PRAGMA query_only=ON")
-                snapshot(db, key, output, metrics, audit_day=audit_day)
+                snapshot(
+                    db,
+                    key,
+                    output,
+                    metrics,
+                    audit_day=audit_day,
+                    full_day=week if kind == "full" else None,
+                )
             for old in folder.glob(f"{kind}-*.enc"):
                 match = re.fullmatch(kind + r"-([0-9]+)\.enc", old.name)
                 if (
