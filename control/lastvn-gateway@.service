@@ -2,14 +2,24 @@
 Description=LastVN %i HTTP gateway
 After=lastvn-auth.service
 Wants=lastvn-auth.service
-StartLimitIntervalSec=120
+StartLimitIntervalSec=300
+OnFailure=lastvn-alert@%n.service
 StartLimitBurst=3
 
 [Service]
+TasksMax=48
+MemoryMax=512M
+LimitCORE=0
+TimeoutStopSec=10
+WatchdogSec=45s
+NotifyAccess=main
 User=lastvn-%i
 Group=lastvn-%i-http
 SupplementaryGroups=lastvn-%i-api
 RuntimeDirectory=lastvn-%i
+StateDirectory=lastvn-shield-%i
+StateDirectoryMode=0700
+Environment=LASTVN_SHIELD_CONFIG=/etc/lastvn-shield
 RuntimeDirectoryMode=0750
 ExecStart=/opt/lastvn-auth/venv/bin/python -B /opt/lastvn-auth/gateway.py %i
 UMask=0007

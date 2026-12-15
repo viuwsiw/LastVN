@@ -4,7 +4,6 @@ import http.client
 import json
 import os
 import socket
-import socketserver
 import sys
 from http.server import BaseHTTPRequestHandler
 from ipaddress import ip_address
@@ -13,6 +12,7 @@ from pathlib import Path
 from adapters import rpc, web
 from auth import COOKIE, Denied, require
 from service import ERROR, ORIGIN
+from shield import GatewayServer
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "portal"))
 import auth_box
@@ -64,7 +64,9 @@ def public(form, ip, agent):
         c.close()
 
 
-def process(channel, method, path, headers, raw, call=rpc, external=public):
+def process(
+    channel, method, path, headers, raw, call=rpc, external=public, *, shield=None
+):
     for name in (
         "Host",
         "Origin",
@@ -102,6 +104,12 @@ def process(channel, method, path, headers, raw, call=rpc, external=public):
         form = json.loads(raw)
         require(isinstance(form, dict))
         op = form["op"]
+        if (
+            op in ("auth_key", "sealed")
+            and shield
+            and not shield.allow(ip, crypto=True)
+        ):
+            return 429, [], {"error": "Слишком много запросов. Повторите позже."}
         scope = channel + ":" + cookies.get(COOKIE, "")
         if op == "auth_key":
             return 200, [], auth_box.issue(scope)
@@ -135,22 +143,35 @@ def process(channel, method, path, headers, raw, call=rpc, external=public):
 
 
 class Handler(BaseHTTPRequestHandler):
-    timeout = 35
+    timeout = 5
 
     def log_message(self, *args):
         pass
 
     def handle_api(self):
         try:
+            require(len(self.headers.get_all("X-Real-IP", [])) == 1)
+            require(len(self.headers.get_all("Content-Length", [])) <= 1)
+            require(not self.headers.get_all("Transfer-Encoding"))
             length = int(self.headers.get("Content-Length", "0"))
-            require(0 <= length <= 8192 and not self.headers.get("Transfer-Encoding"))
-            status, headers, data = process(
-                self.server.channel,
-                self.command,
-                self.path,
-                self.headers,
-                self.rfile.read(length),
-            )
+            require(0 <= length <= 8192)
+            if not self.server.shield.allow(self.headers["X-Real-IP"]):
+                status, headers, data = (
+                    429,
+                    [],
+                    {"error": "Слишком много запросов. Повторите позже."},
+                )
+            else:
+                raw = self.rfile.read(length)
+                require(len(raw) == length)
+                status, headers, data = process(
+                    self.server.channel,
+                    self.command,
+                    self.path,
+                    self.headers,
+                    raw,
+                    shield=self.server.shield,
+                )
         except (Denied, TypeError, KeyError, ValueError, AttributeError):
             status, headers, data = 403, [], ERROR
         except Exception:  # noqa: BLE001 - prevent disclosure of authentication material
@@ -160,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
         if profile:
             body = data.encode("ascii") if status == 200 else b""
         self.send_response(status)
+        if status == 429:
+            self.send_header("Retry-After", "2")
         if profile:
             self.send_header("X-Robots-Tag", "noindex, nofollow")
         self.send_header(
@@ -186,6 +209,5 @@ if __name__ == "__main__":
     path = Path(os.environ["RUNTIME_DIRECTORY"]) / "http.sock"
     if path.is_socket():
         path.unlink()
-    with socketserver.ThreadingUnixStreamServer(str(path), Handler) as server:
-        server.channel = channel
+    with GatewayServer(str(path), Handler, channel) as server:
         server.serve_forever()

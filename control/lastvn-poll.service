@@ -2,10 +2,15 @@
 Description=LastVN Telegram control plane
 After=lastvn-auth.service
 Wants=lastvn-auth.service
-StartLimitIntervalSec=120
+StartLimitIntervalSec=300
+OnFailure=lastvn-alert@%n.service
 StartLimitBurst=3
 
 [Service]
+TasksMax=48
+MemoryMax=512M
+LimitCORE=0
+TimeoutStopSec=10
 User=lastvn-bot
 SupplementaryGroups=lastvn-bot-api
 LoadCredential=bot.token:/etc/lastvn-telegram/bot.token

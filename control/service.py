@@ -3,13 +3,16 @@
 import json
 import os
 import socketserver
+import sqlite3
 import sys
 import time
 from pathlib import Path
 
+import incidents
 import subscriptions as subs
 from auth import Auth, Denied, context, cookie, require
 from oidc import Telegram
+from shield import Heartbeat
 
 ORIGIN = "https://lastvn.ru"
 ERROR = {"error": "Запрос отклонён. Проверьте данные или выполните повторный вход."}
@@ -271,13 +274,25 @@ def serve(root, auth):
                 ).start()
             else:
                 sel.register(server, selectors.EVENT_READ)
+        heartbeat = Heartbeat()
+
+        def alerts():
+            if "LASTVN_ALERT_DIR" in os.environ:
+                try:
+                    incidents.drain(auth, Path(os.environ["LASTVN_ALERT_DIR"]))
+                except (OSError, sqlite3.Error):
+                    print("WATCHDOG_QUEUE_UNAVAILABLE", file=sys.stderr)
+
+        alerts()
         deadline = time.monotonic() + 60
         while True:
+            heartbeat.pulse()
             for ready, _ in sel.select(5):
                 ready.fileobj.handle_request()
             if time.monotonic() >= deadline:
                 auth.cleanup()
                 subs.tick(auth)
+                alerts()
                 deadline = time.monotonic() + 60
 
 
@@ -307,7 +322,7 @@ if __name__ == "__main__":
 
         previous = Contacts(params["previous_accounts"])
     auth = Auth(
-        Path(os.environ["STATE_DIRECTORY"]) / "control.db",
+        Path(os.environ["STATE_DIRECTORY"].split(":")[0]) / "control.db",
         tg,
         mailer,
         previous=previous,

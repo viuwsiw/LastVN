@@ -1,11 +1,19 @@
 [Unit]
 Description=LastVN Auth
-StartLimitIntervalSec=120
+StartLimitIntervalSec=300
+OnFailure=lastvn-alert@%n.service
 StartLimitBurst=3
 
 [Service]
+TasksMax=48
+MemoryMax=512M
+LimitCORE=0
+TimeoutStopSec=10
+WatchdogSec=45s
+NotifyAccess=main
 User=lastvn-auth
-StateDirectory=lastvn-auth
+StateDirectory=lastvn-auth lastvn-alert
+Environment=LASTVN_ALERT_DIR=/var/lib/lastvn-alert
 RuntimeDirectory=lastvn-auth
 StateDirectoryMode=0700
 RuntimeDirectoryMode=0711

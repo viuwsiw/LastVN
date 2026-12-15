@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=lastvn-alert@%n.service
 Description=LastVN isolated DE configuration archive
 After=lastvn-hq.service
 ConditionPathExists=/etc/lastvn-central-de

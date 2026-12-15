@@ -1,4 +1,5 @@
 [Unit]
+OnFailure=lastvn-alert@%n.service
 Description=LastVN verified local DE control snapshot
 After=lastvn-auth.service lastvn-hq.service
 Wants=lastvn-config-backup.service
