@@ -143,12 +143,18 @@ def run(tmp, nginx, haproxy, xray):
                 "--no-sandbox",
                 "--ignore-certificate-errors-spki-list=" + pin,
                 "--disable-background-networking",
+                "--disable-quic",
             ]
             if mode in ("front", "direct-19443"):
                 listener = front if mode == "front" else alternate
+                launcher = Path(__file__).with_name("LastVN.cmd").read_text()
+                assert "for %%P in (19443 443) do (\n  call :probe %%P IPv4" in launcher
+                mapping = next(line.strip()[13:-1] for line in launcher.splitlines()
+                               if line.strip().startswith('set "mapping=--host-resolver-rules='))
+                assert mapping == "--host-resolver-rules=MAP lastvn.ru 92.243.74.67"
                 args += [
                     "--no-proxy-server",
-                    f"--host-resolver-rules=MAP lastvn.ru 127.0.0.1:{listener}, MAP * ~NOTFOUND",
+                    mapping.replace("92.243.74.67", f"127.0.0.1:{listener}") + ", MAP * ~NOTFOUND",
                 ]
             else:
                 args += [

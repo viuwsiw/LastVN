@@ -13,11 +13,11 @@ if not defined browser (
 )
 set "curl=%SystemRoot%\System32\curl.exe"
 set "ps=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
-for %%P in (443 19443) do (
+for %%P in (19443 443) do (
   call :probe %%P IPv4
   if not errorlevel 1 goto launch
 )
-for %%P in (443 19443) do (
+for %%P in (19443 443) do (
   call :probe %%P DNS
   if not errorlevel 1 goto launch
 )
