@@ -17,6 +17,7 @@ from test_domain import port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core-routing"))
 import portal_route
+import portal_alt
 import entry_check
 
 
@@ -97,6 +98,13 @@ def run(tmp, nginx, haproxy, xray):
         "outbounds": [{"tag": "block", "protocol": "blackhole"}, out, alt],
         "routing": {"rules": [portal_route.RULE, portal_route.ALT_RULE]},
     }
+    # Exercise the actual upgrade against a dead RU exit, never public destinations.
+    policy = {
+        "outbounds": [portal_route.OUT, {"tag":"direct","protocol":"freedom"}],
+        "routing": {"rules":[portal_route.RULE, {"type":"field","domain":["domain:ru"],"outboundTag":"ru-v4"}]},
+    }
+    tunnel["routing"] = json.loads(portal_alt.website(Path("test"), json.dumps(policy).encode()))["routing"]
+    tunnel["outbounds"].extend({"tag":tag, "protocol":"blackhole"} for tag in ("direct","ru-v4"))
     (tmp / "x.json").write_text(json.dumps(tunnel))
     portal.DATA = tmp
     portal.SNAP = tmp / "snapshot"

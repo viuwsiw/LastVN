@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import uuid
+from portal_route import WEB_DIRECT
 
 
 async def run(binary, source, rounds):
@@ -63,6 +64,7 @@ async def run(binary, source, rounds):
                 dict(tag='ru-v4',protocol='socks',settings=dict(servers=[dict(address='127.0.0.1',port=port(ru))]))],
             routing=dict(domainStrategy='AsIs',rules=[
                 dict(inboundTag=['in'],outboundTag='meter'),
+                WEB_DIRECT,
                 dict(domain=sites['DirectSites'],outboundTag='ru-v4'),
                 dict(ip=['192.0.2.1/32'],outboundTag='ru-v4'),
                 dict(network='tcp',outboundTag='direct')]))
@@ -116,6 +118,19 @@ async def run(binary, source, rounds):
                 finally:
                     conn[1].close()
 
+        async def route_check(host,expected):
+            raw=host.encode()
+            conn=await connect(bytes([3,len(raw)])+raw)
+            try:
+                await exchange(conn,expected,b'route\n')
+            finally:
+                conn[1].close()
+
+        for domain in ('lastvn.ru','www.lastvn.ru'):
+            await route_check(domain,b'DE')
+        for domain in ('test.lastvn.ru','otherlastvn.ru','example.ru','vk.com'):
+            await route_check(domain,b'RU')
+        print('EXACT_WEB_DE OTHER_RU_OK')
         await asyncio.gather(video(),notifications())
         # The same DE flow must survive the loss of RU. Neither a domain
         # nor an IP-only request may escape through the default backend.

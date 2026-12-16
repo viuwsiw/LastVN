@@ -84,3 +84,51 @@ class TestPortalAlt(TestCase):
                 a.stage("rollback")
                 self.assertEqual(before, [p.read_bytes() for p in paths])
                 restart.assert_not_called()
+
+    def test_exact_website_upgrade(self):
+        c = fixture()
+        r.configure(c)
+        old = json.dumps(c).encode()
+        dual = a.candidate(Path("main"), old)
+        self.assertEqual(a.website(Path("main"), old), a.website(Path("main"), dual))
+        rules = json.loads(a.website(Path("main"), dual))["routing"]["rules"]
+        self.assertEqual(rules[0], fixture()["routing"]["rules"][0])
+        self.assertEqual(rules[1:3], r.WEB_RULES)
+        self.assertEqual(rules[3]["outboundTag"], "block")
+        self.assertEqual(rules[4], r.WEB_DIRECT)
+        self.assertEqual(rules[5]["outboundTag"], "ru-v4")
+        self.assertEqual(r.WEB_NAMES, ["full:lastvn.ru", "full:www.lastvn.ru"])
+        c["routing"]["rules"].append(
+            dict(domain=["full:www.lastvn.ru"], outboundTag="block")
+        )
+        self.assertRaises(ValueError, a.website, Path("main"), json.dumps(c).encode())
+
+    def test_web_generator(self):
+        gen = b'a=("direct", "ru-v4", "block", "lastvn-portal-tls")\n' * 2
+        updated = a.website(r.GEN, gen)
+        self.assertEqual(updated.count(r.ALT_TAG.encode()), 2)
+        self.assertEqual(a.website(r.GEN, updated), updated)
+
+    def test_explicit_activation(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "cfg"
+            f.write_bytes(b"fixture")
+            with (
+                patch.object(a, "WEB_BACKUP", Path(d)),
+                patch.object(r, "FILES", (f,)),
+                patch.object(a, "stage") as stage,
+                patch.object(a, "validate"),
+                patch.object(r.de, "ready", return_value=False) as ready,
+                patch.object(r.de, "restart") as restart,
+                patch.object(r, "probe") as probe,
+            ):
+                self.assertRaises(RuntimeError, a.activate)
+                restart.assert_not_called()
+                ready.return_value = True
+                probe.side_effect = [None, RuntimeError("failed")]
+                self.assertRaises(RuntimeError, a.activate)
+                self.assertEqual(stage.call_args.args[0], "rollback")
+                self.assertEqual(restart.call_count, 2)
+                probe.side_effect = None
+                a.activate()
+                self.assertEqual(restart.call_count, 3)
