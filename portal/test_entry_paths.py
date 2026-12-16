@@ -10,6 +10,7 @@ import time
 from contextlib import ExitStack, closing
 from pathlib import Path
 
+import login_fix
 import domain
 import split_front
 import portal
@@ -19,6 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core-routing"))
 import portal_route
 import portal_alt
 import entry_check
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"control"))
+import oidc
+from urllib.parse import parse_qs,urlsplit
 
 
 def run(tmp, nginx, haproxy, xray):
@@ -63,10 +67,13 @@ def run(tmp, nginx, haproxy, xray):
         .replace("/opt/lastvn-portal", str(tmp))
         .replace("/run/lastvn-portal", str(tmp))
     )
+    text=login_fix.guard(text)
     alternate = port()
     text += (text.replace(f":{web} ssl proxy_protocol", f":{alternate} ssl")
              .replace("$proxy_protocol_addr", "$remote_addr")
              .replace('"https://lastvn.ru"', '"https://lastvn.ru:19443"'))
+    callback=Path(__file__).with_name("telegram_callback.conf").read_text().replace("/run/lastvn-portal",str(tmp))
+    text=text.replace("    location = /account/ {",callback+"    location = /account/ {",1)
     (tmp / "nginx.conf").write_text("events {} http { access_log off; " + text + " }")
     cfg = split_front.render(domain.front(Path(__file__).with_name("front.cfg").read_text()), Path(__file__).with_name("split_hello.lua").resolve())
     (tmp / "ha.cfg").write_text(
@@ -116,6 +123,12 @@ def run(tmp, nginx, haproxy, xray):
             "INSERT INTO users VALUES('fixture',?,?,NULL,NULL)",
             portal.new_password(password),
         )
+        db.execute("INSERT INTO telegram VALUES('fixture',123)")
+    class Provider(oidc.Telegram):
+        def verify(self,code,verifier,nonce):
+            assert code=="fixture-"+mode and verifier and nonce
+            return "sub-id",123,"untrusted"
+    portal.OIDC=Provider("123456","fixture")
     with ExitStack() as stack:
         api = stack.enter_context(portal.Server(str(tmp / "http.sock"), portal.Handler))
         threading.Thread(target=api.serve_forever, daemon=True).start()
@@ -194,6 +207,19 @@ def run(tmp, nginx, haproxy, xray):
                 p.locator("#user").wait_for()
                 p.locator("[data-go=logout]").click()
                 p.wait_for_url("**/#top")
+                if mode in ("front","xray","xray-19443"):
+                    def provider(route):
+                        q=parse_qs(urlsplit(route.request.url).query)
+                        assert q["redirect_uri"]==[oidc.CALLBACK] and q["code_challenge_method"]==["S256"]
+                        route.fulfill(status=302,headers={"Location":oidc.CALLBACK+"?code=fixture-"+mode+"&state="+q["state"][0]})
+                    p.route("https://oauth.telegram.org/**",provider)
+                    p.locator("#enter").click()
+                    p.locator("[data-go=telegramLogin]").click()
+                    p.locator("#user").wait_for()
+                    assert "fixture" in p.locator("#user").inner_text()
+                    assert p.url==res.url+"#account", p.url
+                    assert not any(c["name"]==portal.oidc_login.BROWSER for c in p.context.cookies())
+                    print(mode,"MOCK_OIDC_OK")
                 assert not errors, errors
                 print(mode, "TLS STATUS JWE LOGIN SESSION LOGOUT OK")
             finally:
@@ -205,6 +231,11 @@ def run(tmp, nginx, haproxy, xray):
             results = entry_check.check(*args)
             assert results[0] == "page=OK" and results[1].startswith("status=ru/de/auth/mail=")
             assert results[1][-2] == "1" and results[2:] == ["me=OK", "auth_key=OK"]
+        for listener in (front,alternate):
+            for host,origin,status in [('lastvn.ru','https://lastvn.ru','200'),('lastvn.ru:19443','https://lastvn.ru:19443','200'),('lastvn.ru','https://lastvn.ru:19443','403'),('lastvn.ru','null','403'),('lastvn.ru','https://other.test','403')]:
+                code=sp.check_output(['curl','-q','-sS','--noproxy','*','--cacert',str(cert),'--connect-to',f'lastvn.ru:443:127.0.0.1:{listener}','-H','Host: '+host,'-H','Origin: '+origin,'-H','Content-Type: application/json','-d','{"op":"me"}','-o','/dev/null','-w','%{http_code}','https://lastvn.ru/account/'])
+                assert code.decode()==status,(host,origin,code)
+        print("ORIGIN_MATRIX_OK")
         assert entry_check.direct(443, front, cert) == ["page=OK", "status=ru/de/auth/mail=1110", "me=OK", "auth_key=OK"]
         assert entry_check.direct(19443, alternate, cert) == ["page=OK", "status=ru/de/auth/mail=1110", "me=OK", "auth_key=OK"]
         portal_route.probe(xray, cert, check=verify)

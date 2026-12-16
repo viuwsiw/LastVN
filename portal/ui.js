@@ -1,5 +1,5 @@
 const modal=document.querySelector('#panel'), box=modal.querySelector('form'), enter=document.querySelector('#enter');
-let data={}, user=null, bot='', timer, expiresAt=0;
+let telegramLogin=false, data={}, user=null, bot='', timer, expiresAt=0;
 function telegramLink(){
  return '<a class="pill" href="https://t.me/'+bot+'?start=verify" target="_blank" rel="noopener noreferrer">Открыть @'+bot+' ↗</a>'
 }
@@ -29,7 +29,7 @@ async function api(form){
   let result;
   try{result=await requestForm(form)}
   catch(e){
-   if(!['status','me'].includes(form.op)||!e.transient)throw e;
+   if(!['status','me','auth_key'].includes(form.op)||!e.transient)throw e;
    result=await requestForm(form)
   }
   if(sending&&!(result.screen==='verify'&&result.challenge))throw Error('Сервис авторизации не отвечает');
@@ -41,34 +41,30 @@ async function api(form){
 }
 async function requestForm(form){
  if(!window.isSecureContext||location.protocol!=='https:')throw Error('Откройте сайт через HTTPS.');
- if(['register','activate','login','bind','change','reset','tgregister','tgbind','tgunlock'].includes(form.op))form=await seal(form);
+ const message=['question','connection','share_connection','presence','admin','visits','status'].includes(form.op)
+  ?'Сервис временно недоступен.':'Сервис авторизации не отвечает';
+ if(['register','activate','login','bind','change','reset','tgregister','tgbind','tgunlock'].includes(form.op)){
+  try{form=await seal(form)}catch{throw Error(message)}
+ }
  const read=['status','admin','me','connection'].includes(form.op);
  const controller=new AbortController();
  const timeout=setTimeout(()=>controller.abort(),read?8000:35000);
  try{
-  const req=await fetch('/account/',{
-   method:'POST',mode:'same-origin',credentials:'same-origin',cache:'no-store',redirect:'manual',headers:{'Content-Type':'application/json','Accept':'application/json'},
+  const req=await fetch(location.origin+'/account/',{
+   method:'POST',mode:'same-origin',referrerPolicy:'origin',credentials:'same-origin',cache:'no-store',redirect:'manual',headers:{'Content-Type':'application/json','Accept':'application/json'},
    body:JSON.stringify(form),signal:controller.signal
   });
-  if(req.type==='opaqueredirect'||(req.status>=300&&req.status<400))
-   throw Error('Сервер перенаправил запрос кабинета. Проверьте адрес сайта.');
-  const fail=message=>Object.assign(Error(message+' (HTTP '+req.status+')'),{transient:req.status>=500||req.ok||req.status===408});
-  if(req.status>=500)throw fail('Сервис временно недоступен.');
+  const failed=()=>Object.assign(Error(message),{transient:req.status>=500||req.ok||req.status===408});
+  if(req.type==='opaqueredirect'||req.status>=500||req.status===403)throw failed();
   const mime=(req.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
-  if(req.status===204)throw fail('Сервер вернул пустой ответ.');
-  if(mime!=='application/json'&&!/^application\/[a-z0-9._+-]+\+json$/.test(mime))
-   throw fail(req.ok?'Вместо данных кабинета сервер вернул другой формат.':'Запрос отклонён.');
-  const body=await req.text();
-  if(!body.trim())throw fail('Сервер вернул пустой ответ.');
-  let result;
-  try{result=JSON.parse(body)}catch{throw fail('Не удалось прочитать JSON сервера.')}
-  if(!result||typeof result!=='object'||Array.isArray(result))throw fail('Неверный формат данных кабинета.');
-  if(typeof result.error==='string'&&result.error)throw Error(result.error);
-  if(!req.ok)throw fail('Запрос отклонён.');
+  if(mime!=='application/json'&&!/^application\/[a-z0-9._+-]+\+json$/.test(mime))throw failed();
+  const result=await req.json().catch(()=>{throw failed()});
+  if(!result||typeof result!=='object'||Array.isArray(result))throw failed();
+  if(req.status===400&&typeof result.error==='string'&&result.error)throw Error(result.error);
+  if(!req.ok||result.error)throw failed();
   return result
  }catch(e){
-  if(e.name==='AbortError'||e instanceof TypeError)
-   throw Object.assign(Error(read?(e.name==='AbortError'?'Нет ответа от сервера за 8 секунд.':'Нет ответа от сервера. Ошибка сети.'):'Ответ не получен. Проверьте результат перед повтором.'),{transient:true});
+  if(e.name==='AbortError'||e instanceof TypeError)throw Object.assign(Error(message),{transient:true});
   throw e
  }finally{clearTimeout(timeout)}
 }
@@ -101,7 +97,7 @@ function show(s,msg=''){
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
-  fields=loginField+passwordField;ok='Войти';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+  fields=loginField+passwordField;ok='Войти';links=(telegramLogin?jump('telegramLogin','Войти через Telegram'):'')+jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
  }else if(s==='register'){
   fields=emailField+loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Получить код';links=(bot?jump('tgregister','Без почты · Через Telegram'):'')+jump('login','Уже есть подписка? Войти')
  }else if(['tgregister','tgbind','tgunlock'].includes(s)){
@@ -181,6 +177,7 @@ async function refresh(){
  if(r.url&&!/^https:\/\/(?:92-243-74-67\.sslip\.io|lastvn\.ru)(?::19443)?\/sub\/[a-f0-9]{32}$/.test(r.url))
   throw Error('Неверный адрес подписки.');
  bot=/^[a-zA-Z0-9_]{5,32}$/.test(r.bot||'')?r.bot:'';
+ telegramLogin=r.telegram_login===true&&location.hostname==='lastvn.ru';
  user=r.login?r:null;
  enter.textContent='Личный кабинет'
 }
@@ -210,7 +207,7 @@ async function resend(button){
  try{
   const result=await api(original);
   if(!button.isConnected||data.challenge!==challenge)return;
-  if(result.screen!=='verify'||!result.challenge)throw Error('Сервер не подтвердил повторный запрос.');
+  if(result.screen!=='verify'||!result.challenge)throw Error('Сервис авторизации не отвечает');
   expiresAt=Date.now()+600000;
   data={...original,challenge:result.challenge};
   const code=box.querySelector('[name=code]');
@@ -228,6 +225,18 @@ modal.onclick=async e=>{
  if(dest==='resend')return resend(e.target);
  try{
 
+  if(dest==='telegramLogin'){
+   const button=e.target;
+   if(button.disabled)return;
+   button.disabled=true;
+   try{
+    const r=await api({op:'telegram_begin',origin:location.origin});
+    const url=new URL(r.url);
+    if(url.origin!=='https://oauth.telegram.org'||url.pathname!=='/auth'||url.username||url.password)throw Error('Ошибка входа Telegram');
+    if(button.isConnected)location.assign(url.href)
+   }finally{button.disabled=false}
+   return
+  }
   if(dest==='copy'){
    try{await navigator.clipboard.writeText(user.url);e.target.textContent='Ссылка скопирована'}
    catch{const input=document.createElement('input');input.readOnly=true;input.value=user.url;input.setAttribute('aria-label','Ссылка для ручного копирования');e.target.replaceWith(input);input.select()}
@@ -238,6 +247,8 @@ modal.onclick=async e=>{
  }catch(err){box.querySelector('[role=status]').textContent=err.message}
 };
 /*PUBLIC_UI*/async function route(){
+ const failed=location.hash==='#telegram-error';
+ if(failed)history.replaceState(null,'','#account');
  const hash=location.hash;
  const account=['#account','#register'].includes(hash);
  const questions=hash==='#questions'||hash==='#faq';
@@ -253,7 +264,7 @@ modal.onclick=async e=>{
  box.textContent='Загрузка…';
  try{
   await refresh();
-  if(location.hash===hash)show(user?'profile':hash==='#register'?'register':'login');
+  if(location.hash===hash)show(user?'profile':hash==='#register'?'register':'login',failed?'Не удалось войти через Telegram. Войдите по паролю и проверьте привязку.':'');
  }catch(e){if(location.hash===hash)show('login',e.message)}
 }
 window.addEventListener('hashchange',route);

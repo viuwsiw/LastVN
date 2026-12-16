@@ -1,7 +1,7 @@
 async function seal(form){
- if(!globalThis.crypto?.subtle)throw Error('Для входа нужен браузер с поддержкой Web Crypto.');
+ if(!globalThis.crypto?.subtle)throw Error('Обновите браузер для входа.');
  const {kid,public:spki}=await api({op:'auth_key'});
- if(!kid||!spki)throw Error('Не удалось получить ключ входа.');
+ if(!kid||!spki)throw Error('Сервис авторизации не отвечает');
  const enc=new TextEncoder(),subtle=crypto.subtle;
  const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
  const header=b64(enc.encode(JSON.stringify({alg:'RSA-OAEP-256',enc:'A256GCM',kid})));

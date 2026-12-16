@@ -32,11 +32,17 @@ def main(tmp):
     env={'__name__':'fixture'}
     exec(install.patch(Path('../lastos-subscriptions.py').read_text()),env)
     env.update(CENTRAL_DE=True,DE_ONLY=True,NAME='LastVN: Германия 🇩🇪')
+    failures=[]
     def route(r):
         if r.request.url==a.HOST+'/account/':
             packet=json.loads(r.request.post_data_buffer)
             assert packet['op'] not in a.auth_box.OPS
             assert b'test-password' not in r.request.post_data_buffer
+            if packet['op']=='sealed' and failures:
+                fault=failures.pop()
+                if fault=='network':r.abort()
+                else:r.fulfill(status=fault,content_type='text/html',body='debug output')
+                return
             if packet['op']=='sealed':
                 assert set(packet)=={'op','jwe'} and len(packet['jwe'].split('.'))==5
             c=http.client.HTTPConnection('localhost')
@@ -91,6 +97,12 @@ def main(tmp):
         p.locator('.nodes').click()
         assert '465' not in p.locator('#checks').inner_text()
         assert 'Почт' not in p.locator('#checks').inner_text()
+        a.health.snapshot=lambda: {"ru":None,"de":True,"mail":False}
+        p.evaluate("window.dispatchEvent(new Event('online'))")
+        p.locator("#ru b").filter(has_text="Устарело").wait_for(state="attached")
+        assert p.locator("#de.down,#ru.down").count()==0
+        a.health.snapshot=lambda: {"ru":True,"de":True,"mail":False}
+        p.locator("#ru.up").wait_for(state="attached",timeout=7000)
         # A busy mail worker and a failed SMTP probe must not hide node status.
         a.health.snapshot=lambda: {'ru':True,'de':True,'mail':False}
         with a.MAIL_SLOT:
@@ -160,6 +172,13 @@ def main(tmp):
         resend()
         assert p.locator('[name=next]').input_value()=='new-password'
         submit(code=codes[-1],repeat='new-password')
+        p.locator("[name=login]").wait_for()
+        for fault in [403,200,'network']:
+            failures.append(fault)
+            submit(login='demo',password='1111')
+            p.get_by_text('Сервис авторизации не отвечает',exact=True).wait_for()
+            p.locator('#panel button[type=submit]:enabled').wait_for()
+            assert not failures
         submit(login='demo',password='1111')
         submit(link=a.SUB+token,next='test-password',repeat='test-password')
         go('bind')
@@ -169,7 +188,7 @@ def main(tmp):
         submit(code=codes[-1])
         p.locator('#sub').wait_for()
         session = next(c for c in p.context.cookies() if c['name']==a.COOKIE)
-        assert session['secure'] and session['httpOnly'] and session['sameSite']=='Strict'
+        assert session['secure'] and session['httpOnly'] and session['sameSite']=='Lax'
         assert session['path']=='/' and not session['domain'].startswith('.')
         assert not p.evaluate("document.cookie.includes('__Host-lastvn')")
         p.evaluate("()=>{const el=document.createElement('script'); el.textContent='window.testCSP=1';document.head.append(el)}")

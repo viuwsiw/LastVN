@@ -1,6 +1,6 @@
 """LastVN §3.8. Real Xray, synthetic UDP destinations, loopback-only exits."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 import secrets
@@ -14,7 +14,8 @@ import time
 from portal_route import WEB_DIRECT
 
 
-def run(binary):
+@contextmanager
+def udp_lab(binary):
     sites = json.loads(Path(__file__).with_name("sites.json").read_text())
     destinations = [
         "lastvn.ru",
@@ -85,6 +86,24 @@ def run(binary):
         )
         stack.callback(process.wait)
         stack.callback(process.terminate)
+        for _ in range(60):
+            if process.poll() is not None:
+                raise RuntimeError("Xray startup failed")
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                    probe.bind(targets["media.test"])
+            except OSError:
+                break
+            time.sleep(0.05)
+        else:
+            raise TimeoutError("UDP startup")
+        yield targets, de, ru, udp
+
+
+def run(binary):
+    with udp_lab(binary) as (targets, de, ru, udp):
+        destinations = list(targets)
+        ru_port = ru.getsockname()[1]
         clients = {host: udp() for host in destinations}
 
         def exchange(host, expected):
@@ -98,17 +117,6 @@ def run(binary):
             expected.sendto(packet, peer)
             assert client.recv(1024) == data
 
-        for _ in range(60):
-            if process.poll() is not None:
-                raise RuntimeError("Xray startup failed")
-            try:
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                    probe.bind(targets["media.test"])
-            except OSError:
-                break
-            time.sleep(0.05)
-        else:
-            raise TimeoutError("UDP startup")
         for host in destinations:
             exchange(
                 host, de if host in ("lastvn.ru", "www.lastvn.ru", "media.test") else ru

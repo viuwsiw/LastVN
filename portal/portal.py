@@ -11,6 +11,7 @@ import re
 import secrets
 import delivery
 import health
+import telegram_login as oidc_login
 import socketserver
 import sqlite3
 import threading
@@ -24,7 +25,8 @@ from pathlib import Path
 PUBLIC_ONLY = False
 HOST = 'https://92-243-74-67.sslip.io'
 SUB = HOST + ':19443/sub/'
-COOKIE = '__Host-lastvn'
+COOKIE = '__Host-lastvn_session'
+OIDC = None
 DATA = Path('/var/lib/lastvn-portal')
 SNAP = Path('/run/lastvn-data/accounts.json')
 LOGIN = re.compile(r'[A-Za-z0-9_.-]{1,64}')
@@ -70,10 +72,11 @@ def init():
         CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, salt BLOB, pw BLOB,
           mail TEXT UNIQUE, binding TEXT);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, name TEXT, expires INTEGER);
+        DELETE FROM sessions WHERE expires>CAST(strftime('%s','now') AS INTEGER)+900;
         CREATE TABLE IF NOT EXISTS challenges(id TEXT PRIMARY KEY, purpose TEXT, name TEXT,
           mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
         CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
-        '''+tg.schema+visits.SCHEMA)
+        '''+tg.schema+visits.SCHEMA+oidc_login.SCHEMA)
 
 
 def catalog():
@@ -116,7 +119,7 @@ def throttle(db, key, count, seconds):
 def session(db, name):
     visits.signed(db,name)
     key = secrets.token_urlsafe(32)
-    db.execute('INSERT INTO sessions VALUES(?,?,?)',(digest(key),name,int(time.time())+43200))
+    db.execute('INSERT INTO sessions VALUES(?,?,?)',(digest(key),name,int(time.time())+900))
     return {'screen':'profile'},key
 
 
@@ -126,6 +129,7 @@ def dashboard():
 
 def public_status(form):
     result = health.snapshot()
+    result["ages"] = {k:int(max(0,time.monotonic()-health.results[k][1])) for k in ("de","ru") if k in health.results}
     if form.get('detail') == 'auth' and not PUBLIC_ONLY:
         try:
             uri = (DATA/'accounts.db').resolve().as_uri()+'?mode=ro'
@@ -184,7 +188,7 @@ def run(db, form, cookie, ip, ua=''):
         return {'screen':'login'},''
     if op=='me':
         if not me:
-            return {'screen':'login','bot':tg.username},None
+            return {'screen':'login','bot':tg.username,'telegram_login':bool(OIDC)},None
         item = catalog().get(me['name'])
         out = dict(screen='profile',login=me['name'],email=me['mail'],bot=tg.username,
                    telegram=bool(tg.linked(db,me['name'])))
@@ -230,6 +234,7 @@ def run(db, form, cookie, ip, ua=''):
             check(user and hmac.compare_digest(actual,user['pw']))
             with db:
                 check(db.execute('SELECT 1 FROM users WHERE name=? AND pw=?',(name,actual)).fetchone())
+                db.execute("DELETE FROM sessions WHERE id=?",(sid,))
                 return session(db,name)
         if op=='activate':
             item = catalog().get(name)
@@ -320,8 +325,37 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
             return run(db,data,cookie,self.headers.get('X-Real-IP','local'),self.headers.get('User-Agent',''))
 
+    def do_GET(self):
+        path,_,query=self.path.partition('?')
+        if path!=oidc_login.CALLBACK_PATH or PUBLIC_ONLY or not OIDC:
+            self.send_error(404)
+            return
+        dest='https://lastvn.ru/#telegram-error'
+        key=None
+        if oidc_login.SLOTS.acquire(blocking=False):
+            try:
+                cookies=SimpleCookie(self.headers.get('Cookie',''))
+                previous=cookies[COOKIE].value if COOKIE in cookies else ''
+                with closing(connect()) as db:
+                    origin,key=oidc_login.finish(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),
+                                                query,cookies[oidc_login.BROWSER].value,previous)
+                    dest=origin+'/#account'
+            except Exception:
+                pass
+            finally:
+                oidc_login.SLOTS.release()
+        self.send_response(303)
+        self.send_header('Location',dest)
+        self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Cache-Control','no-store')
+        if key:
+            self.send_header('Set-Cookie',f'{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=900')
+            self.send_header('Set-Cookie',f'{oidc_login.BROWSER}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0')
+        self.send_header('Content-Length','0')
+        self.end_headers()
+
     def do_POST(self):
-        key = None
+        key = browser = None
         try:
             check(self.path=='/account/' and self.headers.get('Origin') in (HOST,HOST+':19443','https://lastvn.ru','https://lastvn.ru:19443')
                   and self.headers.get('Sec-Fetch-Site','same-origin')=='same-origin'
@@ -332,7 +366,11 @@ class Handler(BaseHTTPRequestHandler):
             check(isinstance(data,dict) and all(isinstance(v,str) for v in data.values()))
             cookies = SimpleCookie(self.headers.get('Cookie',''))
             cookie = cookies[COOKIE].value if COOKIE in cookies else ''
-            if data.get('op')=='status':
+            if data.get('op')=='telegram_begin':
+                with closing(connect()) as db:
+                    url,browser=oidc_login.begin(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),data.get('origin'))
+                    result={'url':url}
+            elif data.get('op')=='status':
                 result = public_status(data)
             else:
                 result,key = self.account(data,cookie)
@@ -348,8 +386,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('Strict-Transport-Security','max-age=86400')
         self.send_header('X-Content-Type-Options','nosniff')
+        if browser:
+            self.send_header('Set-Cookie',f'{oidc_login.BROWSER}={browser}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300')
         if key is not None:
-            self.send_header('Set-Cookie',f'{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={43200 if key else 0}')
+            self.send_header('Set-Cookie',f'{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={900 if key else 0}')
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -361,6 +401,7 @@ class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
 
 
 if __name__=='__main__':
+    OIDC=oidc_login.configured()
     init()
     visits.start_cleanup(connect)
     health.start()

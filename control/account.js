@@ -12,7 +12,7 @@ async function requestControl(form,admin=false){
  if(confidential.has(op))form=await sealForm(form,admin);
  let response;
  try{
-  response=await fetch(endpoint,{method:'POST',credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store',
+  response=await fetch(endpoint,{method:'POST',credentials:'same-origin',mode:'same-origin',referrerPolicy:'origin',redirect:'error',cache:'no-store',
    signal:AbortSignal.timeout(35000),headers:{'Content-Type':'application/json'},body:JSON.stringify(form)});
  }catch{throw Error('Сервис авторизации не отвечает')}
  if(!response.headers.get('content-type')?.toLowerCase().startsWith('application/json'))throw Error('Сервис авторизации не отвечает');

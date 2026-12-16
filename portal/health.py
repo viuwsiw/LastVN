@@ -5,21 +5,35 @@ import threading
 import time
 
 CHECKS = {'ru':('193.233.250.22',19450,'193-233-250-22.sslip.io'),
-          'de':('127.0.0.1',19443,'92-243-74-67.sslip.io')}
+          'de':('127.0.0.1',19443,'lastvn.ru')}
 results = {}
 
 
-def monitor(key):
+def probe(key):
     address,port,host = CHECKS[key]
-    while True:
+    with socket.create_connection((address,port),timeout=2) as raw:
+        with ssl.create_default_context().wrap_socket(raw,server_hostname=host):
+            pass
+
+
+def sample(key):
+    for attempt in range(2):
         try:
-            with socket.create_connection((address,port),timeout=3) as raw:
-                with ssl.create_default_context().wrap_socket(raw,server_hostname=host):
-                    ok = True
-        except OSError:
+            probe(key)
+            ok = True
+            break
+        except (OSError,ValueError):
             ok = False
-        results[key]=(ok,time.monotonic())
-        time.sleep(30)
+            if not attempt:
+                time.sleep(.5)
+    results[key]=(ok,time.monotonic())
+
+
+def monitor(key):
+    while True:
+        started=time.monotonic()
+        sample(key)
+        time.sleep(max(1,5-(time.monotonic()-started)))
 
 
 def mail_available():
@@ -64,5 +78,5 @@ def snapshot():
     out={}
     for key in (*CHECKS,"mail"):
         value,stamp=results.get(key,(None,0))
-        out[key]=value if now-stamp < 70 else None
+        out[key]=value if 0 <= now-stamp < (70 if key=="mail" else 20) else None
     return out

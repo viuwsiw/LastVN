@@ -1,0 +1,227 @@
+"""Transactional DE portal update, no VPN restarts."""
+
+import fcntl, getpass, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import entry_fix
+
+APP = Path("/opt/lastvn-portal")
+NG = Path("/etc/nginx/conf.d/lastvn-domain.conf")
+SECRET = Path("/etc/lastvn-portal-oidc.json")
+UNIT = Path("/etc/systemd/system/lastvn-portal.service.d/zz-oidc.conf")
+BASE = {
+    "portal.py": "868e154534bb20bfde4eb547d75327f7aa6888bc61252e0ae33bd1d4ab3503b4",
+    "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
+    "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
+}
+PAGE = "9522752c3c18db9fc9fea9d7daa959b3f0516be7cb241232b3ce4f2df23e7ce4"
+WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def guard(text):
+    # The public port can differ from the internal listener behind the VPN.
+    rule = r'set $portal_pair "$http_host|$http_origin"; if ($portal_pair !~* "^(lastvn[.]ru(:443)?[|]https://lastvn[.]ru|lastvn[.]ru:19443[|]https://lastvn[.]ru:19443)$") { return 403; }'
+    if rule in text:
+        return text
+    for port in ("", ":19443"):
+        old = 'if ($http_origin != "https://lastvn.ru' + port + '") { return 403; }'
+        if text.count(old) == 1 and "server_name lastvn.ru;" in text:
+            return text.replace(old, rule)
+    raise ValueError("Unknown portal origin guard")
+
+
+def callback(text):
+    block = (HERE / "telegram_callback.conf").read_text()
+    anchor = "    location = /account/ {"
+    if block in text:
+        return text
+    if (
+        text.count(anchor) != 1
+        or "server_name lastvn.ru;" not in text
+        or "/auth/telegram/" in text
+        or "ssl proxy_protocol" not in text
+    ):
+        raise ValueError("Unknown nginx layout")
+    return text.replace(anchor, block + anchor)
+
+
+def write(path, data, mode):
+    path.parent.mkdir(exist_ok=True, mode=0o755)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data)
+        os.fchmod(f.fileno(), mode)
+    os.replace(f.name, path)
+
+
+def activate():
+    for args in (
+        ["nginx", "-t"],
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "restart", "lastvn-portal"],
+        ["systemctl", "reload", "nginx"],
+    ):
+        subprocess.run(args, check=True)
+
+
+def verify(page, enabled):
+    entry_fix.verify(page)
+    curl = [
+        "curl",
+        "-q",
+        "--noproxy",
+        "*",
+        "-fsS",
+        "--max-time",
+        "6",
+        "--resolve",
+        "lastvn.ru:443:127.0.0.1",
+    ]
+    me = json.loads(
+        subprocess.check_output(
+            curl
+            + [
+                "-H",
+                "Origin: https://lastvn.ru",
+                "-H",
+                "Content-Type: application/json",
+                "-d",
+                '{"op":"me"}',
+                "https://lastvn.ru/account/",
+            ]
+        )
+    )
+    if me.get("telegram_login") is not enabled:
+        raise ValueError("OIDC capability mismatch")
+    if (
+        enabled
+        and subprocess.check_output(
+            curl
+            + [
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "https://lastvn.ru/auth/telegram/callback",
+            ]
+        )
+        != b"303"
+    ):
+        raise ValueError("Callback missing")
+
+
+def deploy(files, enabled):
+    backup = Path(tempfile.mkdtemp(dir="/root", prefix="lastvn-login-"))
+    print("BACKUP", backup, flush=True)
+    old = {}
+    for path in files:
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError("Unexpected symlink")
+        saved = backup / path.relative_to("/")
+        if path.exists():
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, saved)
+            old[path] = saved
+        else:
+            old[path] = None
+    page = files[APP / "index.html"]
+    try:
+        for path, data in files.items():
+            write(path, data, 0o600 if path == SECRET else 0o644)
+        activate()
+        for attempt in range(10):
+            time.sleep(1)
+            try:
+                verify(page, enabled)
+                break
+            except Exception:
+                if attempt == 9:
+                    raise
+    except BaseException:
+        for path, saved in old.items():
+            if saved:
+                write(path, saved.read_bytes(), saved.stat().st_mode & 0o777)
+            else:
+                path.unlink(missing_ok=True)
+        activate()
+        print("FILES_ROLLED_BACK")
+        raise
+    print("PORTAL_OK Telegram enabled =", enabled)
+
+
+def main():
+    os.umask(0o077)
+    if sys.argv[1:] not in (["check"], ["apply"]):
+        sys.exit("check | apply")
+    subprocess.run([sys.executable, "-IB", str(HERE / "build.py")], check=True)
+    files = {
+        APP / name: (HERE / name).read_bytes() for name in (*BASE, "telegram_login.py")
+    }
+    files[APP / "oidc.py"] = (HERE.parent / "control/oidc.py").read_bytes()
+    for path, data in files.items():
+        if path.suffix == ".py":
+            compile(data, str(path), "exec")
+    if digest(files[APP / "index.html"]) != PAGE:
+        sys.exit("BUILD_MISMATCH")
+    if sys.argv[1] == "check":
+        import domain
+
+        block = callback(domain.TLS)
+        if callback(block) != block:
+            raise ValueError("Callback")
+        print("BUILD_OK")
+        return
+    if (
+        os.geteuid()
+        or not Path("/etc/lastvn-central-de").is_file()
+        or not Path("/run/lastvn-portal/http.sock").is_socket()
+    ):
+        sys.exit("DE_PORTAL_REQUIRED")
+    with open("/run/lock/lastos-admin.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for name, sha in BASE.items():
+            current = (APP / name).read_bytes()
+            if current != files[APP / name] and digest(current) != sha:
+                sys.exit("VERSION_MISMATCH " + name)
+        client = input(
+            "Telegram Web Login Client ID (Enter = keep existing or skip): "
+        ).strip()
+        if client:
+            if not re.fullmatch("[1-9][0-9]{4,19}", client) or not sys.stdin.isatty():
+                sys.exit("Invalid ID or terminal")
+            secret = getpass.getpass("Web Login Client Secret: ").strip()
+            if not secret or ":" in secret:
+                sys.exit("Use Web Login secret, never bot token")
+            files[SECRET] = json.dumps(dict(client_id=client, secret=secret)).encode()
+        enabled = bool(client or SECRET.exists())
+        files[NG] = guard(NG.read_text()).encode()
+        direct = NG.with_name("lastvn-domain-direct.conf")
+        if direct.is_file() and "$http_origin" in direct.read_text():
+            files[direct] = guard(direct.read_text()).encode()
+        if enabled:
+            files[UNIT] = f"[Service]\nLoadCredential=oidc.json:{SECRET}\n".encode()
+            files[NG] = callback(files[NG].decode()).encode()
+            wheel = APP / "pyjwt.whl"
+            data = (
+                wheel.read_bytes()
+                if wheel.exists()
+                else subprocess.check_output(
+                    ["curl", "-q", "-fsS", "--max-time", "30", WHEEL]
+                )
+            )
+            if (
+                digest(data)
+                != "42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193"
+            ):
+                sys.exit("PyJWT hash mismatch")
+            files[wheel] = data
+        deploy(files, enabled)
+
+
+if __name__ == "__main__":
+    main()

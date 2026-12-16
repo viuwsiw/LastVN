@@ -1,35 +1,36 @@
 const nodes=document.querySelector('.nodes'),checks=document.querySelector('#checks');
 nodes.onclick=()=>{checks.hidden=!checks.hidden;nodes.setAttribute('aria-expanded',String(!checks.hidden))};
-let checking=false,lastState=null,lastStamp=0,retry;
+let checking=false,retry;
+const lastChecks=new Map();
 async function updateNodes(){
- if(checking)return;
+ if(checking||document.hidden)return;
  checking=true;
- let state={};
- let stale=false;
  clearTimeout(retry);
- try{
-  state=await api({op:'status',detail:'auth'});
-  lastState=state;lastStamp=Date.now()
- }catch{
-  stale=true;
-  if(lastState&&Date.now()-lastStamp<90000)state=lastState;
-  retry=setTimeout(()=>{if(!document.hidden)updateNodes()},8000)
- }finally{checking=false}
- const rows=[];
+ let state={};
+ try{state=await api({op:'status',detail:'auth'})}catch{}finally{checking=false}
+ const rows=[],now=Date.now();
+ let retrySoon=false;
  for(const id of ['ru','de','auth']){
-  const node=document.getElementById(id), ok=state[id];
-  node.className=stale?'':ok===true?'up':ok===false?'down':'';
-  const label=stale?(typeof ok==='boolean'?'Устарело':'Нет ответа'):ok===true?'Доступен':ok===false?'Нет связи':'Нет данных';
+  const node=document.getElementById(id), ok=state?.[id];
+  const fresh=typeof ok==='boolean';
+  if(fresh)lastChecks.set(id,{ok,stamp:now-1000*(state.ages?.[id]||0)});
+  else retrySoon=true;
+  const last=lastChecks.get(id);
+  const recent=last&&now-last.stamp<90000;
+  node.className=fresh?(ok?'up':'down'):'';
+  const label=fresh?(ok?'Доступен':'Нет связи'):(recent?'Устарело':'Нет данных');
   node.querySelector('b').textContent=label;
-  const row=document.createElement('div');row.textContent=node.firstChild.textContent+' · '+label;rows.push(row);
+  const row=document.createElement('div');
+  row.textContent=node.firstChild.textContent+' · '+(recent?(last.ok?'Доступен':'Нет связи')+' · '+new Date(last.stamp).toLocaleTimeString('ru-RU'):label);
+  rows.push(row);
  }
  document.querySelector('#report').replaceChildren(...rows);
-
+ retry=setTimeout(updateNodes,retrySoon?3000:5000)
 }
 updateNodes();
 window.addEventListener('online',updateNodes);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateNodes()});
-setInterval(()=>{if(!document.hidden)updateNodes()},30000);
+window.addEventListener('pageshow',updateNodes);
+document.addEventListener('visibilitychange',updateNodes);
 const menu=document.querySelector('#menu'),toggleMenu=document.querySelector('#toggle');
 function navOpen(open){menu.classList.toggle('open',open);toggleMenu.setAttribute('aria-expanded',String(open));toggleMenu.textContent=open?'Закрыть':'Меню'}
 toggleMenu.onclick=()=>navOpen(!menu.classList.contains('open'));
