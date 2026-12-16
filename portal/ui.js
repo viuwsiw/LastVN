@@ -98,7 +98,7 @@ function show(s,msg=''){
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
-  fields=field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти';links=(telegramLogin?jump('telegramLogin','Войти через Telegram'):'')+jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+  fields=(telegramLogin?jump('telegramLogin','Войти через Telegram'):'')+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
  }else if(s==='register'){
   if(invitation)intro=telegramLogin?'Подтвердите приглашение через свой аккаунт Telegram.':'Сервис авторизации не отвечает';
   links=(invitation&&telegramLogin?jump('telegramLogin','Подтвердить через Telegram'):'')+jump('login','Войти')

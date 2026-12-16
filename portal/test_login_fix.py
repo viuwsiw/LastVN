@@ -105,3 +105,17 @@ class Login(unittest.TestCase):
                     fix.deploy({page: b"new", new: b"extra"}, True)
             self.assertEqual(page.read_bytes(), b"old")
             self.assertFalse(new.exists())
+
+
+class GlassUpgrade(unittest.TestCase):
+    def test_only_known_css_changes(self):
+        renderer = fix.install.renderer()
+        css = (fix.HERE / 'guide.css').read_text() + '\n' + (fix.HERE / 'personal.css').read_text()
+        old = css.split('\n/* LastVN Glass */')[0]
+        self.assertNotEqual(old, css)
+        previous = renderer.replace(repr(css), repr(old))
+        self.assertNotEqual(previous, renderer)
+        self.assertEqual(fix.subscription_css(previous), renderer)
+        self.assertEqual(fix.subscription_css(renderer), renderer)
+        with self.assertRaises(ValueError):
+            fix.subscription_css(previous.replace(repr(old), "'custom'"))

@@ -281,3 +281,16 @@ a:hover {
     padding: 12px 6px;
   }
 }
+
+/* LastVN Glass */
+:root{--accent:#f6f7fa;--line:#ffffff26;--ink:#fafafa;--muted:#c9cbd1;--panel:#24252aec}
+body{background:radial-gradient(ellipse at 98% 8%,#484951,transparent 45%),#15161a fixed;color:var(--ink)}
+nav a,.card,.metric,.profiles li,#qr{
+ background:linear-gradient(125deg,#ffffff0e,transparent),var(--panel);
+ border:1px solid var(--line);box-shadow:inset 0 1px 0 #ffffff17,0 12px 36px #0002;
+ border-radius:24px
+}
+.card:after{animation:none;background:radial-gradient(ellipse at right bottom,#ffffff12,transparent 70%)}
+.actions #incy{background:#f7f7fa;color:#16171b;border-radius:32px}
+.actions>*,nav a,#refresh,.profiles button{min-height:44px}
+:focus-visible{outline:2px solid currentColor;outline-offset:3px}

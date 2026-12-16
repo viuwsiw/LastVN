@@ -6,6 +6,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import entry_fix
+import install
 
 APP = Path("/opt/lastvn-portal")
 NG = Path("/etc/nginx/conf.d/lastvn-domain.conf")
@@ -26,7 +27,7 @@ BASE = {
     "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
     "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
 }
-PAGE = "b6ad1cfb8dd6627cdeacfdb86dea4903b9e84ad265024d4c411b30568966a603"
+PAGE = "f99ed29e1e4165174b9be14e4c85e007b4e330d5f21a3e48ab3948be5473b600"
 WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
 
 
@@ -125,6 +126,23 @@ def verify(page, enabled):
         raise ValueError("Callback missing")
 
 
+def subscription_css(source):
+    # Only replace an exact, known stylesheet. Keep all profile logic intact.
+    css = (HERE / "guide.css").read_text() + "\n" + (HERE / "personal.css").read_text()
+    old, marker, _ = css.partition("\n/* LastVN Glass */")
+    if not marker or source.count("\nPORTAL_CSS = ") != 1:
+        raise ValueError("VERSION_MISMATCH subscription CSS")
+    assignment = "\nPORTAL_CSS = " + repr(css) + "\n"
+    if assignment in source:
+        return source
+    previous = "\nPORTAL_CSS = " + repr(old) + "\n"
+    if previous not in source:
+        raise ValueError("VERSION_MISMATCH subscription CSS")
+    result = source.replace(previous, assignment, 1)
+    compile(result, str(install.SUB), "exec")
+    return result
+
+
 def deploy(files, enabled):
     backup = Path(tempfile.mkdtemp(dir="/root", prefix="lastvn-login-"))
     print("BACKUP", backup, flush=True)
@@ -142,12 +160,17 @@ def deploy(files, enabled):
     page = files[APP / "index.html"]
     try:
         for path, data in files.items():
-            write(path, data, 0o600 if path == SECRET else 0o644)
+            mode = path.stat().st_mode & 0o777 if path == install.SUB else 0o644
+            write(path, data, 0o600 if path == SECRET else mode)
+        if install.SUB in files:
+            subprocess.run(["systemctl", "restart", "lastvn-subscription"], check=True)
         activate()
         for attempt in range(10):
             time.sleep(1)
             try:
                 verify(page, enabled)
+                if install.SUB in files:
+                    subprocess.run(["systemctl", "is-active", "--quiet", "lastvn-subscription"], check=True)
                 break
             except Exception:
                 if attempt == 9:
@@ -158,6 +181,8 @@ def deploy(files, enabled):
                 write(path, saved.read_bytes(), saved.stat().st_mode & 0o777)
             else:
                 path.unlink(missing_ok=True)
+        if install.SUB in files:
+            subprocess.run(["systemctl", "restart", "lastvn-subscription"], check=True)
         activate()
         print("FILES_ROLLED_BACK")
         raise
@@ -211,6 +236,7 @@ def main():
                 sha,
                 PREVIOUS.get(name),
                 COMBINED.get(name),
+                "b6ad1cfb8dd6627cdeacfdb86dea4903b9e84ad265024d4c411b30568966a603" if name == "index.html" else None,
             ):
                 sys.exit("VERSION_MISMATCH " + name)
         client = input(
@@ -245,6 +271,18 @@ def main():
             ):
                 sys.exit("PyJWT hash mismatch")
             files[wheel] = data
+        if install.SUB.is_file():
+            original = install.SUB.read_text()
+            try:
+                updated = subscription_css(original)
+            except ValueError:
+                print("SUBSCRIPTION_CSS_SKIPPED unknown version")
+            else:
+                if updated != original:
+                    files[install.SUB] = updated.encode()
+                print("SUBSCRIPTION_CSS_OK")
+        else:
+            print("SUBSCRIPTION_CSS_SKIPPED absent")
         deploy(files, enabled)
 
 

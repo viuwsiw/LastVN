@@ -25,6 +25,12 @@ s=s.replace('Создайте аккаунт и подтвердите почт�
 animation, = re.findall(r'<script>(.*?)</script>',s,re.S)
 app='(()=>{'+crypto_js+ui+read('guide.js')+read('connection.js')+'})();'
 visuals='(()=>{try{'+animation+'}catch{const p=document.querySelector(".pause");if(p)p.hidden=true}})();'
+if not control:
+    s=s.replace('<div class="wrap">','<canvas id="graphite" aria-hidden="true"></canvas><div class="wrap">',1)
+    s=s.replace('<a id="enter"', '<button id="appearance" type="button" aria-label="Светлая тема">☼</button><a id="enter"',1)
+    s=s.replace('Для видео, звонков и работы. С отдельными профилями для обхода белых списков.', 'Одна подписка для телефона и компьютера. Выберите устройство и подключитесь через INCY.')
+    s=s.replace('</header>', '</header><nav id="quick" aria-label="Разделы"><a href="#top">Главная</a><a href="#setup">Настройка</a><a href="#questions">Вопросы</a><a href="#account">Кабинет</a></nav>',1)
+    visuals='(()=>{'+read('glass.js').replace('WALLPAPER_DATA',base64.b64encode((root/'glass.webp').read_bytes()).decode())+'})();'
 s=s.replace('<script>'+animation+'</script>', '<script>'+app+'</script><script>'+visuals+'</script><!--fonts-->')
 
 # Keep the static page self-contained on both TLS listeners.
@@ -33,6 +39,8 @@ face = '@font-face{font-family:M;src:url(data:font/woff2;base64,' + font + ') fo
 flags = base64.b64encode((root/'TwemojiCountryFlags.woff2').read_bytes()).decode('ascii')
 face += '@font-face{font-family:Flags;src:url(data:font/woff2;base64,'+flags+') format("woff2");unicode-range:U+1F1E6-1F1FF}'
 styles = '\n'.join([read('base.css'), read('ui.css'), read('guide.css'), read('connection.css')])
+if not control:
+    styles+='\n'+read('glass.css')
 s=s.replace('<!--fonts-->','<style>'+face+'</style>')
 
 def source_hash(text):
