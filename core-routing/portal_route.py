@@ -17,6 +17,10 @@ import de_dual as de
 TAG='lastvn-portal-tls'
 OUT={'tag':TAG,'protocol':'freedom','settings':{'redirect':'127.0.0.1:29444','proxyProtocol':2}}
 RULE={'type':'field','network':'tcp','port':'443','domain':['full:lastvn.ru'],'outboundTag':TAG}
+ALT_TAG='lastvn-portal-19443'
+ALT_RULE=dict(RULE,port='19443',outboundTag=ALT_TAG)
+# The public Nginx listener expects regular TLS, without a PROXY preamble.
+ALT_OUT={'tag':ALT_TAG,'protocol':'freedom','settings':{'redirect':'127.0.0.1:19443'}}
 GEN=Path('/usr/local/sbin/lastos-limits')
 BACK=Path('/root/lastvn-portal-route')
 FILES=(*de.UNITS,GEN)
@@ -49,7 +53,7 @@ def generator(src):
     return new
 
 
-def probe(binary,ca=None,check=None):
+def probe(binary,ca=None,check=None,alternate=False):
     # Local, password-protected test instance. No production inbounds or secrets.
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0))
@@ -59,6 +63,11 @@ def probe(binary,ca=None,check=None):
         settings={'auth':'password','accounts':[{'user':'check','pass':pw}]},
         sniffing={'enabled':True,'destOverride':['tls'],'routeOnly':True})],
         outbounds=[dict(tag='block',protocol='blackhole'),OUT],routing={'rules':[RULE]})
+    if alternate:
+        cfg['routing']['rules']=[ALT_RULE]
+        cfg['outbounds'][-1]=ALT_OUT
+    https_port=19443 if alternate else 443
+    origin='https://lastvn.ru:19443' if alternate else 'https://lastvn.ru'
     with tempfile.NamedTemporaryFile(suffix='.json') as f:
         f.write(json.dumps(cfg).encode())
         f.flush()
@@ -82,17 +91,17 @@ def probe(binary,ca=None,check=None):
                 opt=['--socks5-hostname' if mode=='domain' else '--socks5','127.0.0.1:'+str(port)]
                 if mode!='domain':
                     ip='198.19.0.9' if mode=='fake-ip-tls' else '92.243.74.67'
-                    opt+=['--resolve','lastvn.ru:443:'+ip]
+                    opt+=['--resolve',f'lastvn.ru:{https_port}:'+ip]
                 if check is not None:
-                    check(mode,base+opt,'https://lastvn.ru')
+                    check(mode+('-19443' if alternate else ''),base+opt,origin)
                     continue
-                if sp.check_output(base+opt+['https://lastvn.ru/'])!=PAGE.read_bytes()+b'200':
+                if sp.check_output(base+opt+[origin+'/'])!=PAGE.read_bytes()+b'200':
                     raise RuntimeError('Unexpected portal response')
                 print(mode,'PORTAL_TLS_OK')
             if check is not None:
                 return
-            resp=sp.check_output(base+opt+['-H','Origin: https://lastvn.ru','-H','Content-Type: application/json',
-                                 '-d','{"op":"status"}','https://lastvn.ru/account/'])
+            resp=sp.check_output(base+opt+['-H','Origin: '+origin,'-H','Content-Type: application/json',
+                                 '-d','{"op":"status"}',origin+'/account/'])
             if not resp.endswith(b'200') or not {'ru','de','mail'}<=json.loads(resp[:-3]).keys():
                 raise RuntimeError('Unexpected API response')
             print('PORTAL_API_OK')

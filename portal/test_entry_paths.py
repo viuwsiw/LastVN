@@ -62,6 +62,10 @@ def run(tmp, nginx, haproxy, xray):
         .replace("/opt/lastvn-portal", str(tmp))
         .replace("/run/lastvn-portal", str(tmp))
     )
+    alternate = port()
+    text += (text.replace(f":{web} ssl proxy_protocol", f":{alternate} ssl")
+             .replace("$proxy_protocol_addr", "$remote_addr")
+             .replace('"https://lastvn.ru"', '"https://lastvn.ru:19443"'))
     (tmp / "nginx.conf").write_text("events {} http { access_log off; " + text + " }")
     cfg = split_front.render(domain.front(Path(__file__).with_name("front.cfg").read_text()), Path(__file__).with_name("split_hello.lua").resolve())
     (tmp / "ha.cfg").write_text(
@@ -73,6 +77,8 @@ def run(tmp, nginx, haproxy, xray):
     )
     out = json.loads(json.dumps(portal_route.OUT))
     out["settings"]["redirect"] = f"127.0.0.1:{web}"
+    alt = json.loads(json.dumps(portal_route.ALT_OUT))
+    alt["settings"]["redirect"] = f"127.0.0.1:{alternate}"
     tunnel = {
         "log": {"loglevel": "none"},
         "inbounds": [
@@ -88,8 +94,8 @@ def run(tmp, nginx, haproxy, xray):
                 },
             }
         ],
-        "outbounds": [{"tag": "block", "protocol": "blackhole"}, out],
-        "routing": {"rules": [portal_route.RULE]},
+        "outbounds": [{"tag": "block", "protocol": "blackhole"}, out, alt],
+        "routing": {"rules": [portal_route.RULE, portal_route.ALT_RULE]},
     }
     (tmp / "x.json").write_text(json.dumps(tunnel))
     portal.DATA = tmp
@@ -124,7 +130,7 @@ def run(tmp, nginx, haproxy, xray):
             time.sleep(0.25)
             assert proc.poll() is None
         pw = stack.enter_context(sync_playwright())
-        for mode in ("front", "xray"):
+        for mode in ("front", "xray", "xray-19443"):
             args = [
                 "--no-sandbox",
                 "--ignore-certificate-errors-spki-list=" + pin,
@@ -156,7 +162,7 @@ def run(tmp, nginx, haproxy, xray):
                 portal.health.results.update(
                     ru=(True, now), de=(True, now), mail=(False, now)
                 )
-                res = p.goto("https://lastvn.ru/")
+                res = p.goto("https://lastvn.ru:19443/" if mode == "xray-19443" else "https://lastvn.ru/")
                 assert res.status == 200 and res.body() == page
                 p.locator("#auth.up").wait_for()
                 assert p.locator("#ru.up,#de.up").count() == 2
@@ -186,6 +192,8 @@ def run(tmp, nginx, haproxy, xray):
             assert results[1][-2] == "1" and results[2:] == ["me=OK", "auth_key=OK"]
         assert entry_check.direct(443, front, cert)[2:] == ["me=OK", "auth_key=OK"]
         portal_route.probe(xray, cert, check=verify)
+        portal_route.ALT_OUT = alt
+        portal_route.probe(xray, cert, check=verify, alternate=True)
 
 
 if __name__ == "__main__":
