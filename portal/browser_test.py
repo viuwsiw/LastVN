@@ -168,7 +168,7 @@ def main(tmp):
         assert p.locator('[name=password]').get_attribute('type')=='text'
         p.locator('.reveal').click()
         go('reset')
-        submit(login='demo2')
+        submit(login='demo@example.org')
         p.locator('[name=code]').wait_for()
         p.locator('[name=next]').fill('new-password')
         resend()

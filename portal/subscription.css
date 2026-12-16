@@ -1,0 +1,49 @@
+main{max-width:1180px;padding-top:36px}
+nav,nav a,.actions,.account,.profiles ul{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+nav{justify-content:space-between;margin-bottom:42px}
+nav a,.profiles li,.profiles>a{border-radius:26px;padding:10px 18px;background:var(--nav);border:1px solid var(--edge);backdrop-filter:blur(20px)}
+nav .home{background:none;border:none;padding:0;font-size:23px;font-weight:800;letter-spacing:-.05em}
+.home svg{width:32px}
+.country{font-size:12px;letter-spacing:.13em;margin-bottom:10px}
+.account{margin:8px 0 16px}
+.account strong{color:var(--ink);overflow-wrap:anywhere}
+#refresh{margin-left:auto;color:var(--ink)}
+.plan,.profiles{margin-bottom:20px;padding:28px;animation:arrive .5s var(--ease) both}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.metrics strong{font-size:clamp(20px,2vw,30px);letter-spacing:-.04em}
+.metrics h2,.metrics p{font-size:14px;color:var(--muted);letter-spacing:normal}
+.metrics h2{margin-bottom:8px}
+progress{max-width:100%;accent-color:var(--accent)}
+.actions{margin-top:24px}
+.actions>*{font-size:14px;padding:12px 16px}
+dialog{padding:24px;width:min(90%,420px);color:var(--ink)}
+dialog[open]{animation:arrive .3s var(--ease)}
+dialog::backdrop{background:#0009;backdrop-filter:blur(10px)}
+dialog p{font-size:14px;margin:12px 0}
+dialog figure{background:white;border-radius:16px;margin:18px auto;padding:10px}
+dialog svg,dialog button{width:100%}
+.profiles{animation-delay:80ms}
+.profiles h2,.setupTitle{font-size:22px;margin-bottom:16px}
+.profiles ul{list-style:none;padding:0;margin:0}
+.profiles ul+h2{margin-top:24px}
+.profiles li{padding:0 16px;border-radius:20px;background:var(--fill)}
+.profiles button:after{content:'+'}
+.profiles button[aria-expanded=true]:after{content:'−'}
+.profiles p{padding:0 0 15px;animation:reveal .3s var(--ease)}
+@media(min-width:1000px){
+ main{display:grid;grid-template-columns:220px minmax(0,1fr);column-gap:32px}
+ main>*{grid-column:2;min-width:0}
+ nav{grid-column:1;grid-row:1/5;flex-direction:column;justify-content:start;align-items:stretch;align-self:start;padding:16px;background:var(--nav);border:1px solid var(--edge);border-radius:28px;backdrop-filter:blur(18px)}
+}
+@media(max-width:720px){
+ main{padding-top:18px}
+ nav{margin-bottom:26px}
+ nav a{font-size:13px;padding:10px}
+ .plan,.profiles{padding:18px}
+ .metrics{grid-template-columns:1fr 1fr}
+ .metrics>div:first-child{grid-column:1/-1}
+ .metrics>div:first-child strong{font-size:30px}
+ .actions{gap:8px}
+ .actions>*{flex:auto;font-size:13px;padding:12px 10px}
+ #incy{flex-basis:100%}
+}

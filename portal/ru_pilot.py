@@ -13,7 +13,7 @@ import time
 
 HOST = "lastvn.ru"
 DE = "92.243.74.67"
-PAGE_HASH = "9cbfcec17bcb2a5c6549e5d6af35fc1ff3f39e95a25ba6452ed01f09c848b511"
+PAGE_HASH = "2ddc591675bed054d3bde224da191f95000669f3947bd04586a29c625fab465b"
 
 
 def port():

@@ -27,7 +27,7 @@ BASE = {
     "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
     "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
 }
-PAGE = "9cbfcec17bcb2a5c6549e5d6af35fc1ff3f39e95a25ba6452ed01f09c848b511"
+PAGE = "2ddc591675bed054d3bde224da191f95000669f3947bd04586a29c625fab465b"
 WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
 
 
@@ -150,29 +150,52 @@ def verify(page, enabled):
         raise ValueError("Callback missing")
 
 
-def subscription_css(source):
-    # Only replace an exact, known stylesheet. Keep all profile logic intact.
-    css = (HERE / "guide.css").read_text() + "\n" + (HERE / "personal.css").read_text()
-    old, marker, _ = css.partition("\n/* LastVN Glass */")
-    if not marker or source.count("\nPORTAL_CSS = ") != 1:
-        raise ValueError("VERSION_MISMATCH subscription CSS")
-    assignment = "\nPORTAL_CSS = " + repr(css) + "\n"
-    previous_js = "\nPORTAL_JS = " + repr(install.subscription_js(False)) + "\n"
-    current_js = "\nPORTAL_JS = " + repr(install.subscription_js()) + "\n"
-    if source.count("\nPORTAL_JS = ") != 1 or not (previous_js in source or current_js in source):
-        raise ValueError("VERSION_MISMATCH subscription JS")
-    source = source.replace(previous_js, current_js, 1)
-    if assignment in source:
-        return source
-    glass = css.partition("\n/* LastVN workspace */")[0]
-    previous = next((line for variant in (old, glass)
-                     if (line := "\nPORTAL_CSS = " + repr(variant) + "\n") in source), "")
-
-    if not previous:
-        raise ValueError("VERSION_MISMATCH subscription CSS")
-    result = source.replace(previous, assignment, 1)
+def subscription_page(source):
+    start = "# LastVN interactive renderer"
+    end = "def account_for("
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError("VERSION_MISMATCH subscription")
+    a = source.index(start)
+    b = source.index(end, a)
+    replacement = install.renderer()
+    known = {
+        "3a501c8284363e28240a364bcde952a63152dcef2e776ebcc2d823d37c50a283",
+        "82451fe12a3fb4bf9669637eb51e0a258e66b55100249a0918683281d639cf5f",
+        "be67d29fb31d360db3749748809f50cbf1bdce1f6154292779cc8c2f982dddb0",
+    }
+    if source[a:b] != replacement and digest(source[a:b].encode()) not in known:
+        raise ValueError("VERSION_MISMATCH subscription")
+    result = source[:a] + replacement + source[b:]
     compile(result, str(install.SUB), "exec")
     return result
+
+
+SMTP = Path("/etc/lastvn-mail/smtp.json")
+MAIL_OVERRIDE = UNIT.with_name("90-postbox.conf")
+POSTBOX_UNIT = "[Service]\nLoadCredential=\nLoadCredential=smtp.json:/etc/lastvn-mail/portal-postbox.json\n"
+
+
+def prepare_mail(files):
+    """Select direct SMTP only after TLS + AUTH. Keep unknown overrides intact."""
+    import mail_ready
+
+    override = MAIL_OVERRIDE.read_text() if MAIL_OVERRIDE.is_file() else ""
+    if override and override != POSTBOX_UNIT and not override.startswith("# Direct SMTP verified."):
+        print("MAIL_CUSTOM_OVERRIDE_PRESERVED")
+        return
+    try:
+        settings = json.loads(SMTP.read_bytes())
+    except (OSError, ValueError):
+        settings = {}
+    outcome = mail_ready.check(settings)
+    print(outcome)
+    if not outcome.startswith("SMTP_TLS_AUTH_OK"):
+        print("MAIL_UNCHANGED", "POSTBOX" if override else "CHECK_SMTP_CREDENTIALS")
+        return
+    if override == POSTBOX_UNIT:
+        # A comment-only drop-in restores the unit's own smtp.json credential.
+        files[MAIL_OVERRIDE] = b"# Direct SMTP verified. Use the base unit credential.\n"
+    print("SMTP_READY")
 
 
 def deploy(files, enabled):
@@ -268,13 +291,21 @@ def main():
                 sha,
                 PREVIOUS.get(name),
                 COMBINED.get(name),
+                {"portal.py": "8e43d267c7e9ab0c48a19144dfe48fae9d3eae16eabbd0731dc53167b11d16ac",
+                 "index.html": "9cbfcec17bcb2a5c6549e5d6af35fc1ff3f39e95a25ba6452ed01f09c848b511"}.get(name),
                 "f99ed29e1e4165174b9be14e4c85e007b4e330d5f21a3e48ab3948be5473b600" if name == "index.html" else None,
                 "b6ad1cfb8dd6627cdeacfdb86dea4903b9e84ad265024d4c411b30568966a603" if name == "index.html" else None,
             ):
                 sys.exit("VERSION_MISMATCH " + name)
-        client = input(
-            "Telegram Web Login Client ID (Enter = keep existing or skip): "
-        ).strip()
+        print("Telegram callback https://lastvn.ru/auth/telegram/callback")
+        if SECRET.is_file():
+            client = input("Telegram Web Login Client ID (Enter = keep existing): ").strip()
+        else:
+            client = input("Telegram Web Login Client ID (or SKIP to leave Telegram disabled): ").strip()
+            if not client:
+                sys.exit("TELEGRAM_CLIENT_ID_REQUIRED. No changes made.")
+            if client == "SKIP":
+                client = ""
         if client:
             if not re.fullmatch("[1-9][0-9]{4,19}", client) or not sys.stdin.isatty():
                 sys.exit("Invalid ID or terminal")
@@ -307,15 +338,16 @@ def main():
         if install.SUB.is_file():
             original = install.SUB.read_text()
             try:
-                updated = subscription_css(original)
+                updated = subscription_page(original)
             except ValueError:
-                print("SUBSCRIPTION_CSS_SKIPPED unknown version")
+                print("SUBSCRIPTION_UI_SKIPPED unknown version")
             else:
                 if updated != original:
                     files[install.SUB] = updated.encode()
-                print("SUBSCRIPTION_CSS_OK")
+                print("SUBSCRIPTION_UI_OK")
         else:
-            print("SUBSCRIPTION_CSS_SKIPPED absent")
+            print("SUBSCRIPTION_UI_SKIPPED absent")
+        prepare_mail(files)
         deploy(files, enabled)
 
 

@@ -259,7 +259,7 @@ def run(db, form, cookie, ip, ua=''):
     if op in ('bind','change'):
         check(me,'Войдите заново.')
         name = me['name']
-    by_email=op=='login' and '@' in name
+    by_email=op in ('login','reset') and '@' in name
     if by_email:
         check(len(name)<=254)
         name=name.lower()

@@ -21,3 +21,20 @@ function activeTab(){
 }
 addEventListener('hashchange',activeTab);
 activeTab();
+const motion=matchMedia('(prefers-reduced-motion: reduce)');
+const quick=document.querySelector('#quick');
+function positionMarker(){
+ const selected=quick.querySelector('[aria-current]');
+ if(!selected)return;
+ const marker=quick.querySelector('.tab-marker');
+ marker.setAttribute('width', selected.offsetWidth);
+ marker.setAttribute('height', selected.offsetHeight);
+ marker.setAttribute('x', selected.offsetLeft);
+ marker.setAttribute('y', selected.offsetTop);
+}
+new ResizeObserver(positionMarker).observe(quick);
+addEventListener('hashchange',positionMarker);
+positionMarker();
+theme.addEventListener('click',()=>{
+ if(!motion.matches&&document.body.animate)document.body.animate([{opacity:.72},{opacity:1}],{duration:250})
+});

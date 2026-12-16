@@ -108,22 +108,12 @@ class Login(unittest.TestCase):
 
 
 class GlassUpgrade(unittest.TestCase):
-    def test_only_known_css_changes(self):
+    def test_only_known_renderers_change(self):
         renderer = fix.install.renderer()
-        css = (fix.HERE / 'guide.css').read_text() + '\n' + (fix.HERE / 'personal.css').read_text()
-        old = css.split('\n/* LastVN Glass */')[0]
-        self.assertNotEqual(old, css)
-        previous = renderer.replace(repr(css), repr(old))
-        self.assertNotEqual(previous, renderer)
-        self.assertEqual(fix.subscription_css(previous), renderer)
-        self.assertEqual(fix.subscription_css(renderer), renderer)
-        earlier = renderer.replace(repr(css), repr(css.split('\n/* LastVN workspace */')[0]))
-        earlier = earlier.replace(repr(fix.install.subscription_js()), repr(fix.install.subscription_js(False)))
-        self.assertEqual(fix.subscription_css(earlier), renderer)
+        source = renderer + "def account_for(): pass"
+        self.assertEqual(fix.subscription_page(source), source)
         with self.assertRaises(ValueError):
-            fix.subscription_css(earlier.replace(repr(fix.install.subscription_js(False)), "'custom'"))
-        with self.assertRaises(ValueError):
-            fix.subscription_css(previous.replace(repr(old), "'custom'"))
+            fix.subscription_page(source.replace("PORTAL_CSS", "custom"))
 
 
 class RedirectContract(unittest.TestCase):
@@ -136,3 +126,25 @@ class RedirectContract(unittest.TestCase):
                     url.replace('oauth.telegram.org', 'example.org')):
             with self.assertRaises(ValueError):
                 fix.check_redirect(bad)
+
+
+class SmtpSelection(unittest.TestCase):
+    def test_select_verified_smtp_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            drop = Path(root) / '90-postbox.conf'
+            smtp = Path(root) / 'smtp.json'
+            smtp.write_text('{}')
+            drop.write_text(fix.POSTBOX_UNIT)
+            with patch.object(fix, 'SMTP', smtp), patch.object(fix, 'MAIL_OVERRIDE', drop), patch('mail_ready.check') as check:
+                files = {}
+                check.return_value = 'SMTP_UNAVAILABLE'
+                fix.prepare_mail(files)
+                self.assertEqual(files, {})
+                check.return_value = 'SMTP_TLS_AUTH_OK 587'
+                fix.prepare_mail(files)
+                self.assertNotIn(b'LoadCredential', files[drop])
+                self.assertEqual(drop.read_text(), fix.POSTBOX_UNIT)
+                drop.write_text('custom')
+                untouched = {}
+                fix.prepare_mail(untouched)
+                self.assertEqual(untouched, {})

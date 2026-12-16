@@ -75,7 +75,7 @@ const labels={
  activate:['Смените пароль','Подтвердите действующую подписку и придумайте новый пароль. Почта пока не нужна.'],
  offer:['Привязать почту?','Она пригодится для восстановления пароля. Этот шаг можно пропустить.'],
  bind:['Привязать почту','Введите действующий пароль и адрес для получения кода.'],
- reset:['Восстановить доступ','Введите логин. Если почта подтверждена, на неё придёт код.'],
+ reset:['Восстановить доступ','Введите логин или подтверждённый адрес почты. На привязанную почту придёт код.'],
  verify:['Проверьте почту','Код действует 10 минут. Проверьте также папку «Спам».'],
  change:['Смена пароля','Используйте не менее 10 символов.'],
  tgregister:['Создать аккаунт','Telegram подтверждён. Подписку подключит администратор.'],
@@ -97,9 +97,9 @@ const gib=v=>v==null?'—':(v/1073741824).toFixed(2)+' ГиБ';
 function overview(){
  const sidebar=document.createElement('aside');
  sidebar.className='rail glass';
- sidebar.innerHTML='<a href="#account" aria-current="page"><svg aria-hidden="true" class="i-layout-dashboard" class="lucide lucide-layout-dashboard" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="7" height="9" x="3" y="3" rx="1" /> <rect width="7" height="5" x="14" y="3" rx="1" /> <rect width="7" height="9" x="14" y="12" rx="1" /> <rect width="7" height="5" x="3" y="16" rx="1" /> </svg>Обзор</a>'+
-  (user.url?'<a class="planLink"><svg aria-hidden="true" class="i-layers" class="lucide lucide-layers" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" /> <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" /> <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" /> </svg>Подписка</a>':'')+
-  '<a href="#setup"><svg aria-hidden="true" class="i-book-open" class="lucide lucide-book-open" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12 5v16" /> <path d="M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z" /> </svg>Инструкция</a><a href="#questions"><svg aria-hidden="true" class="i-circle-help" class="lucide lucide-circle-help" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="12" r="10" /> <path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5" /> <path d="M12 17h.01" /> </svg>Вопросы</a>';
+ sidebar.innerHTML='<a href="#account" aria-current="page"><svg aria-hidden="true" class="i-layout-dashboard" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="7" height="9" x="3" y="3" rx="1" /> <rect width="7" height="5" x="14" y="3" rx="1" /> <rect width="7" height="9" x="14" y="12" rx="1" /> <rect width="7" height="5" x="3" y="16" rx="1" /> </svg>Обзор</a>'+
+  (user.url?'<a class="planLink"><svg aria-hidden="true" class="i-layers" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" /> <path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" /> <path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" /> </svg>Подписка</a>':'')+
+  '<a href="#setup"><svg aria-hidden="true" class="i-book-open" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12 5v16" /> <path d="M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z" /> </svg>Инструкция</a><a href="#questions"><svg aria-hidden="true" class="i-circle-help" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <circle cx="12" cy="12" r="10" /> <path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5" /> <path d="M12 17h.01" /> </svg>Вопросы</a>';
  if(user.url)sidebar.querySelector('.planLink').href=user.url;
  sidebar.append(box.querySelector('[data-go=logout]'));
  const plan=document.createElement('section'),profile=document.createElement('section');
@@ -129,12 +129,12 @@ function show(s,msg=''){
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
-  fields=(telegramLogin?jump('telegramLogin','Войти через Telegram')+'<div class="divider">или</div>':'')+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти по паролю';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+  fields=jump('telegramLogin','Войти через Telegram')+'<div class="divider">или</div>'+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти по паролю';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
  }else if(s==='register'){
-  if(invitation)intro=telegramLogin?'Подтвердите приглашение через свой аккаунт Telegram.':'Сервис авторизации не отвечает';
-  links=(invitation&&telegramLogin?jump('telegramLogin','Подтвердить через Telegram'):'')+jump('login','Войти')
+  if(invitation)intro='Подтвердите приглашение через свой аккаунт Telegram.';
+  links=(invitation?jump('telegramLogin','Подтвердить через Telegram'):'')+jump('login','Войти')
  }else if(s==='tgregister'){
-  fields=loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Создать аккаунт';links=jump('login','Войти')
+  fields=loginField+'<label>Почта для восстановления · необязательно<input name="recovery" type="email" autocomplete="email" maxlength="254"></label>'+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Создать аккаунт';intro+=' Если укажете почту, отправим код подтверждения.';links=jump('login','Войти')
  }else if(['tgbind','tgunlock'].includes(s)){
   fields=telegramLink()+(s==='tgbind'?passwordField:'')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
   ok='Подтвердить';links=jump('profile','Назад')
@@ -147,11 +147,11 @@ function show(s,msg=''){
  }else if(s==='activate'){
   fields=field('link','Личная ссылка подписки','url')+nextField;ok='Сохранить пароль';links=jump('login','Назад')
  }else if(s==='offer'){
-  links=(bot?jump('tgbind','Привязать Telegram'):'')+jump('bind','Привязать почту')+jump('profile','Позже')
+  links=(bot&&!user?.telegram?jump('tgbind','Привязать Telegram'):'')+jump('bind','Привязать почту')+jump('profile','Позже')
  }else if(s==='verify'){
   fields=field('code','Код из письма','text','one-time-code','inputmode="numeric" pattern="[0-9]{6}" maxlength="6"')+(data.op==='reset'?nextField:'');ok='Подтвердить';links=jump('resend','Запросить код заново')+jump(data.op,'Изменить данные')
  }else if(s==='bind'||s==='reset'){
-  fields=s==='bind'?emailField+passwordField:loginField;ok='Получить код';links=jump(s==='bind'?'profile':'login','Назад')
+  fields=s==='bind'?emailField+passwordField:field('login','Логин или почта','text','username','maxlength="254"');ok='Отправить код на почту';links=jump(s==='bind'?'profile':'login','Назад')
  }else if(s==='change'){
   fields=passwordField+nextField;ok='Сменить пароль';links=jump('profile','Назад')
  }else if(s==='profile'){
@@ -165,6 +165,11 @@ function show(s,msg=''){
   links=(bot&&!user.telegram?jump('tgbind','Привязать Telegram'):'')+(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')+jump('logout_all','Завершить все сеансы на сайте')
  }
  modal.dataset.screen=s;
+ if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&box.animate){
+  box.getAnimations().forEach(a=>a.cancel());
+  box.animate([{opacity:.12,transform:'translateY(12px) scale(.99)'},{opacity:1,transform:'none'}],
+   {duration:340,easing:'cubic-bezier(.22,.82,.22,1)'})
+ }
  box.innerHTML='<h2>'+title+'</h2><p>'+intro+'</p>'+fields+'<p role="status"></p>'+(ok?'<button class="pill" type="submit">'+ok+'</button>':'')+links;
  if(s==='verify'){
   const resendButton=box.querySelector('[data-go=resend]');
@@ -202,7 +207,7 @@ function show(s,msg=''){
   toggle.onclick=()=>{input.type=input.type==='password'?'text':'password';toggle.textContent=input.type==='password'?'Показать':'Скрыть'};
  }
 
- box.querySelector('input,button,a')?.focus({preventScroll:true});
+ if(s!=='profile')box.querySelector('input,button,a')?.focus({preventScroll:true});
  modal.scrollTop=0;
  box.onsubmit=async e=>{
   e.preventDefault();
@@ -211,13 +216,32 @@ function show(s,msg=''){
   box.querySelector('[role=status]').classList.remove('mail-success');
   if(values.next&&values.next!==values.repeat){box.querySelector('[role=status]').textContent='Пароли не совпадают';return}
   delete values.repeat;button.disabled=true;const original=button.textContent;button.textContent='Подождите…';
+  const recovery=values.recovery?.trim();delete values.recovery;
   const form=s==='verify'?{...data,...values}:s==='activate'?{...data,...values,op:s}:{op:s,...values};
   try{
    const r=await api(form);
    if(!button.isConnected)return;
    if(r.screen==='verify')expiresAt=Date.now()+600000;
    data=r.screen==='verify'?{...form,challenge:r.challenge}:r.screen==='activate'?form:{};
-   if(r.screen==='profile'||r.screen==='offer'){history.replaceState(null,'','#account');await refresh();show(r.screen==='offer'?'offer':user?'profile':'login')}
+   if(r.screen==='profile'||r.screen==='offer'){
+    history.replaceState(null,'','#account');
+    await refresh();
+    if(!button.isConnected)return;
+    if(s==='tgregister'&&user&&recovery){
+     const bind={op:'bind',password:form.password,email:recovery};
+     try{
+      const sent=await api(bind);
+      if(!button.isConnected)return;
+      expiresAt=Date.now()+600000;
+      data={...bind,challenge:sent.challenge};
+      show('verify',sent.message)
+     }catch(err){
+      if(button.isConnected)show('profile','Аккаунт создан. Почта не привязана. '+err.message)
+     }
+     return
+    }
+    show(r.screen==='offer'?'offer':user?'profile':'login')
+   }
    else show(r.screen,r.message)
   }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false;button.textContent=original}
  }
@@ -312,6 +336,12 @@ modal.onclick=async e=>{
    if(button.disabled)return;
    button.disabled=true;
    try{
+    if(location.hostname!=='lastvn.ru')throw Error('Для входа через Telegram откройте lastvn.ru.');
+    if(!telegramLogin){
+     const me=await api({op:'me'});
+     telegramLogin=me.telegram_login===true;
+     if(!telegramLogin)throw Error('Вход через Telegram временно недоступен. Войдите по паролю.')
+    }
     const r=await api({op:'telegram_begin',origin:location.origin,invite:invitation||undefined});
     const url=new URL(r.url);
     if(url.origin!=='https://oauth.telegram.org'||url.pathname!=='/auth'||url.username||url.password)throw Error('Ошибка входа Telegram');

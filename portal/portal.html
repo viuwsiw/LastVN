@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LastVN — Частный VPN</title>
+<!--styles-->
+</head><body>
+<canvas id="graphite" aria-hidden="true"></canvas>
+<main id="top" class="wrap">
+<header><a class="brand" href="#top"><svg viewBox="0 0 256 256"><path fill="currentColor" d="M88 80V0H256V168H184V132H220V36H124V80Z M0 212V44H80V80H36V212Z M44 256V88H212V124H80V220H176V176H212V256Z M88 212V132H168V168H124V212Z"/></svg> LastVN</a>
+<!--navigation-->
+<div id="landing">
+<!--hero-->
+<!--connection-->
+<section id="setup" class="pageBlock">
+<h2>Подключение</h2>
+<!--guide-->
+</section>
+</div>
+<section id="questionsPage" hidden>
+<a class="back" href="#top">← На главную</a>
+<div class="columns">
+<div><h1>Вопросы</h1>
+<details open><summary>Как получить доступ?</summary><p>Попросите участника LastVN подать заявку через Telegram. После одобрения откройте приглашение в течение 24 часов.</p></details>
+<details><summary>Как добавить устройство?</summary><p>В кабинете выберите «Открыть подписку». На этом устройстве нажмите «Открыть в INCY», на другом отсканируйте QR-код.</p></details>
+<details><summary>Как восстановить доступ?</summary><p>Войдите через привязанный Telegram или запросите код на подтверждённую почту. Код действует 10 минут.</p></details>
+<details><summary>Где посмотреть расход трафика?</summary><p>Откройте раздел «Трафик» в личном кабинете. Квота и скорость указаны на странице подписки.</p></details>
+</div>
+<form class="sheet glass" id="ask">
+   <h2>Задать вопрос</h2>
+   <label>Почта для ответа<input name="reply" autocomplete="email" type="email" required maxlength="254" placeholder="name@example.com"></label>
+   <label>Тема<select name="topic"><option>Подключение</option><option>Личный кабинет</option><option>Подписка</option><option>Другое</option></select></label>
+   <label>Вопрос<textarea name="question" required minlength="5" maxlength="800" rows="5" placeholder="Опишите ситуацию. Не указывайте пароли, коды и личные ссылки."></textarea></label>
+   <button class="pill" type="submit">Отправить вопрос</button>
+   <p role="status"></p>
+  </form></div>
+</section>
+<section id="accountPage" hidden>
+<div id="panel" class="sheet glass"><form></form></div>
+</section>
+<footer><a href="#top">© LastVN</a><a class="support" href="https://t.me/iuanvl">Поддержка</a><a href="https://t.me/last_vn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 3 2 11l7 2 3 7 3-4 5 3 2-16Z M9 13l9-7-6 9v5"/></svg> @last_vn</a></footer>
+</main>
+<script><!--app--></script><script><!--visuals--></script>
+<!--fonts-->
+</body></html>
