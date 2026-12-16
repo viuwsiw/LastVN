@@ -130,16 +130,17 @@ def run(tmp, nginx, haproxy, xray):
             time.sleep(0.25)
             assert proc.poll() is None
         pw = stack.enter_context(sync_playwright())
-        for mode in ("front", "xray", "xray-19443"):
+        for mode in ("front", "direct-19443", "xray", "xray-19443"):
             args = [
                 "--no-sandbox",
                 "--ignore-certificate-errors-spki-list=" + pin,
                 "--disable-background-networking",
             ]
-            if mode == "front":
+            if mode in ("front", "direct-19443"):
+                listener = front if mode == "front" else alternate
                 args += [
                     "--no-proxy-server",
-                    f"--host-resolver-rules=MAP lastvn.ru 127.0.0.1:{front}, MAP * ~NOTFOUND",
+                    f"--host-resolver-rules=MAP lastvn.ru 127.0.0.1:{listener}, MAP * ~NOTFOUND",
                 ]
             else:
                 args += [
@@ -162,7 +163,7 @@ def run(tmp, nginx, haproxy, xray):
                 portal.health.results.update(
                     ru=(True, now), de=(True, now), mail=(False, now)
                 )
-                res = p.goto("https://lastvn.ru:19443/" if mode == "xray-19443" else "https://lastvn.ru/")
+                res = p.goto("https://lastvn.ru:19443/" if mode.endswith("-19443") else "https://lastvn.ru/")
                 assert res.status == 200 and res.body() == page
                 p.locator("#auth.up").wait_for()
                 assert p.locator("#ru.up,#de.up").count() == 2
@@ -190,7 +191,8 @@ def run(tmp, nginx, haproxy, xray):
             results = entry_check.check(*args)
             assert results[0] == "page=OK" and results[1].startswith("status=ru/de/auth/mail=")
             assert results[1][-2] == "1" and results[2:] == ["me=OK", "auth_key=OK"]
-        assert entry_check.direct(443, front, cert)[2:] == ["me=OK", "auth_key=OK"]
+        assert entry_check.direct(443, front, cert) == ["page=OK", "status=ru/de/auth/mail=1110", "me=OK", "auth_key=OK"]
+        assert entry_check.direct(19443, alternate, cert) == ["page=OK", "status=ru/de/auth/mail=1110", "me=OK", "auth_key=OK"]
         portal_route.probe(xray, cert, check=verify)
         portal_route.ALT_OUT = alt
         portal_route.probe(xray, cert, check=verify, alternate=True)
