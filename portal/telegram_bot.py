@@ -1,4 +1,5 @@
 """Private Telegram conversations only. No incoming network listener."""
+import invitations
 import manager
 import visits
 import hashlib
@@ -150,6 +151,8 @@ def handle(a,db,update):
 
 
 def dispatch(a,db,uid,action,cb,msg):
+    if invitations.handle(a,db,uid,action,cb):
+        return
     if action=='/logout_all' or (cb and action=='logout_all'):
         with db:
             db.execute('BEGIN IMMEDIATE')
@@ -192,7 +195,11 @@ def dispatch(a,db,uid,action,cb,msg):
             text = 'Telegram привязан · '+linked_name[0]
     except a.Problem as exc:
         text = str(exc)
+    if admin and a.OIDC:
+        buttons.append([('Заявки на подключение','/requests')])
     if admin or linked_name:
+        if a.OIDC:
+            buttons.append([('Пригласить пользователя','/invite'),('Мои заявки','/invites')])
         buttons.append([('Выйти на всех устройствах на сайте','logout_all')])
     keyboard = [[dict(text=t,callback_data=v) for t,v in row] for row in buttons]
     markup = dict(inline_keyboard=keyboard)

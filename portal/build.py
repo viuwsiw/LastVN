@@ -19,7 +19,7 @@ crypto_js=read('auth_box.js')
 if control:
     crypto_js='function sealForm(form,admin){const api=payload=>requestControl(payload,admin);'+crypto_js+'return seal(form)}\n'
     ui=read('../control/account.js')+'\n'+shared+'\nroute();'
-    s=s.replace('Создайте аккаунт и подтвердите почту или Telegram. Для подключения напишите @iuanvl в Telegram.', 'Регистрация доступна по одобренному приглашению. Подтвердите аккаунт через Telegram и дождитесь активации подписки.')
+s=s.replace('Создайте аккаунт и подтвердите почту или Telegram. Для подключения напишите @iuanvl в Telegram.', 'Регистрация доступна по одобренному приглашению. Подтвердите аккаунт через Telegram и дождитесь активации подписки.')
 # Start essential UI before animation or font data. Separate script boundaries
 # ensure an unavailable canvas cannot break the account or status requests.
 animation, = re.findall(r'<script>(.*?)</script>',s,re.S)

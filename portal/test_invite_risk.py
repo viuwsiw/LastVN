@@ -1,0 +1,142 @@
+import time
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+import portal as a
+import invitations as inv
+import session_risk as risk
+
+
+class Policy(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.catalog = {"host": dict(active=True, token="key")}
+        self.enterContext(
+            patch.multiple(
+                a, DATA=Path(tmp.name), OIDC=object(), catalog=lambda: self.catalog
+            )
+        )
+        self.enterContext(
+            patch.multiple(
+                a.tg, owner=lambda: 1, authorized=lambda app, db, uid: uid == 1
+            )
+        )
+        self.call = self.enterContext(patch.object(a.tg, "call"))
+        a.init()
+        self.db = a.connect()
+        self.addCleanup(self.db.close)
+        with self.db:
+            self.db.execute(
+                "INSERT INTO users VALUES('host',NULL,NULL,NULL,?)", (a.digest("key"),)
+            )
+            self.db.execute("INSERT INTO telegram VALUES('host',2)")
+
+    def send(self, uid, action):
+        self.assertTrue(inv.handle(a, self.db, uid, action, action.startswith("iv:")))
+        return self.call.call_args.kwargs["text"]
+
+    def invite(self):
+        self.send(2, "/invite")
+        self.send(2, " @GueSt ")
+        self.ref = self.db.execute(
+            "SELECT ref FROM portal_invites WHERE target='guest'"
+        ).fetchone()[0]
+        self.send(1, "iv:approve:" + self.ref)
+        return self.send(2, "iv:issue:" + self.ref).split("#invite=")[1]
+
+    def test_registration(self):
+        token = self.invite()
+        self.assertIn("уже", self.send(2, "/invite guest"))
+        with self.db:
+            inv.start(a, self.db, "browser", token)
+        with self.assertRaises(a.Problem), self.db:
+            inv.confirm(a, self.db, "browser", 3, "other")
+        with self.db:
+            inv.confirm(a, self.db, "browser", 3, "Guest")
+        form = {"login": "guest", "password": "valid-test-password"}
+        with self.assertRaises(a.Problem):
+            inv.register(a, self.db, "other", form)
+        _, key = inv.register(a, self.db, "browser", form)
+        with self.assertRaises(a.Problem):
+            inv.register(a, self.db, "browser", form)
+        self.assertIsNone(
+            self.db.execute("SELECT binding FROM users WHERE name='guest'").fetchone()[
+                0
+            ]
+        )
+        self.assertEqual(
+            self.db.execute("SELECT status,token FROM portal_invites").fetchone()[:],
+            ("REGISTERED", None),
+        )
+        self.catalog["guest"] = dict(
+            active=True, token="new", quota=0, uploaded=0, used=0, rate=0
+        )
+        self.send(2, "iv:activate:" + self.ref)
+        self.assertNotIn("url", a.run(self.db, {"op": "me"}, key, "ip")[0])
+        self.send(1, "iv:activate:" + self.ref)
+        self.assertEqual(
+            a.run(self.db, {"op": "me"}, key, "ip")[0]["url"], a.SUB + "new"
+        )
+
+    def test_expiry(self):
+        before = time.time()
+        token = self.invite()
+        expires = self.db.execute("SELECT expires FROM portal_invites").fetchone()[0]
+        self.assertLess(abs(expires - before - 86400), 2)
+        with patch.object(time, "time", return_value=expires):
+            with self.assertRaises(a.Problem), self.db:
+                inv.start(a, self.db, "test", token)
+
+    def test_reissue_cancel(self):
+        token = self.invite()
+        with self.db:
+            inv.start(a, self.db, "old", token)
+        new = self.send(2, "iv:issue:" + self.ref).split("#invite=")[1]
+        with self.assertRaises(a.Problem), self.db:
+            inv.confirm(a, self.db, "old", 3, "guest")
+        with self.assertRaises(a.Problem), self.db:
+            inv.start(a, self.db, "browser", token)
+        self.send(2, "iv:cancel:" + self.ref)
+        with self.assertRaises(a.Problem), self.db:
+            inv.start(a, self.db, "browser", new)
+
+    def test_forged_decision(self):
+        self.send(2, "/invite guest")
+        ref = self.db.execute("SELECT ref FROM portal_invites").fetchone()[0]
+        self.send(2, "iv:approve:" + ref)
+        self.send(3, "iv:cancel:" + ref)
+        self.assertEqual(
+            self.db.execute("SELECT status FROM portal_invites").fetchone()[0],
+            "PENDING",
+        )
+
+    def test_risk(self):
+        with self.db:
+            _, key = a.session(self.db, "host")
+        headers = {
+            "User-Agent": "browser",
+            "Accept-Language": "ru",
+            "X-Real-IP": "192.0.2.18",
+        }
+        proof = risk.bind(self.db, key, headers)
+        headers["X-Real-IP"] = "2001:db8::1"
+        self.assertTrue(risk.valid(self.db, key, proof, headers))
+        self.assertFalse(risk.valid(self.db, key, "", headers))
+        self.assertFalse(risk.valid(self.db, key, proof, headers))
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM portal_security").fetchone()[0], 1
+        )
+
+    def test_context_change(self):
+        with self.db:
+            _, key = a.session(self.db, "host")
+        proof = risk.bind(
+            self.db, key, {"User-Agent": "browser", "Accept-Language": "ru"}
+        )
+        self.assertFalse(
+            risk.valid(
+                self.db, key, proof, {"User-Agent": "other", "Accept-Language": "en"}
+            )
+        )

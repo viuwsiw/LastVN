@@ -1,5 +1,5 @@
 const modal=document.querySelector('#panel'), box=modal.querySelector('form'), enter=document.querySelector('#enter');
-let telegramLogin=false, data={}, user=null, bot='', timer, expiresAt=0;
+let invitation="",telegramLogin=false, data={}, user=null, bot='', timer, expiresAt=0;
 function telegramLink(){
  return '<a class="pill" href="https://t.me/'+bot+'?start=verify" target="_blank" rel="noopener noreferrer">Открыть @'+bot+' ↗</a>'
 }
@@ -70,14 +70,15 @@ async function requestForm(form){
 }
 const labels={
  login:['Войти','Для первого входа используйте имя из подписки и временный пароль.'],
- register:['Создать аккаунт','Подтвердите почту или выберите Telegram. VPN-доступ выдаёт администратор.'],
+ register:['Регистрация по приглашению','Попросите подписчика LastVN отправить заявку через Telegram. После одобрения откройте полученную ссылку.'],
+ invitations:['Заявки на подключение','Для управления откройте раздел «Заявки» в Telegram.'],
  activate:['Смените пароль','Подтвердите действующую подписку и придумайте новый пароль. Почта пока не нужна.'],
  offer:['Привязать почту?','Она пригодится для восстановления пароля. Этот шаг можно пропустить.'],
  bind:['Привязать почту','Введите действующий пароль и адрес для получения кода.'],
  reset:['Восстановить доступ','Введите логин. Если почта подтверждена, на неё придёт код.'],
  verify:['Проверьте почту','Код действует 10 минут. Проверьте также папку «Спам».'],
  change:['Смена пароля','Используйте не менее 10 символов.'],
- tgregister:['Через Telegram','Откройте бота, нажмите «Старт» или «Получить код». Подписку подключает администратор.'],
+ tgregister:['Создать аккаунт','Telegram подтверждён. Подписку подключит администратор.'],
  tgbind:['Привязать Telegram','Получите код в личном чате с ботом и подтвердите привязку паролем кабинета.'],
  tgunlock:['Вход в мониторинг','Получите новый код в Telegram. Доступ действует до конца текущего сеанса.'],
  visits:['Журнал подключений','Данные, которыми поделились посетители. Храним до 7 дней, максимум 1000 записей.'],
@@ -99,14 +100,19 @@ function show(s,msg=''){
  if(s==='login'){
   fields=field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти';links=(telegramLogin?jump('telegramLogin','Войти через Telegram'):'')+jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
  }else if(s==='register'){
-  fields=emailField+loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Получить код';links=(bot?jump('tgregister','Без почты · Через Telegram'):'')+jump('login','Уже есть подписка? Войти')
- }else if(['tgregister','tgbind','tgunlock'].includes(s)){
-  fields=telegramLink()+(s==='tgregister'?loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"'):s==='tgbind'?passwordField:'')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
-  ok='Подтвердить';links=jump(s==='tgregister'?'register':'profile','Назад')
+  if(invitation)intro=telegramLogin?'Подтвердите приглашение через свой аккаунт Telegram.':'Сервис авторизации не отвечает';
+  links=(invitation&&telegramLogin?jump('telegramLogin','Подтвердить через Telegram'):'')+jump('login','Войти')
+ }else if(s==='tgregister'){
+  fields=loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Создать аккаунт';links=jump('login','Войти')
+ }else if(['tgbind','tgunlock'].includes(s)){
+  fields=telegramLink()+(s==='tgbind'?passwordField:'')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
+  ok='Подтвердить';links=jump('profile','Назад')
+ }else if(s==='invitations'){
+  fields='<div id="inviteList"></div>';links=jump('admin','К обзору сервера')
  }else if(s==='visits'){
   fields='<div id="visits"></div>';links=jump('admin','К обзору сервера')
  }else if(s==='admin'){
-  fields='<div id="monitor">Получаем данные…</div>';links=jump('visits','Журнал подключений')+jump('profile','Моя подписка')
+  fields='<div id="monitor">Получаем данные…</div>';links=jump('invitations','Заявки на подключение')+jump('visits','Журнал подключений')+jump('profile','Моя подписка')
  }else if(s==='activate'){
   fields=field('link','Личная ссылка подписки','url')+nextField;ok='Сохранить пароль';links=jump('login','Назад')
  }else if(s==='offer'){
@@ -137,6 +143,16 @@ function show(s,msg=''){
    else setTimeout(expire,Math.max(1,expiresAt-Date.now()))
   };
   setTimeout(expire,600000)
+ }
+ if(s==='invitations'){
+  const list=box.querySelector('#inviteList');
+  const states={PENDING:'На рассмотрении',APPROVED:'Согласована',AWAITING_REGISTRATION:'Ожидает регистрации',REGISTERED:'Зарегистрирован',ACTIVE:'Подписка активирована',CANCELLED:'Отозвана',EXPIRED:'Истекла',REJECTED:'Отклонена'};
+  api({op:'invitations'}).then(({items})=>{
+   if(!items.length)list.textContent='Заявок пока нет.';
+   for(const item of items){
+    const row=document.createElement('p');row.textContent='@'+item.target+' · '+states[item.status];list.append(row)
+   }
+  }).catch(()=>list.textContent='Не удалось загрузить заявки.')
  }
  if(s==='visits')visitLog(box.querySelector('#visits'));
  if(s==='admin')live(box.querySelector('#monitor'));
@@ -263,7 +279,7 @@ modal.onclick=async e=>{
    if(button.disabled)return;
    button.disabled=true;
    try{
-    const r=await api({op:'telegram_begin',origin:location.origin});
+    const r=await api({op:'telegram_begin',origin:location.origin,invite:invitation||undefined});
     const url=new URL(r.url);
     if(url.origin!=='https://oauth.telegram.org'||url.pathname!=='/auth'||url.username||url.password)throw Error('Ошибка входа Telegram');
     if(button.isConnected)location.assign(url.href)
@@ -279,14 +295,16 @@ modal.onclick=async e=>{
    if(dest==='logout_all'&&!confirm('Выйти из кабинета на всех устройствах? VPN продолжит работать.'))return;
    await api({op:dest});clearProfile();location.hash='top';return
   }
-  data={};openPage(dest)
+  invitation='';data={};openPage(dest)
  }catch(err){box.querySelector('[role=status]').textContent=err.message}
 };
 /*PUBLIC_UI*/async function route(){
+ invitation=/^#invite=[a-zA-Z0-9_-]{43}$/.test(location.hash)?location.hash.slice(8):'';
+ if(invitation)history.replaceState(null,'','#register');
  const failed=location.hash==='#telegram-error';
  if(failed)history.replaceState(null,'','#account');
  const hash=location.hash;
- const account=['#account','#register'].includes(hash);
+ const account=['#account','#register','#join'].includes(hash);
  const questions=hash==='#questions'||hash==='#faq';
  document.querySelector('#landing').hidden=account||questions;
  document.querySelector('#questionsPage').hidden=!questions;
@@ -300,7 +318,7 @@ modal.onclick=async e=>{
  box.textContent='Загрузка…';
  try{
   await refresh();
-  if(location.hash===hash)show(user?'profile':hash==='#register'?'register':'login',failed?'Не удалось войти через Telegram. Войдите по паролю и проверьте привязку.':'');
+  if(location.hash===hash)show(user?'profile':hash==='#join'?'tgregister':hash==='#register'?'register':'login',failed?'Не удалось войти через Telegram. Войдите по паролю и проверьте привязку.':'');
  }catch(e){if(location.hash===hash)show('login',e.message)}
 }
 window.addEventListener('hashchange',route);

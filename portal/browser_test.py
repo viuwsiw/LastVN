@@ -51,7 +51,10 @@ def main(tmp):
             c.sock.connect(sock)
             c.request('POST','/account/',r.request.post_data_buffer,headers={'X-Real-IP':'92.243.74.67',**{k:v for k,v in r.request.all_headers().items() if k in ('cookie','origin','content-type','user-agent')}})
             response=c.getresponse()
-            r.fulfill(status=response.status,headers=dict(response.getheaders()),body=response.read())
+            headers=dict(response.getheaders())
+            if response.headers.get_all('Set-Cookie'):
+                headers['Set-Cookie']='\n'.join(response.headers.get_all('Set-Cookie'))
+            r.fulfill(status=response.status,headers=headers,body=response.read())
             c.close()
         elif r.request.url==a.SUB+token:
             r.fulfill(content_type='text/html; charset=utf-8',body=env['card']('demo',14312321344,0,0,'/sub/'+token,uploaded=1431321344))
@@ -157,15 +160,13 @@ def main(tmp):
         p.locator('#questionsPage .back').click()
         p.locator('.cta').click()
         screen('register')
+        assert not p.locator('#panel input').count()
+        with a.connect() as db:
+            db.execute("INSERT INTO users VALUES('demo2',?,?,'demo@example.org',NULL)",a.new_password('test-password'))
+        go('login')
         p.locator('.reveal').click()
         assert p.locator('[name=password]').get_attribute('type')=='text'
         p.locator('.reveal').click()
-        submit(login='demo2',email='demo@example.org',password='test-password')
-        p.locator('[name=code]').wait_for()
-        resend()
-        submit(code=codes[-1])
-        go('logout')
-        p.locator('#enter').click()
         go('reset')
         submit(login='demo2')
         p.locator('[name=code]').wait_for()
@@ -272,12 +273,8 @@ def main(tmp):
         go('logout')
         p.wait_for_url('**/#top')
         p.locator('.cta').click()
-        go('tgregister')
-        with a.connect() as db:
-            code=a.tg.issue(a,db,456)
-        submit(login='tguser',password='test-password',code=code)
-        p.get_by_text('Telegram ✓',exact=False).wait_for()
-        assert p.locator('[data-go=admin]').count()==0
+        p.get_by_text('Регистрация по приглашению',exact=True).wait_for()
+        assert not p.locator('#panel input').count()
         assert not errors, errors
         browser.close()
     srv.shutdown()

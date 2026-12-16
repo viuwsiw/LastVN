@@ -12,7 +12,7 @@ import webfix
 CURRENT='d7674b96c8bb39ce1e0adf228add1cf3d49d0c574b16d4e4777bbc8ee9dfa660'
 PREVIOUS='a8688022fd6d05a417ffa6b3264cadadec432a34c1d9ccf946dc020254c0cc6d'
 
-NEW='087a89bd05df6d4f5a91f644dd3747d82cd6bef5dcf05f6b50f8d96babe1f28a'
+NEW='b6ad1cfb8dd6627cdeacfdb86dea4903b9e84ad265024d4c411b30568966a603'
 
 def verify(expected):
     for port in (443,19443):

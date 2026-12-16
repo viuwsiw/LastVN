@@ -126,6 +126,8 @@ def run(tmp, nginx, haproxy, xray):
         db.execute("INSERT INTO telegram VALUES('fixture',123)")
     class Provider(oidc.Telegram):
         def verify(self,code,verifier,nonce):
+            if code=="join-fixture":
+                return "guest-sub",456,"Guest"
             assert code=="fixture-"+mode and verifier and nonce
             return "sub-id",123,"untrusted"
     portal.OIDC=Provider("123456","fixture")
@@ -220,6 +222,25 @@ def run(tmp, nginx, haproxy, xray):
                     assert p.url==res.url+"#account", p.url
                     assert not any(c["name"]==portal.oidc_login.BROWSER for c in p.context.cookies())
                     print(mode,"MOCK_OIDC_OK")
+                if mode=="front":
+                    p.locator("[data-go=logout]").click()
+                    p.wait_for_url("**/#top")
+                    token=secrets.token_urlsafe(32)
+                    with closing(portal.connect()) as db,db:
+                        db.execute("INSERT INTO portal_invites VALUES('req','fixture','guest','AWAITING_REGISTRATION',?,?,NULL,?)",(portal.digest(token),int(time.time())+600,int(time.time())))
+                    def join(route):
+                        state=parse_qs(urlsplit(route.request.url).query)["state"][0]
+                        route.fulfill(status=302,headers={"Location":oidc.CALLBACK+"?code=join-fixture&state="+state})
+                    p.route("https://oauth.telegram.org/**",join)
+                    p.goto("https://lastvn.ru/#invite="+token)
+                    p.locator("[data-go=telegramLogin]").click()
+                    p.wait_for_url("**/#join")
+                    p.locator("#panel input[name=login]").fill("guest")
+                    p.locator("#panel input[name=password]").fill(password)
+                    p.locator("#panel button[type=submit]").click()
+                    p.locator("#user").wait_for()
+                    assert 'guest' in p.locator('#user').inner_text() and not p.locator('#sub').count()
+                    print("INVITE_OIDC_REGISTER_NO_VPN_OK")
                 assert not errors, errors
                 print(mode, "TLS STATUS JWE LOGIN SESSION LOGOUT OK")
             finally:

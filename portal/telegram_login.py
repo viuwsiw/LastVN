@@ -1,6 +1,7 @@
 """OIDC login for accounts already linked by numeric Telegram ID."""
 
 from pathlib import Path
+import invitations
 import json
 import os
 import re
@@ -48,7 +49,7 @@ def configured():
     return Telegram(client, secret)
 
 
-def begin(app, db, provider, ip, origin):
+def begin(app, db, provider, ip, origin, invitation=None):
     app.check(provider and not app.PUBLIC_ONLY and origin in ORIGINS)
     app.throttle(db, "oidc-start:" + ip, 20, 300)
     now = int(time.time())
@@ -57,7 +58,11 @@ def begin(app, db, provider, ip, origin):
         db.execute("DELETE FROM oidc WHERE expires<=?", (now,))
         db.execute("DELETE FROM consumed WHERE expires<=?", (now,))
         app.check(db.execute("SELECT COUNT(*) FROM oidc").fetchone()[0] < 2048)
-        url = provider.begin(db, browser, origin, now)
+        if invitation is not None:
+            invitations.start(app, db, browser, invitation)
+        url = provider.begin(
+            db, browser, ("join:" if invitation is not None else "") + origin, now
+        )
     return url, browser
 
 
@@ -81,14 +86,20 @@ def finish(app, db, provider, ip, query, browser, previous):
             "SELECT * FROM oidc WHERE state=? AND browser=? AND expires>?",
             (app.digest(state), app.digest(browser), now),
         ).fetchone()
-        app.check(row and row["intent"] in ORIGINS)
+        app.check(row)
+        origin = row["intent"].removeprefix("join:")
+        app.check(origin in ORIGINS)
         db.execute("DELETE FROM oidc WHERE state=?", (row["state"],))
         db.execute("INSERT INTO consumed VALUES(?,?)", (app.digest(code), now + 900))
     # No SQLite lock is held during the provider exchange.
-    sub, uid, _ = provider.verify(code, row["verifier"], row["nonce"])
+    sub, uid, username = provider.verify(code, row["verifier"], row["nonce"])
     app.check(type(uid) is int and uid > 0 and isinstance(sub, str) and sub)
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if row["intent"].startswith("join:"):
+            app.check(row["expires"] > time.time())
+            invitations.confirm(app, db, browser, uid, username)
+            return origin, None
         linked = db.execute(
             "SELECT name FROM telegram JOIN users USING(name) WHERE uid=?", (uid,)
         ).fetchone()

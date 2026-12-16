@@ -1,5 +1,7 @@
 """LastVN account service. Only nginx can reach the Unix socket."""
 import sys
+import invitations
+import session_risk as risk
 import monitor
 import visits
 import auth_box
@@ -50,13 +52,16 @@ def digest(s):
 
 
 def password(value, salt):
+    if len(salt)==20 and salt.startswith(b'A2ID'):
+        from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+        return Argon2id(salt=salt[4:],length=32,iterations=3,lanes=1,memory_cost=65536).derive(value.encode())
     return hashlib.scrypt(value.encode(), salt=salt, n=32768, r=8, p=2, maxmem=80 << 20)
 
 
 def new_password(value):
     check(10 <= len(value) <= 128 and value.strip() and value != '1111',
           'Новый пароль должен содержать от 10 до 128 символов.')
-    salt = secrets.token_bytes(16)
+    salt = b'A2ID'+secrets.token_bytes(16)
     return salt, password(value, salt)
 
 
@@ -75,7 +80,7 @@ def init():
         CREATE TABLE IF NOT EXISTS challenges(id TEXT PRIMARY KEY, purpose TEXT, name TEXT,
           mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
         CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
-        '''+tg.schema+visits.SCHEMA+oidc_login.SCHEMA+'''
+        '''+tg.schema+visits.SCHEMA+oidc_login.SCHEMA+invitations.SCHEMA+risk.SCHEMA+'''
         CREATE TRIGGER IF NOT EXISTS session_cleanup AFTER DELETE ON sessions
         BEGIN
           DELETE FROM tg_admin WHERE sid=OLD.id;
@@ -198,10 +203,13 @@ def run(db, form, cookie, ip, ua=''):
             check(current,'Войдите заново.')
             revoke_sessions(db,current['name'])
         return {'screen':'login'},''
-    if op in ('admin','visits'):
+    if op in ('admin','visits','invitations'):
         row = db.execute('SELECT uid FROM tg_admin WHERE sid=? AND expires>?',(sid,time.time())).fetchone()
         check(me and me['name']==tg.ADMIN and row and tg.authorized(sys.modules[__name__],db,row[0]),
               'Для просмотра повторно подтвердите вход через Telegram.')
+        if op=='invitations':
+            with db:invitations.expire(db)
+            return {'items':[dict(r) for r in db.execute('SELECT target,status FROM portal_invites ORDER BY created DESC LIMIT 50')]},None
         if op=='visits':
             return visits.admin(db,form,check),None
         return dict(dashboard(),web=visits.stats(db)),None
@@ -268,7 +276,7 @@ def run(db, form, cookie, ip, ua=''):
         if op=='login':
             if pw=='1111' and not user and not by_email:
                 return {'screen':'activate'},None
-            actual = password(pw,user['salt'] if user else bytes(16))
+            actual = password(pw,user['salt'] if user else b'A2ID'+bytes(16))
             check(user and hmac.compare_digest(actual,user['pw']))
             with db:
                 db.execute('BEGIN IMMEDIATE')
@@ -357,15 +365,35 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
 
-    def account(self,data,cookie):
+    def account(self,data,cookie,cookies):
         with LOCK, closing(connect()) as db:
             check(data.get('op') not in auth_box.OPS,'Обновите страницу для защищённого входа.')
+            if cookie and data.get('op') not in ('presence','connection','question','share_connection'):
+                proof=cookies[risk.COOKIE].value if risk.COOKIE in cookies else ''
+                if not risk.valid(db,cookie,proof,self.headers):
+                    cookie=''
             if data.get('op')=='sealed':
                 try:
                     data=auth_box.unwrap(data['jwe'],cookie)
                 except Exception:
                     raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
-            return run(db,data,cookie,self.headers.get('X-Real-IP','local'),self.headers.get('User-Agent',''))
+            ip=self.headers.get('X-Real-IP','local')
+            op=data.get('op')
+            check(op!='register','Регистрация доступна только по приглашению.')
+            if op=='tgregister':
+                check(OIDC and not PUBLIC_ONLY and oidc_login.BROWSER in cookies and not cookie)
+                throttle(db,'invite-register:'+ip,10,300)
+                result,key=invitations.register(sys.modules[__name__],db,cookies[oidc_login.BROWSER].value,data)
+            else:
+                result,key=run(db,data,cookie,ip,self.headers.get('User-Agent',''))
+            if key:
+                self.proof=risk.bind(db,key,self.headers)
+            return result,key
+
+    def session_headers(self,key):
+        age=900 if key else 0
+        for name,value in ((COOKIE,key),(risk.COOKIE,self.proof if key else '')):
+            self.send_header('Set-Cookie',f'{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={age}')
 
     def do_GET(self):
         path,_,query=self.path.partition('?')
@@ -381,9 +409,11 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(connect()) as db:
                     origin,key=oidc_login.finish(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),
                                                 query,cookies[oidc_login.BROWSER].value,previous)
-                    dest=origin+'/#account'
+                    if key:
+                        self.proof=risk.bind(db,key,self.headers)
+                    dest=origin+('/#account' if key else '/#join')
             except Exception:
-                pass
+                key=None
             finally:
                 oidc_login.SLOTS.release()
         self.send_response(303)
@@ -391,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('Cache-Control','no-store')
         if key:
-            self.send_header('Set-Cookie',f'{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=900')
+            self.session_headers(key)
             self.send_header('Set-Cookie',f'{oidc_login.BROWSER}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0')
         self.send_header('Content-Length','0')
         self.end_headers()
@@ -410,12 +440,12 @@ class Handler(BaseHTTPRequestHandler):
             cookie = cookies[COOKIE].value if COOKIE in cookies else ''
             if data.get('op')=='telegram_begin':
                 with closing(connect()) as db:
-                    url,browser=oidc_login.begin(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),data.get('origin'))
+                    url,browser=oidc_login.begin(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),data.get('origin'),data.get('invite'))
                     result={'url':url}
             elif data.get('op')=='status':
                 result = public_status(data)
             else:
-                result,key = self.account(data,cookie)
+                result,key = self.account(data,cookie,cookies)
             status = 200
         except Problem as exc:
             status,result = 400,{'error':str(exc)}
@@ -431,7 +461,7 @@ class Handler(BaseHTTPRequestHandler):
         if browser:
             self.send_header('Set-Cookie',f'{oidc_login.BROWSER}={browser}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300')
         if key is not None:
-            self.send_header('Set-Cookie',f'{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={900 if key else 0}')
+            self.session_headers(key)
         self.send_header('Content-Length',str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -445,6 +475,7 @@ class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
 if __name__=='__main__':
     OIDC=oidc_login.configured()
     init()
+    threading.Thread(target=risk.cleanup,args=(connect,),daemon=True).start()
     visits.start_cleanup(connect)
     health.start()
     PUBLIC_ONLY = sys.argv[1:] == ['--public-only']
