@@ -22,13 +22,14 @@ COMBINED = {
     "index.html": "087a89bd05df6d4f5a91f644dd3747d82cd6bef5dcf05f6b50f8d96babe1f28a",
 }
 BASE = {
+    "auth_box.py": "27b7d92ea41e38d2f84e995bd46562ed0342a717c5e6a2adfdcca86a1c13dde9",
     "delivery.py": "2b84b0afac0cdd92842d28ee1a6ea4342c6329b0735a08d53d9dff15da125bf6",
     "telegram_bot.py": "ab4966c175b6ac04b45df48a568774aeee32e7a67a11ffb1113286533857096d",
     "portal.py": "868e154534bb20bfde4eb547d75327f7aa6888bc61252e0ae33bd1d4ab3503b4",
     "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
     "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
 }
-PAGE = "c054dec5eacfb4e47a0cec091a5f1a582ac40b113682523f595d7a46ea00dcdb"
+PAGE = "d40206147ed69b64f2b71a04bee43fa6d8959652400861bf68a8dd3fc7794082"
 WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
 
 
@@ -137,6 +138,7 @@ def verify(page, enabled):
             ]
         )
     )
+    print("TELEGRAM_BOT_READY" if me.get("bot") else "TELEGRAM_BOT_PENDING")
     if me.get("telegram_login") is not enabled:
         raise ValueError("OIDC capability mismatch")
     if enabled:
@@ -149,7 +151,7 @@ def verify(page, enabled):
                 json.dumps({"op": "telegram_begin", "origin": origin}), origin + "/account/",
             ])
             check_redirect(json.loads(reply)["url"])
-            print("TELEGRAM_REDIRECT_OK", port, "https://lastvn.ru/auth/telegram/callback")
+            print("TELEGRAM_LOCAL_URL_OK", port, "https://lastvn.ru/auth/telegram/callback")
     if (
         enabled
         and subprocess.check_output(
@@ -327,6 +329,9 @@ def main():
                 sha,
                 PREVIOUS.get(name),
                 COMBINED.get(name),
+                {"portal.py":"582db2f585157c3b1c9379c8c820463f06d7e1e8d8003f91c21707f6145cbe55",
+                 "telegram_bot.py":"841cce71e43e324ca4866e4f2239af608bd5fe4a2ea86ac1fce67694dcc64050",
+                 "index.html":"c054dec5eacfb4e47a0cec091a5f1a582ac40b113682523f595d7a46ea00dcdb"}.get(name),
                 {"portal.py":"1df492ca6a7d0f2d6afffff0bc5edbd19c4bd069ccf239476a5e4d6227305a1c",
                  "index.html":"2ddc591675bed054d3bde224da191f95000669f3947bd04586a29c625fab465b"}.get(name),
                 {"portal.py": "8e43d267c7e9ab0c48a19144dfe48fae9d3eae16eabbd0731dc53167b11d16ac",

@@ -236,6 +236,9 @@ def run(db, form, cookie, ip, ua=''):
             out['subscription_unavailable']=True
         return out,None
     throttle(db,'ip:'+ip,100,300)
+    if op=='tglogin':
+        check(not me)
+        return tg.login(sys.modules[__name__],db,form,ip)
     if op in ('tgregister','tgbind','tgunlock'):
         return tg.verify(sys.modules[__name__],db,form,me,sid,ip)
     if op=='question':

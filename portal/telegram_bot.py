@@ -50,13 +50,28 @@ def secret(code):
     return hmac.new(token.encode(),code.encode(),hashlib.sha256).hexdigest()
 
 
-def issue(a,db,uid):
+def issue(a,db,uid,purpose=""):
     a.throttle(db,'tg-issue:'+str(uid),5,300)
     code = secrets.token_hex(6).upper()
     with db:
         db.execute('DELETE FROM tg_codes WHERE expires<=?',(time.time(),))
-        db.execute('INSERT OR REPLACE INTO tg_codes VALUES(?,?,?)',(uid,secret(code),int(time.time())+300))
+        db.execute('INSERT OR REPLACE INTO tg_codes VALUES(?,?,?)',(uid,secret(purpose+code),int(time.time())+300))
     return code
+
+
+def login(a,db,form,ip):
+    a.check(token and username and not a.PUBLIC_ONLY)
+    a.throttle(db,'tg-login:'+ip,8,300)
+    a.throttle(db,'tg-login-global',100,300)
+    code=form.get('code','').strip().upper()
+    a.check(re.fullmatch('[0-9A-F]{12}',code),a.EXPIRED)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute('SELECT name,uid FROM tg_codes JOIN telegram USING(uid) JOIN users USING(name) '
+                       'WHERE secret=? AND expires>?',(secret('login:'+code),time.time())).fetchone()
+        a.check(row,a.EXPIRED)
+        db.execute('DELETE FROM tg_codes WHERE uid=?',(row['uid'],))
+        return a.session(db,row['name'])
 
 
 def linked(db,name):
@@ -151,6 +166,17 @@ def handle(a,db,update):
 
 
 def dispatch(a,db,uid,action,cb,msg):
+    if not cb and action in ('/start login','/login'):
+        if not db.execute('SELECT 1 FROM telegram JOIN users USING(name) WHERE uid=?',(uid,)).fetchone():
+            text='Telegram не привязан. Войдите по паролю на lastvn.ru и привяжите Telegram в кабинете.'
+        else:
+            try:
+                code=issue(a,db,uid,'login:')
+                text=f'Код входа в LastVN: {code}\nДействует 5 минут. Введите только на https://lastvn.ru. Никому не передавайте код.'
+            except a.Problem:
+                text='Слишком много попыток. Попробуйте через 5 минут.'
+        call(token,'sendMessage',chat_id=uid,text=text,protect_content=True,disable_web_page_preview=True)
+        return
     if invitations.handle(a,db,uid,action,cb):
         return
     if action=='/logout_all' or (cb and action=='logout_all'):

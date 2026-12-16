@@ -26,6 +26,23 @@ class Login(unittest.TestCase):
         self.provider = Telegram("123456", "fixture")
         self.provider.verify = Mock(return_value=("sub", 123, "untrusted"))
 
+    def test_bot_login_separation_and_replay(self):
+        import re
+        bot=app.tg
+        with patch.multiple(bot,username="fixture_bot",token="fixture"),patch.object(bot,"call") as call:
+            msg=dict(chat=dict(type="private",id=123),text="/start login")
+            msg["from"]=dict(id=123)
+            bot.handle(app,self.db,dict(message=msg))
+            code=re.search(r"[A-F0-9]{12}",call.call_args.kwargs["text"])[0]
+            args=(app,self.db,dict(code=code),"test")
+            self.assertFalse(self.db.execute("SELECT 1 FROM tg_codes WHERE secret=?",(bot.secret(code),)).fetchone())
+            result,key=bot.login(*args)
+            self.assertTrue(key)
+            self.assertFalse(self.db.execute("SELECT 1 FROM tg_admin").fetchone())
+            self.assertRaises(app.Problem,bot.login,*args)
+            plain=bot.issue(app,self.db,123)
+            self.assertRaises(app.Problem,bot.login,app,self.db,dict(code=plain),"test")
+
     def start(self):
         url, self.browser = tg.begin(
             app, self.db, self.provider, "local", tg.ORIGINS[1]

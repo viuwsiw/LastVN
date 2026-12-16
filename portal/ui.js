@@ -1,7 +1,7 @@
 const modal=document.querySelector('#panel'), box=modal.querySelector('form'), enter=document.querySelector('#enter');
 let invitation="",telegramLogin=false, data={}, user=null, bot='', timer, expiresAt=0;
-function telegramLink(){
- return '<a class="pill" href="https://t.me/'+bot+'?start=verify" target="_blank" rel="noopener noreferrer">Открыть @'+bot+' ↗</a>'
+function telegramLink(action='verify'){
+ return '<a class="pill" href="https://t.me/'+bot+'?start='+action+'" target="_blank" rel="noopener noreferrer">Открыть @'+bot+' ↗</a>'
 }
 async function live(el){
  if(!el.isConnected)return;
@@ -44,7 +44,7 @@ async function requestForm(form){
  if(!window.isSecureContext||location.protocol!=='https:')throw Error('Откройте сайт через HTTPS.');
  const message=['question','connection','share_connection','presence','admin','visits','status'].includes(form.op)
   ?'Сервис временно недоступен.':'Сервис авторизации не отвечает';
- if(['register','activate','login','bind','change','reset','tgregister','tgbind','tgunlock'].includes(form.op)){
+ if(['register','activate','login','bind','change','reset','tgregister','tglogin','tgbind','tgunlock'].includes(form.op)){
   try{form=await seal(form)}catch{throw Error(message)}
  }
  const read=['session','status','admin','me','connection'].includes(form.op);
@@ -80,6 +80,7 @@ const labels={
  verify:['Проверьте почту','Код действует 10 минут. Проверьте также папку «Спам».'],
  change:['Смена пароля','Используйте не менее 10 символов.'],
  tgregister:['Создать аккаунт','Telegram подтверждён. Подписку подключит администратор.'],
+ tglogin:['Вход через Telegram','Откройте бота с привязанного аккаунта и нажмите «Запустить» или отправьте /login. Вернитесь сюда и введите код.'],
  tgbind:['Привязать Telegram','Получите код в личном чате с ботом и подтвердите привязку паролем кабинета.'],
  tgunlock:['Вход в мониторинг','Получите новый код в Telegram. Доступ действует до конца текущего сеанса.'],
  visits:['Журнал подключений','Данные, которыми поделились посетители. Храним до 7 дней, максимум 1000 записей.'],
@@ -130,12 +131,15 @@ function show(s,msg=''){
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
-  fields=jump('telegramLogin','Войти через Telegram')+'<div class="divider">или</div>'+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти по паролю';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+  fields=jump(bot?'tglogin':'telegramLogin','Войти через Telegram')+'<div class="divider">или</div>'+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти по паролю';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
  }else if(s==='register'){
   if(invitation)intro='Подтвердите приглашение через свой аккаунт Telegram.';
   links=(invitation?jump('telegramLogin','Подтвердить через Telegram'):'')+jump('login','Войти')
  }else if(s==='tgregister'){
   fields=loginField+'<label>Почта для восстановления · необязательно<input name="recovery" type="email" autocomplete="email" maxlength="254"></label>'+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Создать аккаунт';intro+=' Если укажете почту, отправим код подтверждения.';links=jump('login','Войти')
+ }else if(s==='tglogin'){
+  fields=telegramLink('login')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
+  ok='Войти';links=jump('login','Назад')
  }else if(['tgbind','tgunlock'].includes(s)){
   fields=telegramLink()+(s==='tgbind'?passwordField:'')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
   ok='Подтвердить';links=jump('profile','Назад')

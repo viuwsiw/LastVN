@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-OPS = frozenset(('register','activate','login','bind','change','reset','tgregister','tgbind','tgunlock'))
+OPS = frozenset(('register','activate','login','bind','change','reset','tgregister','tglogin','tgbind','tgunlock'))
 _private = rsa.generate_private_key(public_exponent=65537,key_size=3072)
 _public = base64.b64encode(_private.public_key().public_bytes(
     serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).decode('ascii')

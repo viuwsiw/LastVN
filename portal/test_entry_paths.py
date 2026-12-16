@@ -236,6 +236,22 @@ def run(tmp, nginx, haproxy, xray):
                 p.locator("#user").wait_for()
                 p.locator("[data-go=logout]").click()
                 p.wait_for_url("**/#top")
+                portal.tg.username,portal.tg.token="fixture_bot","fixture"
+                try:
+                    with closing(portal.connect()) as db:
+                        code=portal.tg.issue(portal,db,123,"login:")
+                    p.locator("#enter").click()
+                    p.locator("[data-go=tglogin]").click()
+                    assert p.locator("#panel a[href*='start=login']").count()==1
+                    p.locator("#panel input[name=code]").fill(code)
+                    p.locator("#panel button[type=submit]").click()
+                    p.locator("#user").wait_for()
+                    assert "fixture" in p.locator("#user").inner_text()
+                    p.locator("[data-go=logout]").click()
+                    p.wait_for_url("**/#top")
+                    print(mode,"BOT_CODE_OK")
+                finally:
+                    portal.tg.username=portal.tg.token=""
                 if mode in ("front","direct-19443","xray","xray-19443"):
                     def provider(route):
                         q=parse_qs(urlsplit(route.request.url).query)
