@@ -35,6 +35,7 @@ def main(tmp):
     failures=[]
     def route(r):
         if r.request.url==a.HOST+'/account/':
+            a.SNAP.touch()  # Simulate the periodic LastVN data service heartbeat.
             packet=json.loads(r.request.post_data_buffer)
             assert packet['op'] not in a.auth_box.OPS
             assert b'test-password' not in r.request.post_data_buffer
@@ -218,6 +219,22 @@ def main(tmp):
         p.locator('#sub').wait_for()
         go('logout')
         p.wait_for_url('**/#top')
+        p.locator('#enter').click()
+        submit(login='ABC@example.org',password='test-password')
+        p.locator('#sub').wait_for()
+        p.once('dialog',lambda dialog:dialog.accept())
+        go('logout_all')
+        p.wait_for_url('**/#top')
+        assert not any(c['name']==a.COOKIE for c in p.context.cookies())
+        p.locator('#enter').click()
+        submit(login='demo',password='test-password')
+        p.locator('#sub').wait_for()
+        with a.connect() as db:
+            a.revoke_sessions(db,'demo')
+        p.evaluate("window.dispatchEvent(new Event('pageshow'))")
+        p.get_by_text('Сеанс завершён. Войдите заново.',exact=True).wait_for()
+        assert p.locator('#sub').count()==0
+        p.goto(a.HOST+'/#top')
         a.SNAP.write_text(a.SNAP.read_text().replace('demo','mama_test'))
         p.locator('#enter').click()
         submit(login='mama_test',password='1111')

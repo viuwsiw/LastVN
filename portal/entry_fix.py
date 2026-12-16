@@ -12,7 +12,7 @@ import webfix
 CURRENT='d7674b96c8bb39ce1e0adf228add1cf3d49d0c574b16d4e4777bbc8ee9dfa660'
 PREVIOUS='a8688022fd6d05a417ffa6b3264cadadec432a34c1d9ccf946dc020254c0cc6d'
 
-NEW='7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280'
+NEW='087a89bd05df6d4f5a91f644dd3747d82cd6bef5dcf05f6b50f8d96babe1f28a'
 
 def verify(expected):
     for port in (443,19443):
@@ -51,6 +51,8 @@ def main():
         return
     if os.geteuid() or not Path('/etc/lastvn-central-de').is_file():
         sys.exit('DE_REQUIRED')
+    if sys.argv[1]=='apply' and not (Path('/opt/lastvn-portal/portal.py').read_bytes()==(source/'portal.py').read_bytes()):
+        sys.exit('Use login_fix.py apply to update the backend and site together')
     webfix.BASES={CURRENT,PREVIOUS}
     webfix.BACKUP=Path('/root/lastvn-before-quiet-status.html')
     webfix.verify=verify

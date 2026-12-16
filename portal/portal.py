@@ -72,11 +72,18 @@ def init():
         CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, salt BLOB, pw BLOB,
           mail TEXT UNIQUE, binding TEXT);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, name TEXT, expires INTEGER);
-        DELETE FROM sessions WHERE expires>CAST(strftime('%s','now') AS INTEGER)+900;
         CREATE TABLE IF NOT EXISTS challenges(id TEXT PRIMARY KEY, purpose TEXT, name TEXT,
           mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
         CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
-        '''+tg.schema+visits.SCHEMA+oidc_login.SCHEMA)
+        '''+tg.schema+visits.SCHEMA+oidc_login.SCHEMA+'''
+        CREATE TRIGGER IF NOT EXISTS session_cleanup AFTER DELETE ON sessions
+        BEGIN
+          DELETE FROM tg_admin WHERE sid=OLD.id;
+          DELETE FROM challenges WHERE scope=OLD.id AND purpose='bind';
+        END;
+        DELETE FROM sessions WHERE expires>CAST(strftime('%s','now') AS INTEGER)+900;
+        DELETE FROM tg_admin WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE id=tg_admin.sid);
+        ''')
 
 
 def catalog():
@@ -123,6 +130,12 @@ def session(db, name):
     return {'screen':'profile'},key
 
 
+def revoke_sessions(db,name):
+    # Caller holds the transaction that verified ownership.
+    db.execute('DELETE FROM sessions WHERE name=?',(name,))
+    db.execute('DELETE FROM tg_codes WHERE uid IN (SELECT uid FROM telegram WHERE name=?)',(name,))
+
+
 def dashboard():
     return monitor.report(catalog(),health.snapshot())
 
@@ -159,6 +172,9 @@ def run(db, form, cookie, ip, ua=''):
     if op=='auth_key':
         throttle(db,'auth-key:'+ip,60,60)
         return auth_box.issue(cookie),None
+    if op=='session':
+        row=db.execute('SELECT expires FROM sessions WHERE id=?',(digest(cookie),)).fetchone()
+        return {'remaining':max(0,row[0]-time.time()) if row else 0,'generation':digest('view:'+cookie) if row else ''},None
     if op=='presence':
         visits.presence(db,form.get('browser',''),check)
         return {'ok':True},None
@@ -174,7 +190,14 @@ def run(db, form, cookie, ip, ua=''):
     with db:
         for table in ('sessions','challenges'):
             db.execute(f'DELETE FROM {table} WHERE expires<=?',(now,))
-    me = db.execute('SELECT users.* FROM sessions JOIN users USING(name) WHERE id=?',(sid,)).fetchone()
+    me = db.execute('SELECT users.*,sessions.expires FROM sessions JOIN users USING(name) WHERE id=? AND expires>?',(sid,time.time())).fetchone()
+    if op=='logout_all':
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            current=db.execute('SELECT name FROM sessions WHERE id=? AND expires>?',(sid,time.time())).fetchone()
+            check(current,'Войдите заново.')
+            revoke_sessions(db,current['name'])
+        return {'screen':'login'},''
     if op in ('admin','visits'):
         row = db.execute('SELECT uid FROM tg_admin WHERE sid=? AND expires>?',(sid,time.time())).fetchone()
         check(me and me['name']==tg.ADMIN and row and tg.authorized(sys.modules[__name__],db,row[0]),
@@ -189,15 +212,20 @@ def run(db, form, cookie, ip, ua=''):
     if op=='me':
         if not me:
             return {'screen':'login','bot':tg.username,'telegram_login':bool(OIDC)},None
-        item = catalog().get(me['name'])
-        out = dict(screen='profile',login=me['name'],email=me['mail'],bot=tg.username,
+        out = dict(screen='profile',generation=digest('view:'+cookie),remaining=max(0,me['expires']-time.time()),login=me['name'],email=me['mail'],bot=tg.username,
                    telegram=bool(tg.linked(db,me['name'])))
-        if me['name']==tg.ADMIN and tg.authorized(sys.modules[__name__],db,tg.owner()):
-            out['admin'] = bool(db.execute('SELECT 1 FROM tg_admin WHERE sid=? AND uid=? AND expires>?',
-                                           (sid,tg.owner(),time.time())).fetchone())
-        if item and digest(item['token'])==me['binding'] and item['active']:
-            out.update(url=SUB+item['token'],used=item['used'],uploaded=item['uploaded'],
-                       quota=item['quota'],rate=item['rate'])
+        # Authentication and session revocation remain available during a data outage.
+        try:
+            item = catalog().get(me['name'])
+            if me['name']==tg.ADMIN and tg.authorized(sys.modules[__name__],db,tg.owner()):
+                out['admin'] = bool(db.execute('SELECT 1 FROM tg_admin WHERE sid=? AND uid=? AND expires>?',
+                                               (sid,tg.owner(),time.time())).fetchone())
+            if item and digest(item['token'])==me['binding'] and item['active']:
+                out.update(url=SUB+item['token'],used=item['used'],uploaded=item['uploaded'],
+                           quota=item['quota'],rate=item['rate'])
+        except (Problem,OSError,ValueError,TypeError,KeyError,AttributeError):
+            out.pop('admin',None)
+            out['subscription_unavailable']=True
         return out,None
     throttle(db,'ip:'+ip,100,300)
     if op in ('tgregister','tgbind','tgunlock'):
@@ -223,16 +251,27 @@ def run(db, form, cookie, ip, ua=''):
     if op in ('bind','change'):
         check(me,'Войдите заново.')
         name = me['name']
-    check(LOGIN.fullmatch(name),'Логин — латинские буквы, цифры, точка, дефис или подчёркивание.')
-    user = db.execute('SELECT * FROM users WHERE name=?',(name,)).fetchone()
+    by_email=op=='login' and '@' in name
+    if by_email:
+        check(len(name)<=254)
+        name=name.lower()
+    else:
+        check(LOGIN.fullmatch(name),'Логин — латинские буквы, цифры, точка, дефис или подчёркивание.')
+    if by_email:
+        user=db.execute('SELECT * FROM users WHERE mail=?',(name,)).fetchone()
+        if user:
+            name=user['name']
+    else:
+        user = db.execute('SELECT * FROM users WHERE name=?',(name,)).fetchone()
     if op in ('login','activate','change'):
         throttle(db,'password:'+name,10,300)
         if op=='login':
-            if pw=='1111' and not user:
+            if pw=='1111' and not user and not by_email:
                 return {'screen':'activate'},None
             actual = password(pw,user['salt'] if user else bytes(16))
             check(user and hmac.compare_digest(actual,user['pw']))
             with db:
+                db.execute('BEGIN IMMEDIATE')
                 check(db.execute('SELECT 1 FROM users WHERE name=? AND pw=?',(name,actual)).fetchone())
                 db.execute("DELETE FROM sessions WHERE id=?",(sid,))
                 return session(db,name)
@@ -248,9 +287,11 @@ def run(db, form, cookie, ip, ua=''):
             if op=='activate':
                 db.execute('INSERT INTO users VALUES(?,?,?,NULL,?)',(name,salt,hashed,digest(item['token'])))
             else:
+                db.execute('BEGIN IMMEDIATE')
+                check(db.execute('SELECT 1 FROM sessions WHERE id=? AND name=? AND expires>?',(sid,name,time.time())).fetchone())
                 check(db.execute('UPDATE users SET salt=?,pw=? WHERE name=? AND pw=?',
                                  (salt,hashed,name,user['pw'])).rowcount)
-            db.execute('DELETE FROM sessions WHERE name=?',(name,))
+            revoke_sessions(db,name)
             db.execute('DELETE FROM challenges WHERE name=?',(name,))
             result,key = session(db,name)
             return ({'screen':'offer'} if op=='activate' else result),key
@@ -300,12 +341,13 @@ def run(db, form, cookie, ip, ua=''):
         if op=='register':
             db.execute('INSERT INTO users VALUES(?,?,?,?,NULL)',(name,salt,hashed,mail))
         elif op=='bind':
+            check(db.execute('SELECT 1 FROM sessions WHERE id=? AND name=? AND expires>?',(sid,name,time.time())).fetchone())
             check(db.execute('UPDATE users SET mail=? WHERE name=? AND mail IS NULL AND pw=?',
                              (mail,name,user['pw'])).rowcount)
             return {'screen':'profile'},None
         else:
             check(db.execute('UPDATE users SET salt=?,pw=? WHERE name=? AND mail=?',(salt,hashed,name,mail)).rowcount)
-            db.execute('DELETE FROM sessions WHERE name=?',(name,))
+            revoke_sessions(db,name)
             db.execute('DELETE FROM challenges WHERE name=?',(name,))
             return {'screen':'login','message':'Пароль изменён. Войдите заново.'},''
         return session(db,name)

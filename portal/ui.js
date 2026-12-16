@@ -46,7 +46,7 @@ async function requestForm(form){
  if(['register','activate','login','bind','change','reset','tgregister','tgbind','tgunlock'].includes(form.op)){
   try{form=await seal(form)}catch{throw Error(message)}
  }
- const read=['status','admin','me','connection'].includes(form.op);
+ const read=['session','status','admin','me','connection'].includes(form.op);
  const controller=new AbortController();
  const timeout=setTimeout(()=>controller.abort(),read?8000:35000);
  try{
@@ -79,7 +79,7 @@ const labels={
  change:['Смена пароля','Используйте не менее 10 символов.'],
  tgregister:['Через Telegram','Откройте бота, нажмите «Старт» или «Получить код». Подписку подключает администратор.'],
  tgbind:['Привязать Telegram','Получите код в личном чате с ботом и подтвердите привязку паролем кабинета.'],
- tgunlock:['Вход в мониторинг','Получите новый код в Telegram. Доступ откроется на один час.'],
+ tgunlock:['Вход в мониторинг','Получите новый код в Telegram. Доступ действует до конца текущего сеанса.'],
  visits:['Журнал подключений','Данные, которыми поделились посетители. Храним до 7 дней, максимум 1000 записей.'],
  admin:['Обзор сервера','DE · Автообновление каждые 5 секунд'],
  profile:['Моя подписка','']
@@ -97,7 +97,7 @@ function show(s,msg=''){
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
-  fields=loginField+passwordField;ok='Войти';links=(telegramLogin?jump('telegramLogin','Войти через Telegram'):'')+jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+  fields=field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти';links=(telegramLogin?jump('telegramLogin','Войти через Telegram'):'')+jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
  }else if(s==='register'){
   fields=emailField+loginField+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Получить код';links=(bot?jump('tgregister','Без почты · Через Telegram'):'')+jump('login','Уже есть подписка? Войти')
  }else if(['tgregister','tgbind','tgunlock'].includes(s)){
@@ -123,8 +123,9 @@ function show(s,msg=''){
   if(user.admin!==undefined)fields+='<button class="pill" type="button" data-go="'+(user.admin?'admin':'tgunlock')+'">Обзор сервера →</button>';
   if(user.url){
    fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',Number.isFinite(user.rate)&&user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
-  }else fields+='<p class="no-plan">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram</a>';
-  links=(bot&&!user.telegram?jump('tgbind','Привязать Telegram'):'')+(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')
+  }else if(user.subscription_unavailable)fields+='<p>Данные подписки временно недоступны.</p>'+jump('profile','Обновить данные');
+  else fields+='<p class="no-plan">Нет активной подписки. Напишите администратору для подключения.</p><a href="https://t.me/iuanvl" class="pill">Написать в Telegram</a>';
+  links=(bot&&!user.telegram?jump('tgbind','Привязать Telegram'):'')+(!user.email?jump('bind','Привязать почту'):'')+jump('change','Изменить пароль')+jump('logout','Выйти')+jump('logout_all','Завершить все сеансы на сайте')
  }
  box.innerHTML='<h2>'+title+'</h2><p>'+intro+'</p>'+fields+'<p role="status"></p>'+(ok?'<button class="pill" type="submit">'+ok+'</button>':'')+links;
  if(s==='verify'){
@@ -172,13 +173,45 @@ function show(s,msg=''){
   }catch(err){box.querySelector('[role=status]').textContent=err.message}finally{button.disabled=false;button.textContent=original}
  }
 }
+let sessionTimer, sessionDeadline=0, validating=false;
+function clearProfile(){
+ clearTimeout(sessionTimer);clearTimeout(timer);
+ user=null;data={};sessionDeadline=0;box.replaceChildren();box.onsubmit=null
+}
+function expired(){
+ clearProfile();
+ if(location.hash==='#account')show('login','Сеанс завершён. Войдите заново.')
+}
+function armDeadline(remaining,started){
+ clearTimeout(sessionTimer);
+ sessionDeadline=started+remaining*1000;
+ sessionTimer=setTimeout(expired,Math.max(0,sessionDeadline-Date.now()))
+}
+async function validateSession(){
+ if(!user||validating||document.hidden)return;
+ const previous=user, started=Date.now();
+ if(started>=sessionDeadline)return expired();
+ validating=true;
+ try{
+  const result=await api({op:'session'});
+  if(previous!==user)return;
+  if(!result.remaining||result.generation!==previous.generation)return expired();
+  if(started+result.remaining*1000<sessionDeadline)armDeadline(result.remaining,started)
+ }catch{/* Local expiry still applies while offline. */}finally{validating=false}
+}
+setInterval(validateSession,15000);
+document.addEventListener('visibilitychange',validateSession);
+window.addEventListener('pageshow',validateSession);
 async function refresh(){
+ const started=Date.now();
  const r=await api({op:'me'});
  if(r.url&&!/^https:\/\/(?:92-243-74-67\.sslip\.io|lastvn\.ru)(?::19443)?\/sub\/[a-f0-9]{32}$/.test(r.url))
   throw Error('Неверный адрес подписки.');
  bot=/^[a-zA-Z0-9_]{5,32}$/.test(r.bot||'')?r.bot:'';
  telegramLogin=r.telegram_login===true&&location.hostname==='lastvn.ru';
  user=r.login?r:null;
+ clearTimeout(sessionTimer);
+ if(user)armDeadline(r.remaining,started);
  enter.textContent='Личный кабинет'
 }
 async function openPage(s){
@@ -242,7 +275,10 @@ modal.onclick=async e=>{
    catch{const input=document.createElement('input');input.readOnly=true;input.value=user.url;input.setAttribute('aria-label','Ссылка для ручного копирования');e.target.replaceWith(input);input.select()}
    return
   }
-  if(dest==='logout'){await api({op:'logout'});user=null;location.hash='top';return}
+  if(dest==='logout'||dest==='logout_all'){
+   if(dest==='logout_all'&&!confirm('Выйти из кабинета на всех устройствах? VPN продолжит работать.'))return;
+   await api({op:dest});clearProfile();location.hash='top';return
+  }
   data={};openPage(dest)
  }catch(err){box.querySelector('[role=status]').textContent=err.message}
 };

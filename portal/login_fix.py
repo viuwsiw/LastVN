@@ -11,12 +11,17 @@ APP = Path("/opt/lastvn-portal")
 NG = Path("/etc/nginx/conf.d/lastvn-domain.conf")
 SECRET = Path("/etc/lastvn-portal-oidc.json")
 UNIT = Path("/etc/systemd/system/lastvn-portal.service.d/zz-oidc.conf")
+PREVIOUS = {
+    "portal.py": "33fe49c3d16a90432303f1040ce825b622fb5dac247d61ba2e18c3e57ff00b32",
+    "index.html": "9522752c3c18db9fc9fea9d7daa959b3f0516be7cb241232b3ce4f2df23e7ce4",
+}
 BASE = {
+    "telegram_bot.py": "ab4966c175b6ac04b45df48a568774aeee32e7a67a11ffb1113286533857096d",
     "portal.py": "868e154534bb20bfde4eb547d75327f7aa6888bc61252e0ae33bd1d4ab3503b4",
     "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
     "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
 }
-PAGE = "9522752c3c18db9fc9fea9d7daa959b3f0516be7cb241232b3ce4f2df23e7ce4"
+PAGE = "087a89bd05df6d4f5a91f644dd3747d82cd6bef5dcf05f6b50f8d96babe1f28a"
 WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
 
 
@@ -186,7 +191,10 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for name, sha in BASE.items():
             current = (APP / name).read_bytes()
-            if current != files[APP / name] and digest(current) != sha:
+            if current != files[APP / name] and digest(current) not in (
+                sha,
+                PREVIOUS.get(name),
+            ):
                 sys.exit("VERSION_MISMATCH " + name)
         client = input(
             "Telegram Web Login Client ID (Enter = keep existing or skip): "

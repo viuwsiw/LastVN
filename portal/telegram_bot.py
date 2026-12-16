@@ -107,7 +107,7 @@ def verify(a,db,form,me,sid,ip):
         if name==ADMIN or op=='tgunlock':
             a.check(name==ADMIN and authorized(a,db,uid))
             db.execute('DELETE FROM tg_admin WHERE expires<=?',(time.time(),))
-            db.execute('INSERT OR REPLACE INTO tg_admin VALUES(?,?,?)',(sid,uid,int(time.time())+3600))
+            db.execute('INSERT OR REPLACE INTO tg_admin SELECT id,?,expires FROM sessions WHERE id=?',(uid,sid))
         db.execute('DELETE FROM tg_codes WHERE uid=?',(uid,))
         return a.session(db,name) if signup else ({'screen':'profile'},None)
 
@@ -150,7 +150,17 @@ def handle(a,db,update):
 
 
 def dispatch(a,db,uid,action,cb,msg):
+    if action=='/logout_all' or (cb and action=='logout_all'):
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            linked_user=db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone()
+            if linked_user:
+                a.revoke_sessions(db,linked_user[0])
+        text='Все сеансы на сайте завершены. VPN продолжает работать.' if linked_user else 'Сначала привяжите Telegram в личном кабинете.'
+        call(token,'sendMessage',chat_id=uid,text=text)
+        return
     admin = False
+    linked_name = None
     buttons = [[('Получить код','code'),('Мой ID','/id')]]
     text = 'LastVN · Подтверждение аккаунта\nПолучите код и введите его в личном кабинете.'
     try:
@@ -182,6 +192,8 @@ def dispatch(a,db,uid,action,cb,msg):
             text = 'Telegram привязан · '+linked_name[0]
     except a.Problem as exc:
         text = str(exc)
+    if admin or linked_name:
+        buttons.append([('Выйти на всех устройствах на сайте','logout_all')])
     keyboard = [[dict(text=t,callback_data=v) for t,v in row] for row in buttons]
     markup = dict(inline_keyboard=keyboard)
     if cb and action in ('live','nodes','counts') and admin and msg.get('message_id'):

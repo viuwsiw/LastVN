@@ -170,6 +170,62 @@ class Tests(unittest.TestCase):
         self.assertEqual(a.monitor.qos(text,101),dict(active=1,connected=1,connections=12))
         self.assertEqual(a.monitor.qos(text,121),{})
 
+    def test_missing_subscription_snapshot(self):
+        self.begin()
+        a.SNAP.unlink()
+        profile=self.api('me')
+        self.assertEqual(profile['login'],'old')
+        self.assertTrue(profile['subscription_unavailable'])
+        self.assertNotIn('url',profile)
+        self.assertNotIn('admin',profile)
+        self.api('logout_all')
+        self.assertEqual(self.api('me')['screen'],'login')
+
+    def test_login_mail(self):
+        self.begin()
+        with self.db:
+            self.db.execute('UPDATE users SET mail=? WHERE name=?',(self.mail,'old'))
+        self.api('logout')
+        for address in ['other@example.org',self.mail]:
+            with self.assertRaisesRegex(a.Problem,a.DENIED):
+                self.api('login',login=address,password='incorrect')
+        self.api('login',login='  '+self.mail.upper()+' ',password=self.pw)
+        self.assertEqual(self.api('me')['login'],'old')
+        self.assertFalse(self.sent)
+
+    def test_all_sessions(self):
+        self.begin()
+        first=self.sid
+        with self.db:
+            self.db.execute("INSERT INTO users VALUES('separate',NULL,NULL,NULL,NULL)")
+            _,other=a.session(self.db,'separate')
+            self.db.execute('INSERT INTO tg_admin VALUES(?,?,?)',(a.digest(first),123,9999999999))
+        self.sid=''
+        self.assertRaises(a.Problem,self.api,'logout_all',login='old')
+        self.api('login',login='old',password=self.pw)
+        second=self.sid
+        self.api('logout_all',login='separate')
+        for self.sid in (first,second):
+            self.assertEqual(self.api('session')['remaining'],0)
+            self.assertEqual(self.api('me')['screen'],'login')
+        self.assertFalse(self.db.execute('SELECT 1 FROM tg_admin').fetchone())
+        self.sid=other
+        self.assertGreater(self.api('session')['remaining'],0)
+
+    def test_bot_logout(self):
+        self.begin()
+        with self.db:
+            self.db.execute("INSERT INTO telegram VALUES('old',456)")
+        with patch.object(a.tg,'call') as call:
+            msg={'from':{'id':456},'chat':{'type':'group','id':456},'text':'/logout_all'}
+            a.tg.handle(a,self.db,dict(message=msg))
+            call.assert_not_called()
+            self.assertGreater(self.api('session')['remaining'],0)
+            msg['chat']['type']='private'
+            a.tg.handle(a,self.db,dict(message=msg))
+            self.assertEqual(self.api('session')['remaining'],0)
+            self.assertIn('завершены',call.call_args.kwargs['text'])
+
     def test_existing(self):
         self.assertEqual(self.api('login',login='old',password='1111')['screen'],'activate')
         self.assertEqual(self.api('me')['screen'],'login')
