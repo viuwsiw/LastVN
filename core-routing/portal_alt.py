@@ -136,7 +136,7 @@ def website(path, body):
     return json.dumps(cfg, ensure_ascii=False, indent=2).encode()
 
 
-def stage(mode, *, transform=candidate, backup=None):
+def stage(mode, *, transform=candidate, backup=None, expected=None):
     directory = backup or BACK
     undo = mode == "rollback"
     old, new = {}, {}
@@ -154,15 +154,26 @@ def stage(mode, *, transform=candidate, backup=None):
         ):
             raise ValueError("Unsafe input")
         old[p] = p.read_bytes()
+    if expected is not None and old != expected:
+        raise RuntimeError("Concurrent update")
+    archive = None
     if directory.exists():
         before = {p: (directory / p.name).read_bytes() for p in old}
         after = {p: transform(p, before[p]) for p in old}
-        if old != after:
+        if old == after:
+            if not undo:
+                print("ALT_ALREADY_STAGED")
+                return True
+            new = before
+        elif mode == "stage" and transform is website and expected is not None:
+            # Only web-apply may rebase. Never replay a stale snapshot on rollback.
+            new = {p: transform(p, old[p]) for p in old}
+            if new == old:
+                print("WEB_RULES_PRESENT_NO_RESTART")
+                return False
+            archive = directory.with_name(directory.name + ".previous." + os.urandom(8).hex())
+        else:
             raise ValueError("Files changed since staging")
-        if not undo:
-            print("ALT_ALREADY_STAGED")
-            return
-        new = before
     elif undo:
         raise ValueError("Missing backup")
     else:
@@ -178,7 +189,17 @@ def stage(mode, *, transform=candidate, backup=None):
         with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
             for p in old:
                 (Path(tmp) / p.name).write_bytes(old[p])
-            Path(tmp).rename(directory)
+            if any(p.read_bytes() != old[p] for p in old):
+                raise RuntimeError("Concurrent update")
+            if archive:
+                directory.rename(archive)
+                print("WEB_BACKUP_ARCHIVED", archive, flush=True)
+            try:
+                Path(tmp).rename(directory)
+            except BaseException:
+                if archive and not directory.exists():
+                    archive.rename(directory)
+                raise
     written = []
     try:
         for p in old:
@@ -200,6 +221,7 @@ def stage(mode, *, transform=candidate, backup=None):
     if undo:
         directory.rename(str(directory) + ".restored." + os.urandom(6).hex())
     print("ALT_FILES_RESTORED" if undo else "ALT_STAGED_NO_RESTART")
+    return True
 
 
 WEB_BACKUP = Path("/root/lastvn-web-exception")
@@ -231,8 +253,10 @@ def apply_web():
     # Keep a staged update retryable if the previous run stopped before activation.
     marker = WEB_BACKUP / ".activated"
     changed = False
+    snapshot = {}
     for path in route.FILES:
         before = path.read_bytes()
+        snapshot[path] = before
         after = website(path, before)
         if path != route.GEN:
             for inbound in json.loads(after)["inbounds"]:
@@ -248,8 +272,8 @@ def apply_web():
         return
     if not all(route.de.ready(p) for p in route.de.UNITS):
         raise RuntimeError("Services not ready, no changes")
-    stage("stage", transform=website, backup=WEB_BACKUP)
-    activate()
+    if stage("stage", transform=website, backup=WEB_BACKUP, expected=snapshot):
+        activate()
 
 
 if __name__ == "__main__":

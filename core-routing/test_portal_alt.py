@@ -153,3 +153,52 @@ class TestPortalAlt(TestCase):
                 f.write_text(json.dumps(cfg))
                 self.assertRaises(ValueError,a.apply_web)
                 activate.assert_not_called()
+
+    def test_rebase_preserves_live_accounts_and_strict_rollback(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            f = root / 'main'
+            backup = root / 'backup'
+            backup.mkdir(mode=0o700)
+            c = fixture()
+            c['inbounds'] = []
+            initial = json.dumps(c).encode()
+            (backup / f.name).write_bytes(initial)
+            c['routing']['rules'][0]['user'].append('added')
+            live = json.dumps(c).encode()
+            f.write_bytes(live)
+            stat = Path.stat
+
+            def owned(p, *args, **kwargs):
+                info = stat(p, *args, **kwargs)
+                if p in (f, backup):
+                    values = list(info)
+                    values[4] = 0
+                    return os.stat_result(values)
+                return info
+
+            with (
+                patch.object(Path,'stat',owned),
+                patch.object(a,'WEB_BACKUP',backup),
+                patch.object(r,'FILES',(f,)),
+                patch.object(r,'write',side_effect=Path.write_bytes),
+                patch.object(r.de,'ready',return_value=True),
+                patch.object(r.de,'restart') as restart,
+                patch.object(a,'validate'),
+                patch.object(r,'probe') as probe,
+            ):
+                options = dict(backup=backup,transform=a.website)
+                self.assertRaises(ValueError,a.stage,'rollback',**options)
+                self.assertRaises(RuntimeError,a.stage,'stage',expected={f:initial},**options)
+                probe.side_effect = RuntimeError('probe failed')
+                self.assertRaises(RuntimeError,a.apply_web)
+                self.assertEqual((backup/f.name).read_bytes(),initial)
+                probe.side_effect = None
+                a.apply_web()
+                self.assertEqual((next(root.glob('backup.previous.*'))/f.name).read_bytes(),initial)
+                self.assertEqual((backup/f.name).read_bytes(),live)
+                self.assertEqual(f.read_bytes(),a.website(f,live))
+                a.apply_web()
+                restart.assert_called_once()
+                a.stage('rollback',**options)
+                self.assertEqual(f.read_bytes(),live)
