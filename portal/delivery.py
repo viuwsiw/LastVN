@@ -59,9 +59,9 @@ def authenticated(cfg):
         server = None
         try:
             if port == 465:
-                server = smtplib.SMTP_SSL('smtp.yandex.ru',port,timeout=5,context=context)
+                server = smtplib.SMTP_SSL('smtp.yandex.ru',port, local_hostname="lastvn.ru", timeout=5,context=context)
             else:
-                server = smtplib.SMTP('smtp.yandex.ru',port,timeout=5)
+                server = smtplib.SMTP('smtp.yandex.ru',port, local_hostname="lastvn.ru", timeout=5)
                 server.starttls(context=context)
             server.login(cfg['mail'],cfg['password'])
         except OSError as exc:
@@ -85,13 +85,19 @@ def deliver(msg,mail,cfg):
     msg['Date'] = formatdate(localtime=True)
     msg['Message-ID'] = make_msgid(domain=cfg['mail'].split('@')[-1])
     with authenticated(cfg) as server:
-        server.send_message(msg,from_addr=cfg['mail'],to_addrs=[mail])
+        refused = server.send_message(msg,from_addr=cfg['mail'],to_addrs=[mail])
+        if refused:
+            raise smtplib.SMTPRecipientsRefused(refused)
         print('YANDEX_SMTP_ACCEPTED',flush=True)
 
 
 if __name__ == '__main__':
-    if Path('/etc/systemd/system/lastvn-portal.service.d/90-postbox.conf').exists():
-        settings=json.loads(Path('/etc/lastvn-mail/portal-postbox.json').read_bytes())
+    drop = Path('/etc/systemd/system/lastvn-portal.service.d/90-postbox.conf')
+    unit = drop.read_text().splitlines() if drop.exists() else []
+    selected = next((n for n in ('portal-smtp.json','portal-postbox.json')
+                     if 'LoadCredential=smtp.json:/etc/lastvn-mail/'+n in unit),None)
+    if selected and 'CREDENTIALS_DIRECTORY' not in os.environ:
+        settings=json.loads((Path('/etc/lastvn-mail')/selected).read_bytes())
     else:
         settings=config()
     if 'postbox' in settings:

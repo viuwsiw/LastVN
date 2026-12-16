@@ -25,9 +25,9 @@ def check(cfg):
         stage = "CONNECT"
         try:
             if port == 465:
-                server = smtplib.SMTP_SSL(HOST, port, timeout=5, context=ctx)
+                server = smtplib.SMTP_SSL(HOST, port, local_hostname="lastvn.ru", timeout=5, context=ctx)
             else:
-                server = smtplib.SMTP(HOST, port, timeout=5)
+                server = smtplib.SMTP(HOST, port, local_hostname="lastvn.ru", timeout=5)
                 stage = "STARTTLS"
                 server.starttls(context=ctx)
             stage = "AUTH"
@@ -56,7 +56,9 @@ def main():
             # Some systemd releases expose credentials only inside the service.
             print("DISK_CONFIG_ONLY")
             drop = Path("/etc/systemd/system/lastvn-portal.service.d/90-postbox.conf")
-            config = "portal-postbox.json" if drop.exists() else "smtp.json"
+            unit = drop.read_text() if drop.exists() else ""
+            config = next((name for name in ("portal-smtp.json","portal-postbox.json")
+                           if f"LoadCredential=smtp.json:/etc/lastvn-mail/{name}" in unit.splitlines()), "smtp.json")
             raw = (Path("/etc/lastvn-mail") / config).read_bytes()
         cfg = json.loads(raw)
         result = check(cfg)

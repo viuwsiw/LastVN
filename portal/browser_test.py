@@ -74,9 +74,9 @@ def main(tmp):
             p.locator('#panel button[type=submit]').click()
         def go(dest):
             p.locator('[data-go='+dest+']').click()
-        def resend():
+        def resend(message='Код отправлен на почту'):
             button=p.locator('[data-go=resend]')
-            assert p.locator('#panel [role=status]').inner_text()=='Код отправлен на почту'
+            assert p.locator('#panel [role=status]').inner_text()==message
             assert button.is_disabled()
             count=len(codes)
             # Advance the client cooldown and expire only the fixture's rate limits.
@@ -85,7 +85,7 @@ def main(tmp):
             p.evaluate('()=>{const before=Date.now; Date.now=()=>before()+61000}')
             button.click()
             button.filter(has_text="·").wait_for()
-            p.get_by_text('Код отправлен на почту',exact=True).wait_for()
+            p.get_by_text(message,exact=True).wait_for()
             assert button.is_disabled() and len(codes)==count+1
         def screen(name):
             p.wait_for_timeout(200)
@@ -171,7 +171,7 @@ def main(tmp):
         submit(login='demo@example.org')
         p.locator('[name=code]').wait_for()
         p.locator('[name=next]').fill('new-password')
-        resend()
+        resend('Если почта привязана к аккаунту, на неё придёт код.')
         assert p.locator('[name=next]').input_value()=='new-password'
         submit(code=codes[-1],repeat='new-password')
         p.locator("[name=login]").wait_for()

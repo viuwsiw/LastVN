@@ -181,6 +181,32 @@ class Tests(unittest.TestCase):
         self.api('logout_all')
         self.assertEqual(self.api('me')['screen'],'login')
 
+    def test_reset_mixed_case_legacy(self):
+        from recovery_check import binding
+        self.begin()
+        self.assertEqual(binding(self.db,'old'),'EMAIL_NOT_BOUND')
+        with self.db:
+            self.db.execute('UPDATE users SET mail=? WHERE name=?',(self.mail.upper(),'old'))
+        self.api('logout')
+        missing=self.api('reset',login='absent@example.org')
+        self.assertFalse(self.sent)
+        result=self.api('reset',login=self.mail)
+        self.assertEqual(binding(self.db,self.mail),'EMAIL_BOUND ACTIVE_RESET')
+        self.assertEqual(missing['message'],result['message'])
+        self.assertEqual(self.sent[0][:2],(self.mail.upper(),'reset'))
+        self.api('reset',login=self.mail,challenge=result['challenge'],code=self.sent[0][2],next='updated-pass')
+
+    def test_busy_without_spawning_extra_threads(self):
+        from unittest.mock import Mock
+        with a.Server(str(a.DATA/'test.sock'), a.Handler) as server:
+            server.workers=Mock()
+            server.workers.acquire.return_value=False
+            req=Mock()
+            server.process_request(req,None)
+            self.assertIn(b'503 Service Unavailable',req.sendall.call_args.args[0])
+            req.close.assert_called_once()
+            server.workers.release.assert_not_called()
+
     def test_login_mail(self):
         self.begin()
         with self.db:

@@ -132,3 +132,24 @@ class TestPortalAlt(TestCase):
                 probe.side_effect = None
                 a.activate()
                 self.assertEqual(restart.call_count, 3)
+
+    def test_apply_clean_and_repeat(self):
+        c = fixture()
+        c['inbounds']=[]
+        path = Path("main")
+        result = a.website(path, json.dumps(c).encode())
+        self.assertEqual(a.website(path,result),result)
+        cfg=json.loads(result)
+        self.assertEqual(cfg['routing']['rules'][1:3],r.WEB_RULES)
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/'main'
+            f.write_bytes(result)
+            with (patch.object(r,'FILES',(f,)), patch.object(a,'WEB_BACKUP',Path(d)/'backup'),
+                  patch.object(r,'probe') as probe, patch.object(a,'activate') as activate):
+                a.apply_web()
+                activate.assert_not_called()
+                self.assertEqual(probe.call_count,2)
+                cfg['inbounds']=[dict(protocol='vless')]
+                f.write_text(json.dumps(cfg))
+                self.assertRaises(ValueError,a.apply_web)
+                activate.assert_not_called()

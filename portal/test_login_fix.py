@@ -148,3 +148,18 @@ class SmtpSelection(unittest.TestCase):
                 untouched = {}
                 fix.prepare_mail(untouched)
                 self.assertEqual(untouched, {})
+
+    def test_local_repair_only_after_verified_login(self):
+        with tempfile.TemporaryDirectory() as root:
+            drop = Path(root)/'override'
+            with (patch.object(fix,'MAIL_OVERRIDE',drop),patch.object(fix,'SMTP',Path(root)/'missing'),
+                  patch.object(sys.stdin,'isatty',return_value=True),
+                  patch('builtins.input',return_value='me@example.org'),
+                  patch('getpass.getpass',return_value='fixture'),
+                  patch('mail_ready.check',side_effect=['MAIL_CONFIG_INCOMPLETE','SMTP_LOGIN_DENIED','MAIL_CONFIG_INCOMPLETE','SMTP_TLS_AUTH_OK 465'])):
+                files={}
+                fix.prepare_mail(files,repair=True)
+                self.assertEqual(files,{})
+                fix.prepare_mail(files,repair=True)
+                self.assertEqual(files[drop],fix.SMTP_UNIT.encode())
+                self.assertIn(fix.PORTAL_SMTP,files)

@@ -162,7 +162,7 @@ def public_status(form):
 
 def deliver_limited(fn, *args):
     # Reserve two of the three workers for non-mail operations.
-    check(MAIL_SLOT.acquire(blocking=False), 'Почта занята. Повторите запрос позже.')
+    check(MAIL_SLOT.acquire(timeout=1.5), 'Почта занята. Повторите запрос позже.')
     try:
         fn(*args)
     finally:
@@ -266,7 +266,8 @@ def run(db, form, cookie, ip, ua=''):
     else:
         check(LOGIN.fullmatch(name),'Логин — латинские буквы, цифры, точка, дефис или подчёркивание.')
     if by_email:
-        user=db.execute('SELECT * FROM users WHERE mail=?',(name,)).fetchone()
+        matches=db.execute('SELECT * FROM users WHERE mail=? COLLATE NOCASE LIMIT 2',(name,)).fetchall()
+        user=matches[0] if len(matches)==1 else None
         if user:
             name=user['name']
     else:
@@ -316,7 +317,7 @@ def run(db, form, cookie, ip, ua=''):
     else:
         check(len(mail)<=254 and re.fullmatch(r'[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,63}',mail),
               'Проверьте адрес почты.')
-        check(not db.execute('SELECT 1 FROM users WHERE mail=?',(mail,)).fetchone(),'Эта почта уже привязана.')
+        check(not db.execute('SELECT 1 FROM users WHERE mail=? COLLATE NOCASE',(mail,)).fetchone(),'Эта почта уже привязана.')
     scope = sid if op=='bind' else ''
     challenge = form.get('challenge','')
     if not challenge:
@@ -328,14 +329,16 @@ def run(db, form, cookie, ip, ua=''):
         if mail:
             try:
                 deliver_limited(send,mail,op,code)
-            except Exception:
+            except Exception as exc:
+                print('MAIL_FAILED',op,type(exc).__name__,flush=True)
                 raise Problem('Сервис авторизации не отвечает') from None
             with db:
                 db.execute('DELETE FROM challenges WHERE purpose=? AND name=?',(op,name))
                 db.execute('INSERT INTO challenges VALUES(?,?,?,?,?,?,5,?)',
                            (digest(token),op,name,mail,digest(token+code),int(time.time())+600,scope))
         # Keep reset responses indistinguishable for unknown and unbound logins.
-        return {'screen':'verify','challenge':token,'message':'Код отправлен на почту'},None
+        message = 'Если почта привязана к аккаунту, на неё придёт код.' if op=='reset' else 'Код отправлен на почту'
+        return {'screen':'verify','challenge':token,'message':message},None
     row = db.execute('SELECT * FROM challenges WHERE id=? AND purpose=? AND name=? AND mail=? AND scope=?',
                      (digest(challenge),op,name,mail,scope)).fetchone()
     check(row and row['tries']>0,EXPIRED)
@@ -469,7 +472,34 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
     daemon_threads = True
-    request_queue_size = 24
+    request_queue_size = 64
+
+    def __init__(self,*args,**kwargs):
+        # Bound worker threads below systemd TasksMax=48. Keep the existing
+        # three account slots and single mail slot independent from static GETs.
+        self.workers = threading.BoundedSemaphore(24)
+        super().__init__(*args,**kwargs)
+
+    def process_request(self,request,client_address):
+        if not self.workers.acquire(timeout=0.25):
+            try:
+                request.settimeout(0.25)
+                request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(5)
+            super().process_request(request,client_address)
+        except BaseException:
+            self.workers.release()
+            raise
+
+    def process_request_thread(self,request,client_address):
+        try:
+            super().process_request_thread(request,client_address)
+        finally:
+            self.workers.release()
 
 
 if __name__=='__main__':

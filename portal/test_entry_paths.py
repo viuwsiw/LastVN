@@ -154,6 +154,31 @@ def run(tmp, nginx, haproxy, xray):
             stack.callback(proc.terminate)
             time.sleep(0.25)
             assert proc.poll() is None
+        import http.client, ssl, gzip, socket
+        for listener in (front,alternate):
+            ctx = ssl.create_default_context(cafile=str(cert))
+            etag = None
+            for n in range(20):
+                conn = http.client.HTTPSConnection("lastvn.ru", listener, context=ctx, timeout=5)
+                conn._create_connection = lambda addr,timeout,*args: socket.create_connection(("127.0.0.1",listener),timeout)
+                try:
+                    headers = {"Host":"lastvn.ru","Accept-Encoding":"gzip"}
+                    if etag:
+                        headers["If-None-Match"] = etag
+                    conn.request("GET","/",headers=headers)
+                    reply = conn.getresponse()
+                    assert reply.status == (304 if etag else 200)
+                    body = reply.read()
+                    if not etag:
+                        assert reply.getheader("Cache-Control")=="private, no-cache"
+                        assert gzip.decompress(body)==page
+                        etag = reply.getheader("ETag")
+                        assert etag
+                    else:
+                        assert not body
+                finally:
+                    conn.close()
+            print("REFRESH_20_OK",listener)
         pw = stack.enter_context(sync_playwright())
         for mode in ("front", "direct-19443", "xray", "xray-19443"):
             args = [

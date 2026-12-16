@@ -22,12 +22,13 @@ COMBINED = {
     "index.html": "087a89bd05df6d4f5a91f644dd3747d82cd6bef5dcf05f6b50f8d96babe1f28a",
 }
 BASE = {
+    "delivery.py": "2b84b0afac0cdd92842d28ee1a6ea4342c6329b0735a08d53d9dff15da125bf6",
     "telegram_bot.py": "ab4966c175b6ac04b45df48a568774aeee32e7a67a11ffb1113286533857096d",
     "portal.py": "868e154534bb20bfde4eb547d75327f7aa6888bc61252e0ae33bd1d4ab3503b4",
     "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
     "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
 }
-PAGE = "2ddc591675bed054d3bde224da191f95000669f3947bd04586a29c625fab465b"
+PAGE = "c054dec5eacfb4e47a0cec091a5f1a582ac40b113682523f595d7a46ea00dcdb"
 WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
 
 
@@ -35,7 +36,23 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def static_page(text):
+    # Only the public, identical HTML shell. Never cache account or callback data.
+    def optimize(match):
+        block = match.group()
+        if 'try_files /index.html =404;' not in block:
+            return block
+        block = block.replace('add_header Cache-Control "no-store" always;',
+                              'add_header Cache-Control "private, no-cache" always;')
+        if not re.search(r'(?m)^\s*gzip\s', block):
+            block = block.replace('try_files /index.html =404;',
+                                  'try_files /index.html =404;\n        gzip on;')
+        return block
+    return re.sub(r'location = / \{[^{}]*\}', optimize, text)
+
+
 def guard(text):
+    text = static_page(text)
     # The public port can differ from the internal listener behind the VPN.
     rule = r'set $portal_pair "$http_host|$http_origin"; if ($portal_pair !~* "^(lastvn[.]ru(:443)?[|]https://lastvn[.]ru|lastvn[.]ru:19443[|]https://lastvn[.]ru:19443)$") { return 403; }'
     if rule in text:
@@ -175,22 +192,41 @@ MAIL_OVERRIDE = UNIT.with_name("90-postbox.conf")
 POSTBOX_UNIT = "[Service]\nLoadCredential=\nLoadCredential=smtp.json:/etc/lastvn-mail/portal-postbox.json\n"
 
 
-def prepare_mail(files):
+PORTAL_SMTP = SMTP.with_name("portal-smtp.json")
+SMTP_UNIT = POSTBOX_UNIT.replace("portal-postbox.json", "portal-smtp.json")
+
+
+def prepare_mail(files, repair=False):
     """Select direct SMTP only after TLS + AUTH. Keep unknown overrides intact."""
     import mail_ready
 
     override = MAIL_OVERRIDE.read_text() if MAIL_OVERRIDE.is_file() else ""
-    if override and override != POSTBOX_UNIT and not override.startswith("# Direct SMTP verified."):
+    if override and override not in (POSTBOX_UNIT, SMTP_UNIT) and not override.startswith("# Direct SMTP verified."):
         print("MAIL_CUSTOM_OVERRIDE_PRESERVED")
         return
     try:
-        settings = json.loads(SMTP.read_bytes())
+        settings = json.loads((PORTAL_SMTP if override == SMTP_UNIT else SMTP).read_bytes())
     except (OSError, ValueError):
         settings = {}
     outcome = mail_ready.check(settings)
     print(outcome)
+    if repair and not outcome.startswith("SMTP_TLS_AUTH_OK") and sys.stdin.isatty():
+        sender = input("Yandex sender email (Enter = keep current configuration): ").strip()
+        if sender:
+            if not re.fullmatch(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,63}",sender):
+                sys.exit("Invalid sender. No changes.")
+            cfg = dict(mail=sender, password=getpass.getpass("Yandex SMTP app password: ").strip())
+            if isinstance(settings,dict) and settings.get("support"):
+                cfg["support"] = settings["support"]
+            outcome = mail_ready.check(cfg)
+            print(outcome)
+            if outcome.startswith("SMTP_TLS_AUTH_OK"):
+                files[PORTAL_SMTP] = json.dumps(cfg).encode()
+                files[MAIL_OVERRIDE] = SMTP_UNIT.encode()
+                print("SMTP_READY")
+                return
     if not outcome.startswith("SMTP_TLS_AUTH_OK"):
-        print("MAIL_UNCHANGED", "POSTBOX" if override else "CHECK_SMTP_CREDENTIALS")
+        print("MAIL_UNCHANGED", "POSTBOX" if override == POSTBOX_UNIT else "CHECK_SMTP_CREDENTIALS")
         return
     if override == POSTBOX_UNIT:
         # A comment-only drop-in restores the unit's own smtp.json credential.
@@ -216,7 +252,7 @@ def deploy(files, enabled):
     try:
         for path, data in files.items():
             mode = path.stat().st_mode & 0o777 if path == install.SUB else 0o644
-            write(path, data, 0o600 if path == SECRET else mode)
+            write(path, data, 0o600 if path in (SECRET, PORTAL_SMTP) else mode)
         if install.SUB in files:
             subprocess.run(["systemctl", "restart", "lastvn-subscription"], check=True)
         activate()
@@ -256,8 +292,8 @@ def main():
         sys.exit(
             "Argon2id requires cryptography >=44 with OpenSSL support. No changes made."
         )
-    if sys.argv[1:] not in (["check"], ["apply"]):
-        sys.exit("check | apply")
+    if sys.argv[1:] not in (["check"], ["apply"], ["apply","--smtp"]):
+        sys.exit("check | apply [--smtp]")
     subprocess.run([sys.executable, "-IB", str(HERE / "build.py")], check=True)
     files = {
         APP / name: (HERE / name).read_bytes()
@@ -291,6 +327,8 @@ def main():
                 sha,
                 PREVIOUS.get(name),
                 COMBINED.get(name),
+                {"portal.py":"1df492ca6a7d0f2d6afffff0bc5edbd19c4bd069ccf239476a5e4d6227305a1c",
+                 "index.html":"2ddc591675bed054d3bde224da191f95000669f3947bd04586a29c625fab465b"}.get(name),
                 {"portal.py": "8e43d267c7e9ab0c48a19144dfe48fae9d3eae16eabbd0731dc53167b11d16ac",
                  "index.html": "9cbfcec17bcb2a5c6549e5d6af35fc1ff3f39e95a25ba6452ed01f09c848b511"}.get(name),
                 "f99ed29e1e4165174b9be14e4c85e007b4e330d5f21a3e48ab3948be5473b600" if name == "index.html" else None,
@@ -347,7 +385,7 @@ def main():
                 print("SUBSCRIPTION_UI_OK")
         else:
             print("SUBSCRIPTION_UI_SKIPPED absent")
-        prepare_mail(files)
+        prepare_mail(files, repair="--smtp" in sys.argv)
         deploy(files, enabled)
 
 

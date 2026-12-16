@@ -30,6 +30,7 @@ async function api(form){
   try{result=await requestForm(form)}
   catch(e){
    if(!['status','me','auth_key'].includes(form.op)||!e.transient)throw e;
+   await new Promise(resolve=>setTimeout(resolve,1000+Math.random()*250));
    result=await requestForm(form)
   }
   if(sending&&!(result.screen==='verify'&&result.challenge))throw Error('Сервис авторизации не отвечает');
@@ -319,7 +320,7 @@ async function resend(button){
   const code=box.querySelector('[name=code]');
   code.value='';code.focus();
   note.classList.add('mail-success');
-  note.textContent='Код отправлен на почту';
+  note.textContent=result.message;
   cooldown(button)
  }catch(err){
   if(button.isConnected){note.classList.remove('mail-success');note.textContent=err.message;button.disabled=false}

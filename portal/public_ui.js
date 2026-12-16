@@ -29,7 +29,7 @@ async function updateNodes(){
 }
 updateNodes();
 window.addEventListener('online',updateNodes);
-window.addEventListener('pageshow',updateNodes);
+window.addEventListener('pageshow',e=>{if(e.persisted)updateNodes()});
 document.addEventListener('visibilitychange',updateNodes);
 const menu=document.querySelector('#menu'),toggleMenu=document.querySelector('#toggle');
 function navOpen(open){menu.classList.toggle('open',open);toggleMenu.setAttribute('aria-expanded',String(open));toggleMenu.textContent=open?'Закрыть':'Меню'}

@@ -1,4 +1,4 @@
-"""Stage DE web routes. Only explicit web-activate restarts running services."""
+"""Stage DE web routes. Explicit web-activate or web-apply restarts running services."""
 
 import fcntl
 import json
@@ -79,8 +79,28 @@ def website(path, body):
         )
         if body.count(key) == 2:
             return body
+        if route.TAG.encode() not in body:
+            body = route.generator(body)
         return candidate(path, body)
     cfg = json.loads(body)
+    rules = cfg["routing"]["rules"]
+    if route.WEB_DIRECT in rules:
+        # Validate a complete installation against the same strict upgrade path.
+        reduced = json.loads(body)
+        prior = reduced["routing"]["rules"]
+        prior.remove(route.WEB_DIRECT)
+        if route.WEB_DIRECT in prior:
+            raise ValueError("Duplicate portal route")
+        i = prior.index(route.WEB_RULES[0])
+        if prior[i:i+2] != route.WEB_RULES:
+            raise ValueError("Incomplete web rules")
+        prior[i:i+2] = [route.RULE,route.ALT_RULE]
+        if json.loads(website(path,json.dumps(reduced).encode())) != cfg:
+            raise ValueError("Unexpected portal order")
+        return body
+    if not any(o.get("tag")==route.TAG for o in cfg["outbounds"]):
+        route.configure(cfg)
+        body=json.dumps(cfg).encode()
     if route.ALT_OUT not in cfg["outbounds"]:
         cfg = json.loads(candidate(path, body))
     rules = cfg["routing"]["rules"]
@@ -203,7 +223,33 @@ def activate():
         route.de.restart(route.de.UNITS)
         print("WEB_PREVIOUS_RESTORED")
         raise
+    (WEB_BACKUP / ".activated").touch(mode=0o600)
     print("WEB_ROUTES_ACTIVE")
+
+
+def apply_web():
+    # Keep a staged update retryable if the previous run stopped before activation.
+    marker = WEB_BACKUP / ".activated"
+    changed = False
+    for path in route.FILES:
+        before = path.read_bytes()
+        after = website(path, before)
+        if path != route.GEN:
+            for inbound in json.loads(after)["inbounds"]:
+                if inbound.get("protocol") in ("vless","vmess","trojan","shadowsocks"):
+                    sniff = inbound.get("sniffing", {})
+                    if not sniff.get("enabled") or "tls" not in sniff.get("destOverride",[]) or sniff.get("metadataOnly"):
+                        raise ValueError("TLS sniffing unavailable. Custom inbound preserved")
+        changed |= before != after
+    if not changed and (marker.exists() or not WEB_BACKUP.exists()):
+        for alt in (False, True):
+            route.probe(route.de.XRAY, check=verify, alternate=alt)
+        print("WEB_RULES_PRESENT_NO_RESTART")
+        return
+    if not all(route.de.ready(p) for p in route.de.UNITS):
+        raise RuntimeError("Services not ready, no changes")
+    stage("stage", transform=website, backup=WEB_BACKUP)
+    activate()
 
 
 if __name__ == "__main__":
@@ -216,6 +262,7 @@ if __name__ == "__main__":
             ["check"],
             ["rollback"],
             ["web-stage"],
+            ["web-apply"],
             ["web-activate"],
             ["web-check"],
             ["web-rollback"],
@@ -225,7 +272,9 @@ if __name__ == "__main__":
     os.umask(0o077)
     with open("/run/lock/lastos-admin.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if sys.argv[1] == "web-activate":
+        if sys.argv[1] == "web-apply":
+            apply_web()
+        elif sys.argv[1] == "web-activate":
             activate()
         elif sys.argv[1].startswith("web-"):
             stage(
