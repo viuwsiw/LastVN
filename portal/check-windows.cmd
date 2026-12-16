@@ -6,7 +6,7 @@ for %%P in (443 19443) do (
  echo HTTPS port %%P
  call :check %%P auto
  call :check %%P DNS4 -4
- call :check %%P fixed4 -4 --resolve lastvn.ru:%%P:92.243.74.67
+ call :check %%P fixed4 -4 --resolve lastvn.ru:%%P:83.141.87.71
  call :check %%P DNS6 -6
  call :check %%P fixed6 -6 --resolve lastvn.ru:%%P:[2a0b:4140:4009::2]
 )

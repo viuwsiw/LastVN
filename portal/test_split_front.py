@@ -26,7 +26,7 @@ def hello(host, split):
     return b''.join(raw[:3]+len(chunk).to_bytes(2,'big')+chunk for chunk in (raw[5:pos],raw[pos:]))
 
 
-def test(binary, cfg):
+def test(binary, cfg, dedicated=False):
     with ExitStack() as stack, tempfile.TemporaryDirectory() as tmp:
         servers = {}
         for port in (29444,19443,29443,443):
@@ -46,6 +46,8 @@ def test(binary, cfg):
             time.sleep(.4)
             assert proc.poll() is None
             for host,expected in [('lastvn.ru',29444),('other.test',29443),('92-243-74-67.sslip.io',19443)]:
+                if dedicated:
+                    expected = 29444
                 for split in (0,1,2):
                     data = hello(host,split)
                     with socket.create_connection(front,3) as client:

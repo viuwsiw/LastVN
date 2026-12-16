@@ -192,10 +192,10 @@ def run(tmp, nginx, haproxy, xray):
                 assert "for %%P in (19443 443) do (\n  call :probe %%P IPv4" in launcher
                 mapping = next(line.strip()[13:-1] for line in launcher.splitlines()
                                if line.strip().startswith('set "mapping=--host-resolver-rules='))
-                assert mapping == "--host-resolver-rules=MAP lastvn.ru 92.243.74.67"
+                assert mapping == "--host-resolver-rules=MAP lastvn.ru 83.141.87.71"
                 args += [
                     "--no-proxy-server",
-                    mapping.replace("lastvn.ru 92.243.74.67", f"lastvn.ru:19443 127.0.0.1:{alternate}") +
+                    mapping.replace("lastvn.ru 83.141.87.71", f"lastvn.ru:19443 127.0.0.1:{alternate}") +
                     f", MAP lastvn.ru:443 127.0.0.1:{front}, MAP * ~NOTFOUND",
                 ]
             else:

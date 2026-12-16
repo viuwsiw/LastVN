@@ -13,7 +13,7 @@ if not defined browser (
   exit /b 1
 )
 for %%P in (443 19443) do (
-  call :probe %%P IPv4 --resolve lastvn.ru:%%P:92.243.74.67
+  call :probe %%P IPv4 --resolve lastvn.ru:%%P:83.141.87.71
   if defined chosen goto launch
 )
 for %%P in (443 19443) do (
@@ -36,7 +36,7 @@ exit /b 0
 echo Opening lastvn.ru %chosen% %mode%
 set "profile=%LOCALAPPDATA%\LastVN\Recovery-%mode%"
 if "%mode%"=="IPv4" (
-  start "" "%browser%" --user-data-dir="%profile%" --no-first-run --no-default-browser-check --host-resolver-rules="MAP lastvn.ru 92.243.74.67" --app="https://lastvn.ru:%chosen%/"
+  start "" "%browser%" --user-data-dir="%profile%" --no-first-run --no-default-browser-check --host-resolver-rules="MAP lastvn.ru 83.141.87.71" --app="https://lastvn.ru:%chosen%/"
 ) else (
   start "" "%browser%" --user-data-dir="%profile%" --no-first-run --no-default-browser-check --app="https://lastvn.ru:%chosen%/"
 )

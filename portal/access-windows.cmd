@@ -32,7 +32,7 @@ exit /b 0
 set "origin=https://lastvn.ru:%1"
 if "%1"=="443" set "origin=https://lastvn.ru"
 set "flags="
-if "%2"=="fixed4" set "flags=-4 --resolve lastvn.ru:%1:92.243.74.67"
+if "%2"=="fixed4" set "flags=-4 --resolve lastvn.ru:%1:83.141.87.71"
 if "%2"=="fixed6" set "flags=-6 --resolve lastvn.ru:%1:[2a0b:4140:4009::2]"
 set "opts=--connect-timeout 5 --max-time 10 -s"
 "%curl%" -q --noproxy "*" %opts% %flags% -o NUL -w "%1 %2 HTTP=%%{http_code} IP=%%{remote_ip} DNS=%%{time_namelookup} TCP=%%{time_connect} TLS=%%{time_appconnect} TOTAL=%%{time_total} bytes=%%{size_download} curl=%%{exitcode}\n" "%origin%/" >>"%report%"

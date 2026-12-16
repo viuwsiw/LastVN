@@ -107,7 +107,7 @@ def dns():
         values={x[4][0] for x in socket.getaddrinfo(DOMAIN,443,type=socket.SOCK_STREAM)}
     except socket.gaierror:
         return False
-    return '92.243.74.67' in values and values <= {'92.243.74.67','2a0b:4140:4009::2'}
+    return values == {'83.141.87.71'} or ('92.243.74.67' in values and values <= {'92.243.74.67','2a0b:4140:4009::2'})
 
 
 def reload_nginx():
@@ -129,7 +129,7 @@ def probe():
 
 def activate():
     if not dns():
-        print('WAIT_DNS lastvn.ru A 92.243.74.67',flush=True)
+        print('WAIT_DNS lastvn.ru A 83.141.87.71',flush=True)
         return
     if NEW.exists() and not NEW.read_text().startswith(MARK):
         raise SystemExit('Existing nginx domain configuration')

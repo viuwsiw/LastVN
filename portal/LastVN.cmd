@@ -32,8 +32,8 @@ set "mode=%2"
 set "resolve="
 set "mapping="
 if "%2"=="IPv4" (
-  set "resolve=-4 --resolve lastvn.ru:%1:92.243.74.67"
-  set "mapping=--host-resolver-rules=MAP lastvn.ru 92.243.74.67"
+  set "resolve=-4 --resolve lastvn.ru:%1:83.141.87.71"
+  set "mapping=--host-resolver-rules=MAP lastvn.ru 83.141.87.71"
 )
 echo Checking %origin% via %mode%
 set "opts=-q --noproxy * --connect-timeout 4 --max-time 8 -fsS %resolve%"

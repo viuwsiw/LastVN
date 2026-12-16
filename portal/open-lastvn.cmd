@@ -18,7 +18,7 @@ set "mode=%2"
 set "origin=https://lastvn.ru:%port%"
 if "%port%"=="443" set "origin=https://lastvn.ru"
 set "resolve="
-if "%mode%"=="IPv4" set "resolve=-4 --resolve lastvn.ru:%port%:92.243.74.67"
+if "%mode%"=="IPv4" set "resolve=-4 --resolve lastvn.ru:%port%:83.141.87.71"
 echo %port% %mode%
 set "opts=--silent --fail --noproxy * --connect-timeout 6 --max-time 12 --output NUL"
 curl.exe -q %opts% %resolve% -w "page TCP=%%{time_connect} TLS=%%{time_appconnect} HTTP=%%{http_code} bytes=%%{size_download} curl=%%{exitcode}\n" "%origin%/"
@@ -32,7 +32,7 @@ if not defined browser goto fallback
 set "profile=%TEMP%\LastVN-test-%RANDOM%-%RANDOM%"
 mkdir "%profile%" || goto fallback
 if "%mode%"=="IPv4" (
-    start "" "%browser%" --user-data-dir="%profile%" --no-first-run --disable-quic --incognito --host-resolver-rules="MAP lastvn.ru 92.243.74.67" "%origin%/"
+    start "" "%browser%" --user-data-dir="%profile%" --no-first-run --disable-quic --incognito --host-resolver-rules="MAP lastvn.ru 83.141.87.71" "%origin%/"
 ) else (
     start "" "%browser%" --user-data-dir="%profile%" --no-first-run --disable-quic --incognito "%origin%/"
 )

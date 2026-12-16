@@ -1,14 +1,14 @@
 # Windows PowerShell 5.1+. Only a local DNS override, never a VPN or firewall change.
 param([switch]$Undo)
 $ErrorActionPreference = 'Stop'
-$address = '92.243.74.67'
+$address = '83.141.87.71'
 $line = "$address lastvn.ru # LastVN-DE-managed"
 $codec = [Text.Encoding]::GetEncoding(28591)
 
 function Edit-PortalHosts([string]$Text, [bool]$Remove) {
     if ($Text.Contains([char]0)) { throw 'Unsupported hosts encoding' }
     $entry = "`r`n$line`r`n"
-    if ($Remove) { return $Text.Replace($entry, '') }
+    if ($Remove) { return $Text.Replace($entry, '').Replace($entry.Replace($address, '92.243.74.67'), '') }
     if ($Text.Contains($entry)) { return $Text }
     foreach ($row in ($Text -split '[\r\n]+')) {
         if (($row.Split('#')[0] -split '\s+') -match '^lastvn\.ru\.?$') {
