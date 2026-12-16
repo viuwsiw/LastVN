@@ -160,6 +160,9 @@ def run(tmp, nginx, haproxy, xray):
                 assert res.status == 200 and res.body() == page
                 p.locator("#auth.up").wait_for()
                 assert p.locator("#ru.up,#de.up").count() == 2
+                assert p.locator("#mailState,#mailMessage").count() == 0
+                assert p.locator("#report div").count() == 3
+                assert "Почт" not in p.locator("#checks").text_content()
                 p.locator("#enter").click()
                 p.locator("#panel input[name=login]").fill("fixture")
                 p.locator("#panel input[name=password]").fill(password)

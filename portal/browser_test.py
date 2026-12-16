@@ -90,17 +90,25 @@ def main(tmp):
         assert p.locator('.pause').is_hidden()
         p.locator('.nodes').click()
         assert '465' not in p.locator('#checks').inner_text()
-        assert 'Почтовый сервер доступен' in p.locator('#checks').inner_text()
+        assert 'Почт' not in p.locator('#checks').inner_text()
         # A busy mail worker and a failed SMTP probe must not hide node status.
         a.health.snapshot=lambda: {'ru':True,'de':True,'mail':False}
         with a.MAIL_SLOT:
-            p.evaluate("window.dispatchEvent(new Event('online'))")
-            p.locator('#mailState.down').wait_for(state="attached",timeout=2500)
+            p.evaluate("""() => new Promise(resolve => {
+                const observer=new MutationObserver(()=>{observer.disconnect();resolve(true)});
+                observer.observe(document.querySelector('#report'),{childList:true});
+                window.dispatchEvent(new Event('online'));
+            })""")
+            assert p.locator('#mailState,#mailMessage').count()==0
             assert p.locator('#auth.up').count()==1
             assert p.locator('#de.up,#ru.up').count()==2
         a.health.snapshot=lambda: {'ru':True,'de':True,'mail':True}
-        p.evaluate("window.dispatchEvent(new Event('online'))")
-        p.locator('#mailState.up').wait_for(state="attached")
+        p.evaluate("""() => new Promise(resolve => {
+                const observer=new MutationObserver(()=>{observer.disconnect();resolve(true)});
+                observer.observe(document.querySelector('#report'),{childList:true});
+                window.dispatchEvent(new Event('online'));
+            })""")
+        assert p.locator('#report div').count()==3
         p.locator('.nodes').click()
         screen('status')
         p.set_viewport_size(dict(width=375,height=800))
@@ -119,7 +127,7 @@ def main(tmp):
         p.set_viewport_size(dict(width=1280,height=850))
         p.locator('#menu a[href="#questions"]').click()
         p.locator('#ask').wait_for()
-        assert p.locator('#mailState').inner_text()=='Почта · Доступна'
+        assert p.locator('#mailState').count()==0
         screen('questions')
         p.set_viewport_size(dict(width=375,height=800))
         assert p.evaluate('document.documentElement.scrollWidth <= innerWidth')

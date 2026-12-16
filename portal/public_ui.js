@@ -5,14 +5,12 @@ async function updateNodes(){
  if(checking)return;
  checking=true;
  let state={};
- let stale=false,failure='';
+ let stale=false;
  clearTimeout(retry);
  try{
   state=await api({op:'status',detail:'auth'});
   lastState=state;lastStamp=Date.now()
- }catch(err){
-  const code=err.message?.match(/HTTP [0-9]{3}/)?.[0];
-  failure=code?' ('+code+')':err.message?.includes('8 секунд')?' (тайм-аут)':err.message?.includes('перенаправил')?' (перенаправление)':' (ошибка сети)';
+ }catch{
   stale=true;
   if(lastState&&Date.now()-lastStamp<90000)state=lastState;
   retry=setTimeout(()=>{if(!document.hidden)updateNodes()},8000)
@@ -26,15 +24,7 @@ async function updateNodes(){
   const row=document.createElement('div');row.textContent=node.firstChild.textContent+' · '+label;rows.push(row);
  }
  document.querySelector('#report').replaceChildren(...rows);
- document.querySelector('#mailMessage').textContent=stale?'Не удалось обновить статусы'+failure+'.'+(lastStamp?' Последний ответ в '+new Date(lastStamp).toLocaleTimeString('ru-RU'):''):state.mail===true?'Почтовый сервер доступен. Если нет письма — проверьте папку «Спам».':state.mail===false?'Почтовый сервер недоступен. Для входа с паролем письмо не требуется.':'Статус почты пока неизвестен.';
- if(stale&&location.hostname==='lastvn.ru'&&!location.port){
-  const link=document.createElement('a');
-  link.href='https://lastvn.ru:19443/';link.rel='noreferrer';link.textContent='Открыть через порт 19443';
-  document.querySelector('#mailMessage').append(' ',link)
- }
- const status=document.querySelector('#mailState');
- status.textContent='Почта · '+(stale?'Нет свежих данных':state.mail===true?'Доступна':state.mail===false?'Недоступна':'Нет данных');
- status.className=stale?'':state.mail===true?'up':state.mail===false?'down':'';
+
 }
 updateNodes();
 window.addEventListener('online',updateNodes);

@@ -286,16 +286,6 @@ a.pill:active {
   font-size: 14px;
   margin-top: 18px;
 }
-#mailState {
-  font-size: 14px;
-  color: #bcc7d6;
-}
-#mailState.up {
-  color: #82efda;
-}
-#mailState.down {
-  color: #ffb19a;
-}
 .sheet.glass {
   backdrop-filter: none;
 }

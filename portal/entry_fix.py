@@ -10,19 +10,26 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import webfix
 
 CURRENT='d7674b96c8bb39ce1e0adf228add1cf3d49d0c574b16d4e4777bbc8ee9dfa660'
-NEW='a8688022fd6d05a417ffa6b3264cadadec432a34c1d9ccf946dc020254c0cc6d'
+PREVIOUS='a8688022fd6d05a417ffa6b3264cadadec432a34c1d9ccf946dc020254c0cc6d'
+
+NEW='7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280'
 
 def verify(expected):
-    url='https://lastvn.ru/'
-    base=['curl','-q','--noproxy','*','-fsS','--max-time','8','--resolve','lastvn.ru:443:127.0.0.1']
+    for port in (443,19443):
+        verify_port(expected,port)
+
+def verify_port(expected,port):
+    origin='https://lastvn.ru'+('' if port==443 else ':19443')
+    url=origin+'/'
+    base=['curl','-q','--noproxy','*','-fsS','--max-time','8','--resolve',f'lastvn.ru:{port}:127.0.0.1']
     if subprocess.check_output(base+[url])!=expected:
         raise RuntimeError('HTML mismatch')
     for op in ('status','me','auth_key'):
-        raw=subprocess.check_output(base+['-H','Origin: https://lastvn.ru','-H','Content-Type: application/json',
+        raw=subprocess.check_output(base+['-H','Origin: '+origin,'-H','Content-Type: application/json',
             '-d',json.dumps({'op':op,'detail':'auth'}),url+'account/'])
         body=json.loads(raw)
         if op=='status':
-            print('AUTH',body.get('auth'),'RU',body.get('ru'),'DE',body.get('de'),'MAIL',body.get('mail'))
+            print(port,'AUTH',body.get('auth'),'RU',body.get('ru'),'DE',body.get('de'))
             ok=body.get('auth') is True
         elif op=='me':
             ok=body.get('screen')=='login'
@@ -44,8 +51,8 @@ def main():
         return
     if os.geteuid() or not Path('/etc/lastvn-central-de').is_file():
         sys.exit('DE_REQUIRED')
-    webfix.BASES={CURRENT}
-    webfix.BACKUP=Path('/root/lastvn-before-entry-fix.html')
+    webfix.BASES={CURRENT,PREVIOUS}
+    webfix.BACKUP=Path('/root/lastvn-before-quiet-status.html')
     webfix.verify=verify
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
