@@ -52,13 +52,29 @@ def nginx(text):
     return text
 
 
+def subscription_js(graphite=True):
+    script = '\n'.join((HERE / name).read_text() for name in ('qr.js', 'personal.js', 'guide.js'))
+    if not graphite:
+        return script
+    import base64
+    wallpaper = (HERE / 'wallpaper.js').read_text().replace(
+        'WALLPAPER_DATA', base64.b64encode((HERE / 'glass.webp').read_bytes()).decode())
+    return script + """
+;(()=>{
+ const canvas=document.createElement('canvas');
+ canvas.id='graphite';
+ canvas.setAttribute('aria-hidden','true');
+ document.body.prepend(canvas);
+""" + wallpaper + "})();"
+
+
 def renderer():
     def assets(*files):
         return '\n'.join((HERE/name).read_text() for name in files)
     return ('# LastVN interactive renderer\n'
             + 'PORTAL_GUIDE = '+repr(assets('guide.html'))+'\n'
             + 'PORTAL_CSS = '+repr(assets('guide.css','personal.css'))+'\n'
-            + 'PORTAL_JS = '+repr(assets('qr.js','personal.js','guide.js'))+'\n'
+            + 'PORTAL_JS = '+repr(subscription_js())+'\n'
             + assets('card.py')+'\n\n')
 
 

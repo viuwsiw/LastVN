@@ -27,10 +27,9 @@ app='(()=>{'+crypto_js+ui+read('guide.js')+read('connection.js')+'})();'
 visuals='(()=>{try{'+animation+'}catch{const p=document.querySelector(".pause");if(p)p.hidden=true}})();'
 if not control:
     s=s.replace('<div class="wrap">','<canvas id="graphite" aria-hidden="true"></canvas><div class="wrap">',1)
-    s=s.replace('<a id="enter"', '<button id="appearance" type="button" aria-label="Светлая тема">☼</button><a id="enter"',1)
-    s=s.replace('Для видео, звонков и работы. С отдельными профилями для обхода белых списков.', 'Одна подписка для телефона и компьютера. Выберите устройство и подключитесь через INCY.')
-    s=s.replace('</header>', '</header><nav id="quick" aria-label="Разделы"><a href="#top">Главная</a><a href="#setup">Настройка</a><a href="#questions">Вопросы</a><a href="#account">Кабинет</a></nav>',1)
-    visuals='(()=>{'+read('glass.js').replace('WALLPAPER_DATA',base64.b64encode((root/'glass.webp').read_bytes()).decode())+'})();'
+    s=s[:s.index('<nav id="menu">')]+read('navigation.html')+s[s.index('<div id="landing">'):]
+    s=s[:s.index('<div class="hero">')]+read('hero.html')+s[s.index(read('connection.html')):]
+    visuals='(()=>{'+(read('wallpaper.js')+read('glass.js')).replace('WALLPAPER_DATA',base64.b64encode((root/'glass.webp').read_bytes()).decode())+'})();'
 s=s.replace('<script>'+animation+'</script>', '<script>'+app+'</script><script>'+visuals+'</script><!--fonts-->')
 
 # Keep the static page self-contained on both TLS listeners.

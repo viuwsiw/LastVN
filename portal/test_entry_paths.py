@@ -74,7 +74,9 @@ def run(tmp, nginx, haproxy, xray):
              .replace('"https://lastvn.ru"', '"https://lastvn.ru:19443"'))
     callback=Path(__file__).with_name("telegram_callback.conf").read_text().replace("/run/lastvn-portal",str(tmp))
     text=text.replace("    location = /account/ {",callback+"    location = /account/ {",1)
-    (tmp / "nginx.conf").write_text("events {} http { access_log off; " + text + " }")
+    temp_dirs = "".join(f"{kind}_temp_path {tmp}/{kind}; " for kind in
+                        ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
+    (tmp / "nginx.conf").write_text(f"pid {tmp}/nginx.pid; events {{}} http {{ access_log off; " + temp_dirs + text + " }")
     cfg = split_front.render(domain.front(Path(__file__).with_name("front.cfg").read_text()), Path(__file__).with_name("split_hello.lua").resolve())
     (tmp / "ha.cfg").write_text(
         cfg.replace("[::]:443 v4v6", "127.0.0.1:" + str(front))
@@ -161,7 +163,6 @@ def run(tmp, nginx, haproxy, xray):
                 "--disable-quic",
             ]
             if mode in ("front", "direct-19443"):
-                listener = front if mode == "front" else alternate
                 launcher = Path(__file__).with_name("LastVN.cmd").read_text()
                 assert "for %%P in (19443 443) do (\n  call :probe %%P IPv4" in launcher
                 mapping = next(line.strip()[13:-1] for line in launcher.splitlines()
@@ -169,7 +170,8 @@ def run(tmp, nginx, haproxy, xray):
                 assert mapping == "--host-resolver-rules=MAP lastvn.ru 92.243.74.67"
                 args += [
                     "--no-proxy-server",
-                    mapping.replace("92.243.74.67", f"127.0.0.1:{listener}") + ", MAP * ~NOTFOUND",
+                    mapping.replace("lastvn.ru 92.243.74.67", f"lastvn.ru:19443 127.0.0.1:{alternate}") +
+                    f", MAP lastvn.ru:443 127.0.0.1:{front}, MAP * ~NOTFOUND",
                 ]
             else:
                 args += [
@@ -209,7 +211,7 @@ def run(tmp, nginx, haproxy, xray):
                 p.locator("#user").wait_for()
                 p.locator("[data-go=logout]").click()
                 p.wait_for_url("**/#top")
-                if mode in ("front","xray","xray-19443"):
+                if mode in ("front","direct-19443","xray","xray-19443"):
                     def provider(route):
                         q=parse_qs(urlsplit(route.request.url).query)
                         assert q["redirect_uri"]==[oidc.CALLBACK] and q["code_challenge_method"]==["S256"]

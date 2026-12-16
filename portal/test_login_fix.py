@@ -117,5 +117,22 @@ class GlassUpgrade(unittest.TestCase):
         self.assertNotEqual(previous, renderer)
         self.assertEqual(fix.subscription_css(previous), renderer)
         self.assertEqual(fix.subscription_css(renderer), renderer)
+        earlier = renderer.replace(repr(css), repr(css.split('\n/* LastVN workspace */')[0]))
+        earlier = earlier.replace(repr(fix.install.subscription_js()), repr(fix.install.subscription_js(False)))
+        self.assertEqual(fix.subscription_css(earlier), renderer)
+        with self.assertRaises(ValueError):
+            fix.subscription_css(earlier.replace(repr(fix.install.subscription_js(False)), "'custom'"))
         with self.assertRaises(ValueError):
             fix.subscription_css(previous.replace(repr(old), "'custom'"))
+
+
+class RedirectContract(unittest.TestCase):
+    def test_exact_address(self):
+        url = ('https://oauth.telegram.org/auth?code_challenge_method=S256&response_type=code'
+               '&redirect_uri=https%3A%2F%2Flastvn.ru%2Fauth%2Ftelegram%2Fcallback')
+        fix.check_redirect(url)
+        for bad in (url.split('&redirect_uri')[0], url + '&redirect_uri=',
+                    url.replace('lastvn.ru', 'lastvn.ru:19443'),
+                    url.replace('oauth.telegram.org', 'example.org')):
+            with self.assertRaises(ValueError):
+                fix.check_redirect(bad)

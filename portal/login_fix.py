@@ -27,7 +27,7 @@ BASE = {
     "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
     "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
 }
-PAGE = "f99ed29e1e4165174b9be14e4c85e007b4e330d5f21a3e48ab3948be5473b600"
+PAGE = "9cbfcec17bcb2a5c6549e5d6af35fc1ff3f39e95a25ba6452ed01f09c848b511"
 WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
 
 
@@ -80,6 +80,19 @@ def activate():
         subprocess.run(args, check=True)
 
 
+def check_redirect(url):
+    from urllib.parse import parse_qs, urlsplit
+
+    target = urlsplit(url)
+    params = parse_qs(target.query, keep_blank_values=True, strict_parsing=True)
+    if (target.scheme != "https" or target.netloc != "oauth.telegram.org"
+            or target.path != "/auth" or target.fragment
+            or params.get("redirect_uri") != ["https://lastvn.ru/auth/telegram/callback"]
+            or params.get("response_type") != ["code"]
+            or params.get("code_challenge_method") != ["S256"]):
+        raise ValueError("Invalid Telegram redirect_uri or PKCE")
+
+
 def verify(page, enabled):
     entry_fix.verify(page)
     curl = [
@@ -109,6 +122,17 @@ def verify(page, enabled):
     )
     if me.get("telegram_login") is not enabled:
         raise ValueError("OIDC capability mismatch")
+    if enabled:
+        # Never follow the provider link or print the authorization state.
+        for port in (443, 19443):
+            origin = "https://lastvn.ru" + (":19443" if port == 19443 else "")
+            reply = subprocess.check_output(curl[:-1] + [
+                f"lastvn.ru:{port}:127.0.0.1", "-H", "Origin: " + origin,
+                "-H", "Content-Type: application/json", "-d",
+                json.dumps({"op": "telegram_begin", "origin": origin}), origin + "/account/",
+            ])
+            check_redirect(json.loads(reply)["url"])
+            print("TELEGRAM_REDIRECT_OK", port, "https://lastvn.ru/auth/telegram/callback")
     if (
         enabled
         and subprocess.check_output(
@@ -133,10 +157,18 @@ def subscription_css(source):
     if not marker or source.count("\nPORTAL_CSS = ") != 1:
         raise ValueError("VERSION_MISMATCH subscription CSS")
     assignment = "\nPORTAL_CSS = " + repr(css) + "\n"
+    previous_js = "\nPORTAL_JS = " + repr(install.subscription_js(False)) + "\n"
+    current_js = "\nPORTAL_JS = " + repr(install.subscription_js()) + "\n"
+    if source.count("\nPORTAL_JS = ") != 1 or not (previous_js in source or current_js in source):
+        raise ValueError("VERSION_MISMATCH subscription JS")
+    source = source.replace(previous_js, current_js, 1)
     if assignment in source:
         return source
-    previous = "\nPORTAL_CSS = " + repr(old) + "\n"
-    if previous not in source:
+    glass = css.partition("\n/* LastVN workspace */")[0]
+    previous = next((line for variant in (old, glass)
+                     if (line := "\nPORTAL_CSS = " + repr(variant) + "\n") in source), "")
+
+    if not previous:
         raise ValueError("VERSION_MISMATCH subscription CSS")
     result = source.replace(previous, assignment, 1)
     compile(result, str(install.SUB), "exec")
@@ -236,6 +268,7 @@ def main():
                 sha,
                 PREVIOUS.get(name),
                 COMBINED.get(name),
+                "f99ed29e1e4165174b9be14e4c85e007b4e330d5f21a3e48ab3948be5473b600" if name == "index.html" else None,
                 "b6ad1cfb8dd6627cdeacfdb86dea4903b9e84ad265024d4c411b30568966a603" if name == "index.html" else None,
             ):
                 sys.exit("VERSION_MISMATCH " + name)
