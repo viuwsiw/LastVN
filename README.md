@@ -62,6 +62,7 @@ sudo bash lastvn.sh install --port 443 --sub-port 2096 --sni www.microsoft.com -
 | `lastvn.sh list` | список пользователей |
 | `lastvn.sh link <имя>` | снова показать подписку и ключ |
 | `lastvn.sh status` | статус сервисов |
+| `lastvn.sh inventory` | read-only инвентаризация ресурсов, маршрутов и сетевого стека |
 | `lastvn.sh upgrade` | пересобрать конфиг по новой версии скрипта, ключи и ссылки сохраняются |
 | `lastvn.sh tune` | ускорение сети: BBR, TCP-буферы до 64 МБ, Fast Open |
 | `lastvn.sh mtproto` | MTProto-прокси для Telegram |

@@ -15,6 +15,7 @@
 #   sudo bash lastvn.sh selftest         — самопроверка входов клиентом Xray на сервере
 #   sudo bash lastvn.sh selfsteal [домен] — маскировка под свой сайт (против шейпинга DPI)
 #   sudo bash lastvn.sh speed            — проверить канал сервера и нагрузку CPU
+#   sudo bash lastvn.sh inventory        — read-only инвентаризация ресурсов и сети
 #   sudo bash lastvn.sh upgrade          — пересобрать конфиг по последней версии скрипта (ключи сохраняются)
 #   sudo bash lastvn.sh mtproto [--port 8443] [--domain IP.sslip.io] — прокси для Telegram
 #   sudo bash lastvn.sh mtproto-remove   — удалить прокси для Telegram
@@ -1063,6 +1064,70 @@ cmd_logs() {
   echo "Локальные журналы в $(log_dir)"
 }
 
+# Read-only инвентаризация для 3.11–3.12. Вывод предназначен для локального
+# baseline перед изменением QoS, sysctl, cgroups или сетевых очередей.
+cmd_inventory() {
+  need_root
+  local dir out iface
+  dir=$(log_dir)
+  install -d -m700 "$dir"
+  out="$dir/inventory.txt"
+  iface=$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)
+  [[ -n $iface ]] || iface=unknown
+  {
+    echo "LastVN inventory $(date '+%F %T %Z')"
+    echo "== Host"
+    hostnamectl 2>/dev/null || hostname
+    echo "kernel: $(uname -r)"
+    echo "virtualization: $(systemd-detect-virt 2>/dev/null || echo unknown)"
+    echo
+    echo "== CPU and memory"
+    lscpu 2>/dev/null || true
+    echo
+    nproc 2>/dev/null || true
+    free -h 2>/dev/null || true
+    echo
+    echo "== Storage"
+    lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS 2>/dev/null || true
+    echo
+    echo "== Network interface: $iface"
+    ip -details link show "$iface" 2>/dev/null || true
+    ethtool -i "$iface" 2>/dev/null || true
+    ethtool -l "$iface" 2>/dev/null || true
+    ethtool -k "$iface" 2>/dev/null || true
+    ethtool -S "$iface" 2>/dev/null || true
+    echo
+    echo "== Routes"
+    ip route 2>/dev/null || true
+    ip -6 route 2>/dev/null || true
+    echo
+    echo "== Interrupts and pressure"
+    sed -n '1,120p' /proc/interrupts 2>/dev/null || true
+    sed -n '1,160p' /proc/softirqs 2>/dev/null || true
+    for pressure in /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io; do
+      [[ -r $pressure ]] || continue
+      echo "--- $pressure"
+      cat "$pressure"
+    done
+    echo
+    echo "== qdisc and socket state"
+    tc -s qdisc show 2>/dev/null || true
+    ss -s 2>/dev/null || true
+    nstat -az 2>/dev/null | grep -E 'TcpRetransSegs|TcpInErrs|IpInDiscards|Ip6InDiscards' || true
+    echo
+    echo "== sysctl networking"
+    sysctl -a 2>/dev/null | grep -E '^(net\.(core|ipv4|ipv6)\.|vm\.)' || true
+    echo
+    echo "== cgroups and systemd"
+    stat -fc %T /sys/fs/cgroup 2>/dev/null || true
+    systemctl show xray.service -p CPUWeight -p IOWeight -p MemoryHigh -p MemoryMax -p LimitNOFILE 2>/dev/null || true
+    systemctl show lastvn-monitor.service -p CPUWeight -p IOWeight -p MemoryHigh -p MemoryMax 2>/dev/null || true
+  } > "$out" 2>&1
+  chmod 600 "$out"
+  cat "$out"
+  green "Инвентаризация сохранена: $out"
+}
+
 # Лаборатория: копия VPN-входа на втором порту, чтобы сравнивать по логам (порт/режим).
 cmd_lab() { lab_generic LAB "$@"; }
 cmd_lab2() { lab_generic LAB2 "$@"; }
@@ -1390,6 +1455,7 @@ case ${1:-} in
   selftest)  shift; cmd_selftest "$@" ;;
   debug)     shift; cmd_debug "$@" ;;
   logs)      cmd_logs ;;
+  inventory) cmd_inventory ;;
   monitor-loop) cmd_monitor_loop ;;
   selfsteal) shift; cmd_selfsteal "$@" ;;
   speed)     cmd_speed ;;
