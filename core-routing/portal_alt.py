@@ -71,7 +71,7 @@ def verify(mode, base, origin):
         raise RuntimeError("Portal check failed")
 
 
-def website(path, body):
+def domain_website(path, body):
     """Upgrade a known DE installation with either one or both TLS rules."""
     if path == route.GEN:
         key = (
@@ -95,7 +95,7 @@ def website(path, body):
         if prior[i:i+2] != route.WEB_RULES:
             raise ValueError("Incomplete web rules")
         prior[i:i+2] = [route.RULE,route.ALT_RULE]
-        if json.loads(website(path,json.dumps(reduced).encode())) != cfg:
+        if json.loads(domain_website(path,json.dumps(reduced).encode())) != cfg:
             raise ValueError("Unexpected portal order")
         return body
     if not any(o.get("tag")==route.TAG for o in cfg["outbounds"]):
@@ -133,6 +133,37 @@ def website(path, body):
         raise ValueError("Unexpected RU order")
     rules[i : i + 2] = route.WEB_RULES
     rules.insert(ru, route.WEB_DIRECT)
+    return json.dumps(cfg, ensure_ascii=False, indent=2).encode()
+
+
+def website(path, body):
+    """Keep the original accounting prefix and both validated local TLS exits."""
+    if path == route.GEN:
+        return domain_website(path, body)
+    original = json.loads(body)
+    cfg = json.loads(body)
+    rules = cfg["routing"]["rules"]
+    if any(rule in rules for rule in route.WEB_IP_RULES):
+        start = rules.index(route.WEB_RULES[0])
+        if rules[start:start+4] != route.WEB_RULES + route.WEB_IP_RULES:
+            raise ValueError("Unexpected portal address rules")
+        del rules[start+2:start+4]
+    # Validate v1/v2 configurations before adding the IP-only fallback.
+    cfg = json.loads(domain_website(path, json.dumps(cfg).encode()))
+    rules = cfg["routing"]["rules"]
+    pos = rules.index(route.WEB_RULES[0]) + len(route.WEB_RULES)
+    rules[pos:pos] = route.WEB_IP_RULES
+    dns = cfg.setdefault("dns", {})
+    hosts = dns.setdefault("hosts", {})
+    for key in route.WEB_NAMES:
+        name = key.removeprefix("full:")
+        for alias in (name, key):
+            if alias in hosts and hosts[alias] not in (route.WEB_IPV4, [route.WEB_IPV4]):
+                raise ValueError("Custom portal DNS mapping preserved")
+        if name not in hosts and key not in hosts:
+            hosts[name] = route.WEB_IPV4
+    if cfg == original:
+        return body
     return json.dumps(cfg, ensure_ascii=False, indent=2).encode()
 
 
@@ -224,7 +255,7 @@ def stage(mode, *, transform=candidate, backup=None, expected=None):
     return True
 
 
-WEB_BACKUP = Path("/root/lastvn-web-exception")
+WEB_BACKUP = Path("/root/lastvn-web-exception-v4")
 
 
 def activate():

@@ -94,9 +94,10 @@ class TestPortalAlt(TestCase):
         rules = json.loads(a.website(Path("main"), dual))["routing"]["rules"]
         self.assertEqual(rules[0], fixture()["routing"]["rules"][0])
         self.assertEqual(rules[1:3], r.WEB_RULES)
-        self.assertEqual(rules[3]["outboundTag"], "block")
-        self.assertEqual(rules[4], r.WEB_DIRECT)
-        self.assertEqual(rules[5]["outboundTag"], "ru-v4")
+        self.assertEqual(rules[3:5], r.WEB_IP_RULES)
+        self.assertEqual(rules[5]["outboundTag"], "block")
+        self.assertEqual(rules[6], r.WEB_DIRECT)
+        self.assertEqual(rules[7]["outboundTag"], "ru-v4")
         self.assertEqual(r.WEB_NAMES, ["full:lastvn.ru", "full:www.lastvn.ru"])
         c["routing"]["rules"].append(
             dict(domain=["full:www.lastvn.ru"], outboundTag="block")
@@ -132,6 +133,21 @@ class TestPortalAlt(TestCase):
                 probe.side_effect = None
                 a.activate()
                 self.assertEqual(restart.call_count, 3)
+
+    def test_upgrade_domain_only(self):
+        path = Path("main")
+        cfg = fixture()
+        cfg["dns"] = {"hosts":{"unrelated.test":"192.0.2.1"},"queryStrategy":"UseIP"}
+        old = a.domain_website(path,json.dumps(cfg).encode())
+        new = a.website(path,old)
+        self.assertEqual(new,a.website(path,new))
+        updated = json.loads(new)
+        self.assertEqual(updated["dns"]["hosts"], {
+            "unrelated.test":"192.0.2.1","lastvn.ru":r.WEB_IPV4,"www.lastvn.ru":r.WEB_IPV4})
+        self.assertEqual(updated["dns"]["queryStrategy"],"UseIP")
+        self.assertEqual(updated["outbounds"],json.loads(old)["outbounds"])
+        updated["dns"]["hosts"]["lastvn.ru"]="192.0.2.2"
+        self.assertRaises(ValueError,a.website,path,json.dumps(updated).encode())
 
     def test_apply_clean_and_repeat(self):
         c = fixture()

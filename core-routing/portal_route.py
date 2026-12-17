@@ -23,6 +23,14 @@ ALT_RULE=dict(RULE,port='19443',outboundTag=ALT_TAG)
 ALT_OUT={'tag':ALT_TAG,'protocol':'freedom','settings':{'redirect':'127.0.0.1:19443'}}
 WEB_NAMES=['full:lastvn.ru','full:www.lastvn.ru']
 WEB_RULES=[dict(r,domain=WEB_NAMES) for r in (RULE,ALT_RULE)]
+WEB_IPV4 = "83.141.87.71"
+# Only TLS to the dedicated public address. Never target a whole FakeDNS pool,
+# the shared IPv6 addresses, or a VPN listener.
+WEB_IP_RULES = [
+    dict(type="field", network="tcp", port=r["port"], ip=[WEB_IPV4+"/32"],
+         outboundTag=r["outboundTag"])
+    for r in WEB_RULES
+]
 WEB_DIRECT=dict(type='field',domain=WEB_NAMES,network='tcp,udp',port='80,443,19443',outboundTag='direct')
 GEN=Path('/usr/local/sbin/lastos-limits')
 BACK=Path('/root/lastvn-portal-route')
@@ -133,7 +141,8 @@ def audit(*,inspect_only=False):
         rules=cfg['routing']['rules']
         found=[n for n,r in enumerate(rules) if r.get('outboundTag')==TAG]
         targets=[o for o in cfg['outbounds'] if o.get('tag')==TAG]
-        ok=(len(found)==1 and rules[found[0]] in (RULE,WEB_RULES[0]) and targets==[OUT]
+        has_pair = len(found)==2 and rules[found[0]:found[0]+4]==WEB_RULES+WEB_IP_RULES
+        ok=((has_pair or len(found)==1) and rules[found[0]] in (RULE,WEB_RULES[0]) and targets==[OUT]
             and all(r.get('outboundTag','').startswith('lastos-limit-') for r in rules[:found[0]]))
         if (found or targets) and not ok:
             sys.exit(service+' CUSTOM_ROUTE no changes')
