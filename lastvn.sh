@@ -39,6 +39,7 @@ NGINX_CONF="/etc/nginx/conf.d/lastvn.conf"
 DEFAULT_PORT=443
 DEFAULT_SUB_PORT=2096
 DEFAULT_SNI="www.microsoft.com"
+DEFAULT_XHTTP_MODE="packet-up"
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -303,12 +304,12 @@ make_link() {
   source "$STATE"
   # xmux: клиент держит до 8 параллельных TCP-соединений вместо одного — так скорость
   # не упирается в одно соединение (потери/пинг) ни на скачивании, ни на выгрузке.
-  # stream-up: выгрузка одним длинным потоком на соединение — по замерам лучше всего
-  # переживает потери и шейпинг на маршруте (packet-up терял и пересобирал куски).
-  # xmux: до 8 параллельных соединений вместо одного.
+  local xhttp_mode=${XHTTP_MODE:-packet-up}
+  [[ $xhttp_mode == packet-up || $xhttp_mode == stream-up || $xhttp_mode == stream-one || $xhttp_mode == auto ]] \
+    || xhttp_mode=packet-up
   local extra='{"xmux":{"maxConnections":8,"cMaxReuseTimes":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000"}}'
-  printf 'vless://%s@%s:%s?encryption=none&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=xhttp&path=%s&mode=stream-up&extra=%s#%s\n' \
-    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$(urlencode "$extra")" "$(urlencode "$TITLE")"
+  printf 'vless://%s@%s:%s?encryption=none&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=xhttp&path=%s&mode=%s&extra=%s#%s\n' \
+    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$xhttp_mode" "$(urlencode "$extra")" "$(urlencode "$TITLE")"
 }
 
 
@@ -573,6 +574,7 @@ SNI=$sni
 PUBLIC_KEY=$pub
 SHORT_ID=$sid
 XHTTP_PATH=$path
+XHTTP_MODE=$DEFAULT_XHTTP_MODE
 EOF
   chmod 600 "$STATE"
   install -m600 /dev/null "$TOKENS"
