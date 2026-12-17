@@ -17,6 +17,7 @@
 #   sudo bash lastvn.sh speed            — проверить канал сервера и нагрузку CPU
 #   sudo bash lastvn.sh inventory        — read-only инвентаризация ресурсов и сети
 #   sudo bash lastvn.sh backup           — локальная резервная копия конфигурации
+#   sudo bash lastvn.sh validate         — проверка конфигурации и сервисов
 #   sudo bash lastvn.sh upgrade          — пересобрать конфиг по последней версии скрипта (ключи сохраняются)
 #   sudo bash lastvn.sh mtproto [--port 8443] [--domain IP.sslip.io] — прокси для Telegram
 #   sudo bash lastvn.sh mtproto-remove   — удалить прокси для Telegram
@@ -835,7 +836,11 @@ create_backup() {
   tar -czf "$archive" --ignore-failed-read \
     --exclude='*.bak' --exclude='down.bin' \
     "$CONFIG" "$STATE" "$TOKENS" "$NGINX_CONF" "$MTG_CONF" \
-    /etc/nginx/conf.d/lastvn-http.conf "$SELFSTEAL_CONF" 2>/dev/null || true
+    /etc/nginx/conf.d/lastvn-http.conf "$SELFSTEAL_CONF" 2>/dev/null || {
+      rm -f -- "$archive"
+      die "не удалось создать полную резервную копию"
+    }
+  [[ -s $archive ]] || die "резервная копия пуста"
   chmod 600 "$archive"
   find "$dir" -maxdepth 1 -type f -name 'lastvn-*.tar.gz' -printf '%T@ %p\n' 2>/dev/null \
     | sort -nr | awk 'NR>10 {sub(/^[^ ]+ /, ""); print}' \
@@ -848,6 +853,51 @@ cmd_backup() {
   need_root; need_installed
   local archive; archive=$(create_backup manual)
   green "Резервная копия создана: $archive"
+}
+
+cmd_validate() {
+  need_root; need_installed
+  local failed=0
+  for required in "$CONFIG" "$STATE" "$TOKENS"; do
+    if [[ -s $required ]]; then
+      printf 'OK file %s\n' "$required"
+    else
+      printf 'FAIL file %s\n' "$required"
+      failed=1
+    fi
+  done
+  if "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null 2>&1; then
+    echo "OK xray configuration"
+  else
+    echo "FAIL xray configuration"
+    failed=1
+  fi
+  if command -v nginx >/dev/null 2>&1; then
+    if nginx -t >/dev/null 2>&1; then
+      echo "OK nginx configuration"
+    else
+      echo "FAIL nginx configuration"
+      failed=1
+    fi
+  fi
+  for service in xray nginx; do
+    if systemctl is-active --quiet "$service"; then
+      echo "OK service $service"
+    else
+      echo "FAIL service $service"
+      failed=1
+    fi
+  done
+  if [[ -f $MTG_CONF ]]; then
+    if systemctl is-active --quiet mtg; then
+      echo "OK service mtg"
+    else
+      echo "FAIL service mtg"
+      failed=1
+    fi
+  fi
+  (( failed == 0 )) || die "проверка не пройдена"
+  green "Проверка конфигурации и сервисов пройдена"
 }
 
 write_metric() {
@@ -1505,6 +1555,7 @@ case ${1:-} in
   logs)      cmd_logs ;;
   inventory) cmd_inventory ;;
   backup)    cmd_backup ;;
+  validate)  cmd_validate ;;
   monitor-loop) cmd_monitor_loop ;;
   selfsteal) shift; cmd_selfsteal "$@" ;;
   speed)     cmd_speed ;;
