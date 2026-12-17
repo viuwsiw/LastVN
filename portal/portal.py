@@ -26,7 +26,8 @@ from pathlib import Path
 
 PUBLIC_ONLY = False
 HOST = 'https://92-243-74-67.sslip.io'
-SUB = HOST + ':19443/sub/'
+LEGACY_SUB = HOST + ':19443/sub/'
+SUB = 'https://lastvn.ru/sub/'
 COOKIE = '__Host-lastvn_session'
 OIDC = None
 DATA = Path('/var/lib/lastvn-portal')
@@ -291,7 +292,8 @@ def run(db, form, cookie, ip, ua=''):
             item = catalog().get(name)
             proof = form.get('link','').strip()
             check(not user and pw=='1111' and item and item['active']
-                  and hmac.compare_digest(proof.encode(),(SUB+item['token']).encode()))
+                  and any(hmac.compare_digest(proof.encode(),(base+item['token']).encode())
+                          for base in (SUB,LEGACY_SUB)))
         else:
             check(hmac.compare_digest(password(pw,user['salt']),user['pw']))
         salt, hashed = new_password(form.get('next',''))

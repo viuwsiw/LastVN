@@ -13,6 +13,7 @@ from pathlib import Path
 import login_fix
 import domain
 import split_front
+import dedicated_web
 import portal
 from test_domain import port
 
@@ -69,17 +70,21 @@ def run(tmp, nginx, haproxy, xray):
     )
     text=login_fix.guard(text)
     alternate = port()
-    text += (text.replace(f":{web} ssl proxy_protocol", f":{alternate} ssl")
+    direct = (text.replace(f":{web} ssl proxy_protocol", f":{alternate} ssl")
              .replace("$proxy_protocol_addr", "$remote_addr")
              .replace('"https://lastvn.ru"', '"https://lastvn.ru:19443"'))
+    text = (login_fix.subscription_location(text) + login_fix.subscription_location(direct)).replace(
+        "/run/lastvn-subscription/http.sock", str(tmp/"sub.sock"))
     callback=Path(__file__).with_name("telegram_callback.conf").read_text().replace("/run/lastvn-portal",str(tmp))
     text=text.replace("    location = /account/ {",callback+"    location = /account/ {",1)
     temp_dirs = "".join(f"{kind}_temp_path {tmp}/{kind}; " for kind in
                         ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
     (tmp / "nginx.conf").write_text(f"pid {tmp}/nginx.pid; events {{}} http {{ access_log off; " + temp_dirs + text + " }")
-    cfg = split_front.render(domain.front(Path(__file__).with_name("front.cfg").read_text()), Path(__file__).with_name("split_hello.lua").resolve())
+    base = domain.front(Path(__file__).with_name("front.cfg").read_text())
+    cfg = dedicated_web.render(split_front.render(base, split_front.LUA))
+    cfg = cfg.replace(str(split_front.LUA),str(Path("split_hello.lua").resolve())).replace(dedicated_web.WEB, "127.0.0.2")
     (tmp / "ha.cfg").write_text(
-        cfg.replace("[::]:443 v4v6", "127.0.0.1:" + str(front))
+        cfg.replace("[::]:443 v4v6", f"127.0.0.1:{front}\n    bind 127.0.0.2:{front}")
         .replace(":29444", ":" + str(web))
         .replace("24000", "128")
         .replace(":29443", ":1")
@@ -134,6 +139,18 @@ def run(tmp, nginx, haproxy, xray):
             return "sub-id",123,"untrusted"
     portal.OIDC=Provider("123456","fixture")
     with ExitStack() as stack:
+        from http.server import BaseHTTPRequestHandler
+        class Sub(BaseHTTPRequestHandler):
+            def log_message(self, *args): pass
+            def do_GET(self):
+                assert "Cookie" not in self.headers
+                self.send_response(200)
+                self.send_header("Set-Cookie", "bad=1")
+                self.end_headers()
+                self.wfile.write((self.path + self.headers["Accept"]).encode())
+        sub = stack.enter_context(portal.Server(str(tmp/"sub.sock"), Sub))
+        threading.Thread(target=sub.serve_forever, daemon=True).start()
+        stack.callback(sub.shutdown)
         api = stack.enter_context(portal.Server(str(tmp / "http.sock"), portal.Handler))
         threading.Thread(target=api.serve_forever, daemon=True).start()
         stack.callback(api.shutdown)
@@ -155,12 +172,23 @@ def run(tmp, nginx, haproxy, xray):
             time.sleep(0.25)
             assert proc.poll() is None
         import http.client, ssl, gzip, socket
-        for listener in (front,alternate):
+        for address,listener in (("127.0.0.2",front),("127.0.0.1",front),("127.0.0.1",alternate)):
             ctx = ssl.create_default_context(cafile=str(cert))
+            for method,query,mime in (("GET","","text/html"),("GET","?format=profile","text/plain"),("POST","","text/plain")):
+                c = http.client.HTTPSConnection("lastvn.ru", listener, context=ctx, timeout=5)
+                c._create_connection = lambda addr,timeout,*args: socket.create_connection((address,listener),timeout)
+                path = "/sub/"+"a"*32+query
+                c.request(method,path,headers={"Accept":mime,"Cookie":"fixture=1"})
+                res=c.getresponse()
+                assert res.status == (405 if method=="POST" else 200), res.status
+                assert not res.getheader("Set-Cookie")
+                assert res.getheader("Content-Security-Policy")==login_fix.subscription_csp()
+                if method=="GET": assert res.read()==(path+mime).encode()
+                c.close()
             etag = None
             for n in range(20):
                 conn = http.client.HTTPSConnection("lastvn.ru", listener, context=ctx, timeout=5)
-                conn._create_connection = lambda addr,timeout,*args: socket.create_connection(("127.0.0.1",listener),timeout)
+                conn._create_connection = lambda addr,timeout,*args: socket.create_connection((address,listener),timeout)
                 try:
                     headers = {"Host":"lastvn.ru","Accept-Encoding":"gzip"}
                     if etag:
@@ -178,7 +206,7 @@ def run(tmp, nginx, haproxy, xray):
                         assert not body
                 finally:
                     conn.close()
-            print("REFRESH_20_OK",listener)
+            print("REFRESH_20_OK",address,listener)
         pw = stack.enter_context(sync_playwright())
         for mode in ("front", "direct-19443", "xray", "xray-19443"):
             args = [
@@ -303,9 +331,9 @@ def run(tmp, nginx, haproxy, xray):
             results = entry_check.check(*args)
             assert results[0] == "page=OK" and results[1].startswith("status=ru/de/auth/mail=")
             assert results[1][-2] == "1" and results[2:] == ["me=OK", "auth_key=OK"]
-        for listener in (front,alternate):
+        for address,listener in (("127.0.0.2",front),("127.0.0.1",front),("127.0.0.1",alternate)):
             for host,origin,status in [('lastvn.ru','https://lastvn.ru','200'),('lastvn.ru:19443','https://lastvn.ru:19443','200'),('lastvn.ru','https://lastvn.ru:19443','403'),('lastvn.ru','null','403'),('lastvn.ru','https://other.test','403')]:
-                code=sp.check_output(['curl','-q','-sS','--noproxy','*','--cacert',str(cert),'--connect-to',f'lastvn.ru:443:127.0.0.1:{listener}','-H','Host: '+host,'-H','Origin: '+origin,'-H','Content-Type: application/json','-d','{"op":"me"}','-o','/dev/null','-w','%{http_code}','https://lastvn.ru/account/'])
+                code=sp.check_output(['curl','-q','-sS','--noproxy','*','--cacert',str(cert),'--connect-to',f'lastvn.ru:443:{address}:{listener}','-H','Host: '+host,'-H','Origin: '+origin,'-H','Content-Type: application/json','-d','{"op":"me"}','-o','/dev/null','-w','%{http_code}','https://lastvn.ru/account/'])
                 assert code.decode()==status,(host,origin,code)
         print("ORIGIN_MATRIX_OK")
         assert entry_check.direct(443, front, cert) == ["page=OK", "status=ru/de/auth/mail=1110", "me=OK", "auth_key=OK"]

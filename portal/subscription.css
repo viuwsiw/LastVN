@@ -14,8 +14,13 @@ nav .home{background:none;border:none;padding:0;font-size:23px;font-weight:800;l
 .metrics h2,.metrics p{font-size:14px;color:var(--muted);letter-spacing:normal}
 .metrics h2{margin-bottom:8px}
 progress{max-width:100%;accent-color:var(--accent)}
-.actions{margin-top:24px}
-.actions>*{font-size:14px;padding:12px 16px}
+.connect{margin-top:22px;border-top:1px solid var(--edge);padding-top:18px}
+.connect h2{font-size:20px;margin-bottom:4px}
+.connect p,#notice{font-size:14px}
+#notice:not(:empty){margin-top:14px;color:var(--accent);animation:reveal .25s var(--ease)}
+#notice input{width:100%;margin-top:8px}
+.actions{margin-top:16px}
+.actions>:is(a,button){font-size:14px;padding:12px 16px}
 dialog{padding:24px;width:min(90%,420px);color:var(--ink)}
 dialog[open]{animation:arrive .3s var(--ease)}
 dialog::backdrop{background:#0009;backdrop-filter:blur(10px)}
@@ -44,6 +49,6 @@ dialog svg,dialog button{width:100%}
  .metrics>div:first-child{grid-column:1/-1}
  .metrics>div:first-child strong{font-size:30px}
  .actions{gap:8px}
- .actions>*{flex:auto;font-size:13px;padding:12px 10px}
+ .actions>:is(a,button){flex:auto;font-size:13px;padding:12px 10px}
  #incy{flex-basis:100%}
 }

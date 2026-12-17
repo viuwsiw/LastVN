@@ -41,7 +41,7 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
 <title>Подписка · LastVN</title><style>{PORTAL_CSS}</style></head>
-<body><main>
+<body><main data-ui="glass-subscription">
 {top}
 <section class="glass plan">
 <div class="metrics">
@@ -49,8 +49,9 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
 <div><h2>Квота</h2><strong>{quota_label}</strong><p>{usage_detail}</p>{usage_bar}</div>
 <div><h2>Скорость</h2><strong>{speed_label}</strong></div>
 </div>
+<div class="connect"><h2>Подключение</h2><p>Откройте подписку в INCY или скопируйте ссылку для другого приложения.</p></div>
 <div class="actions">
-{tools}<button type="button" data-format="">Скопировать подписку</button>
+<button type="button" data-format="">Скопировать подписку</button>{tools}
 {split_button}<a download="LastVN.txt" href="{escape(route,quote=True)}?format=profile">Скачать профиль</a>
 </div>
 <div role="status" id="notice"></div>

@@ -7,10 +7,11 @@ import tempfile
 import threading
 from playwright.sync_api import sync_playwright
 import portal as a
-import install
+import login_fix
 
 
 def main(tmp):
+    a.HOST='https://lastvn.ru'
     a.DATA=Path(tmp)
     a.SNAP=a.DATA/'snapshot'
     token='b'*32
@@ -30,7 +31,7 @@ def main(tmp):
     srv=a.Server(sock,a.Handler)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     env={'__name__':'fixture'}
-    exec(install.patch(Path('../lastos-subscriptions.py').read_text()),env)
+    exec(login_fix.subscription_page(Path('../lastos-subscriptions.py').read_text()),env)
     env.update(CENTRAL_DE=True,DE_ONLY=True,NAME='LastVN: Германия 🇩🇪')
     failures=[]
     def route(r):
@@ -57,7 +58,7 @@ def main(tmp):
             r.fulfill(status=response.status,headers=headers,body=response.read())
             c.close()
         elif r.request.url==a.SUB+token:
-            r.fulfill(content_type='text/html; charset=utf-8',body=env['card']('demo',14312321344,0,0,'/sub/'+token,uploaded=1431321344))
+            r.fulfill(content_type='text/html; charset=utf-8',headers={'Content-Security-Policy':login_fix.subscription_csp()},body=env['card']('demo',14312321344,0,0,'/sub/'+token,uploaded=1431321344))
         elif r.request.url==a.HOST+'/':
             r.fulfill(content_type='text/html; charset=utf-8',body=Path('index.html').read_text())
         else:

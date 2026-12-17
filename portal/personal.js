@@ -1,5 +1,5 @@
 (()=>{
- const canonical=()=>location.origin+location.pathname;
+ const canonical=()=>'https://lastvn.ru'+location.pathname;
  const note=document.querySelector('#notice');
  const popup=document.querySelector('#qr');
  const qrBox=popup.querySelector('figure');
@@ -38,9 +38,9 @@
   btn.onclick=()=>{info.hidden=!info.hidden;btn.setAttribute('aria-expanded',String(!info.hidden))};
   li.replaceChildren(btn,info);
  }
-})();
 const incy=document.createElement('a');
 incy.textContent='Открыть в INCY';
-incy.href='incy://add/'+location.origin+location.pathname;
+incy.href='incy://add/'+canonical();
 incy.id='incy';
 document.querySelector('.actions').prepend(incy);
+})();

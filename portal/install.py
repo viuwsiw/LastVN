@@ -141,7 +141,7 @@ def rollback():
     print('PORTAL_ROLLED_BACK')
 
 
-def check_profiles():
+def check_profiles(*, sample=False):
     snapshot=json.loads(Path('/run/lastvn-data/accounts.json').read_text())
     checked=0
     for item in snapshot.values():
@@ -156,7 +156,11 @@ def check_profiles():
                 client.request('GET','/sub/'+item['token']+suffix,headers={'Accept':accept})
                 response=client.getresponse()
                 body=response.read()
-                if suffix:
+                if sample and not suffix and b'data-ui="glass-subscription"' not in body:
+                    raise RuntimeError("Unexpected subscription UI")
+                if sample and suffix and not response.getheader("Content-Type","").startswith("text/plain"):
+                    raise RuntimeError("Unexpected profile type")
+                if suffix and not sample:
                     import base64
                     notice=base64.b64decode(response.getheader('announce','').removeprefix('base64:'))
                     for key in ('support-url','profile-web-page-url'):
@@ -170,7 +174,8 @@ def check_profiles():
             finally:
                 client.close()
         checked+=1
-    print('PORTAL_PROFILES_OK',checked)
+        if sample: break
+    print('PORTAL_PROFILES_OK' if checked else 'NO_ACTIVE_PROFILES',checked)
 
 
 def install():

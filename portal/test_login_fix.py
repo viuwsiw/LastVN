@@ -125,6 +125,28 @@ class Login(unittest.TestCase):
 
 
 class GlassUpgrade(unittest.TestCase):
+    def test_existing_assets_and_classic(self):
+        source = (fix.HERE.parent/"lastos-subscriptions.py").read_text()
+        current = fix.subscription_page(source)
+        self.assertIn('data-ui="glass-subscription"',current)
+        old = current.replace("PORTAL_CSS = ", "PORTAL_CSS = 'old' ",1)
+        self.assertEqual(fix.subscription_page(old),current)
+        with self.assertRaises(ValueError):
+            fix.subscription_page(old.replace("def card(", "def card(extra,",1))
+
+    def test_web_config_preserves_domain_and_guards(self):
+        import domain
+        for text in (domain.HTTP+domain.TLS,domain.TLS.replace("ssl proxy_protocol","ssl")):
+            updated=fix.subscription_location(text)
+            if text.startswith(domain.MARK): self.assertTrue(updated.startswith(domain.MARK))
+            with patch.object(fix.install,"subscription_js",return_value="new"):
+                migrated=fix.subscription_location(updated)
+                self.assertIn(fix.subscription_csp(),migrated)
+                self.assertEqual(fix.subscription_location(migrated),migrated)
+            with self.assertRaises(ValueError):
+                fix.subscription_location(updated.replace("proxy_cache off;", "proxy_cache on;"))
+
+
     def test_only_known_renderers_change(self):
         renderer = fix.install.renderer()
         source = renderer + "def account_for(): pass"

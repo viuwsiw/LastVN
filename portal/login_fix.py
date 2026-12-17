@@ -1,5 +1,6 @@
 """Transactional DE portal update, no VPN restarts."""
 
+import ast
 import fcntl, getpass, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -13,6 +14,7 @@ NG = Path("/etc/nginx/conf.d/lastvn-domain.conf")
 SECRET = Path("/etc/lastvn-portal-oidc.json")
 UNIT = Path("/etc/systemd/system/lastvn-portal.service.d/zz-oidc.conf")
 PREVIOUS = {
+    "auth_box.py": "cd9e714f69248e3b0f017eb9ca7ff18504d755f63948f1d711a0b879efa9fa19",
     "portal.py": "33fe49c3d16a90432303f1040ce825b622fb5dac247d61ba2e18c3e57ff00b32",
     "index.html": "9522752c3c18db9fc9fea9d7daa959b3f0516be7cb241232b3ce4f2df23e7ce4",
 }
@@ -169,9 +171,80 @@ def verify(page, enabled):
         raise ValueError("Callback missing")
 
 
+def subscription_csp():
+    import base64
+    key = base64.b64encode(hashlib.sha256(install.subscription_js().encode()).digest()).decode()
+    return f"default-src 'none'; script-src 'sha256-{key}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+
+def subscription_location(text):
+    import harden
+    # The origin behind HAProxy gets its IP from PROXY v2 only on loopback.
+    proxied = "ssl proxy_protocol" in text
+    suffix = "front" if proxied else "direct"
+    key = "$proxy_protocol_addr" if proxied else "$binary_remote_addr"
+    zones = harden.ZONE.replace("$binary_remote_addr",key).replace("lv_sub_",f"lv_{suffix}_sub_")
+    guard = harden.GUARD.replace("lv_sub_",f"lv_{suffix}_sub_")
+    block = "    location ^~ /sub/ {" + guard + """        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Accept $http_accept;
+        proxy_set_header Sec-Fetch-Mode $http_sec_fetch_mode;
+        proxy_set_header User-Agent $http_user_agent;
+        proxy_hide_header Content-Security-Policy;
+        add_header Content-Security-Policy "SUB_CSP" always;
+        proxy_ignore_headers Set-Cookie;
+        proxy_hide_header Set-Cookie;
+        proxy_pass http://unix:/run/lastvn-subscription/http.sock:;
+    }
+"""
+    block = block.replace("SUB_CSP", subscription_csp())
+    if zones in text:
+        # Only the script digest may differ on a subsequent bundle update.
+        key = subscription_csp().split("sha256-")[1].split("'")[0]
+        pattern = re.escape(block).replace(re.escape(key), r"[A-Za-z0-9+/]{43}=")
+        if text.count("/sub/") != 1 or not re.search(pattern, text):
+            raise ValueError("Modified subscription location")
+        return re.sub(pattern, lambda _: block, text)
+    anchor = "    location = /account/ {"
+    if text.count(anchor)!=1 or "server_name lastvn.ru;" not in text or "/sub/" in text:
+        raise ValueError("Unexpected subscription location")
+    offset = text.index("\n")+1 if text.startswith("#") else 0
+    return text[:offset] + zones + text[offset:].replace(anchor,block+anchor)
+
+
+def known_assets(block):
+    # Old builds embedded different bundles. Admit only data literals and
+    # known card() implementations. Never discard arbitrary executable code.
+    nodes = ast.parse(block).body
+    if len(nodes)!=4:
+        return False
+    for node,name in zip(nodes,("PORTAL_GUIDE","PORTAL_CSS","PORTAL_JS")):
+        if not (isinstance(node,ast.Assign) and len(node.targets)==1
+                and isinstance(node.targets[0],ast.Name) and node.targets[0].id==name
+                and isinstance(node.value,ast.Constant) and isinstance(node.value.value,str)):
+            return False
+    card = nodes[-1]
+    if not isinstance(card,ast.FunctionDef) or card.decorator_list:
+        return False
+    return digest(ast.get_source_segment(block,card).strip().encode()) in {
+        digest((HERE / "card.py").read_bytes().strip()),
+        "3841b223fb82488acb9dd7631074fb3e2e847cc62bcbdb3b53db43aad70c82cc",
+        "95f18b3045bc5423971220400a73f8d03c493a7789e8c058521657075f93ebdd",
+        "facb8f996d124afc9b92b3930df74080a7f553716e87396e3040afbc7d56f3c8",
+        "1a263ff9230108a8534fba08665aa84bb507e4a5d498aa6b5e6be8e95c9187fc",
+    }
+
+
 def subscription_page(source):
     start = "# LastVN interactive renderer"
     end = "def account_for("
+    if start not in source and source.count("def card(")==1 and source.count(end)==1:
+        reference=(HERE.parent/"lastos-subscriptions.py").read_text()
+        def classic(text):
+            return text[text.index("def card("):text.index(end)].strip()
+        if classic(source)==classic(reference):
+            return install.patch(source)
     if source.count(start) != 1 or source.count(end) != 1:
         raise ValueError("VERSION_MISMATCH subscription")
     a = source.index(start)
@@ -182,7 +255,7 @@ def subscription_page(source):
         "82451fe12a3fb4bf9669637eb51e0a258e66b55100249a0918683281d639cf5f",
         "be67d29fb31d360db3749748809f50cbf1bdce1f6154292779cc8c2f982dddb0",
     }
-    if source[a:b] != replacement and digest(source[a:b].encode()) not in known:
+    if source[a:b] != replacement and digest(source[a:b].encode()) not in known and not known_assets(source[a:b]):
         raise ValueError("VERSION_MISMATCH subscription")
     result = source[:a] + replacement + source[b:]
     compile(result, str(install.SUB), "exec")
@@ -264,6 +337,8 @@ def deploy(files, enabled):
                 verify(page, enabled)
                 if install.SUB in files:
                     subprocess.run(["systemctl", "is-active", "--quiet", "lastvn-subscription"], check=True)
+                if NG in files:
+                    install.check_profiles(sample=True)
                 break
             except Exception:
                 if attempt == 9:
@@ -313,6 +388,8 @@ def main():
         block = callback(domain.TLS)
         if callback(block) != block:
             raise ValueError("Callback")
+        assert subscription_location(subscription_location(block)) == subscription_location(block)
+        subscription_page((HERE.parent/"lastos-subscriptions.py").read_text())
         print("BUILD_OK")
         return
     if (
@@ -329,6 +406,8 @@ def main():
                 sha,
                 PREVIOUS.get(name),
                 COMBINED.get(name),
+                {"portal.py":"5145e212bb4a7cd3825df5bfc0641639756a230cfb95feec775c1e71395bf774",
+                 "index.html":"d40206147ed69b64f2b71a04bee43fa6d8959652400861bf68a8dd3fc7794082"}.get(name),
                 {"portal.py":"582db2f585157c3b1c9379c8c820463f06d7e1e8d8003f91c21707f6145cbe55",
                  "telegram_bot.py":"841cce71e43e324ca4866e4f2239af608bd5fe4a2ea86ac1fce67694dcc64050",
                  "index.html":"c054dec5eacfb4e47a0cec091a5f1a582ac40b113682523f595d7a46ea00dcdb"}.get(name),
@@ -378,18 +457,14 @@ def main():
             ):
                 sys.exit("PyJWT hash mismatch")
             files[wheel] = data
-        if install.SUB.is_file():
-            original = install.SUB.read_text()
-            try:
-                updated = subscription_page(original)
-            except ValueError:
-                print("SUBSCRIPTION_UI_SKIPPED unknown version")
-            else:
-                if updated != original:
-                    files[install.SUB] = updated.encode()
-                print("SUBSCRIPTION_UI_OK")
-        else:
-            print("SUBSCRIPTION_UI_SKIPPED absent")
+        original = install.SUB.read_text()
+        updated = subscription_page(original)
+        if updated != original:
+            files[install.SUB] = updated.encode()
+        files[NG] = subscription_location(files[NG].decode()).encode()
+        if direct in files:
+            files[direct] = subscription_location(files[direct].decode()).encode()
+        print("SUBSCRIPTION_UI_VALIDATED")
         prepare_mail(files, repair="--smtp" in sys.argv)
         deploy(files, enabled)
 
