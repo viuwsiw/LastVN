@@ -4,9 +4,9 @@ cd "$(dirname "$0")"
 target=/usr/local/sbin/lastos-limits
 backup=/root/lastvn-duplex-backup
 mode=duplex
-if [[ ${2:-} == fair || $PWD == /root/lastvn-fair-backup ]]; then
+if [[ ${2:-} == fair || $PWD == /root/lastvn-fair-v3-backup ]]; then
     mode=fair
-    backup=/root/lastvn-fair-backup
+    backup=/root/lastvn-fair-v3-backup
 fi
 [[ $EUID == 0 && -f /etc/lastvn-central-de && -f "$target" && ! -L "$target" ]] || { echo DE_ONLY; exit 1; }
 exec 9>/run/lock/lastos-admin.lock
@@ -59,11 +59,16 @@ print(sum(0 < v.get("mbps", 0) < 1050 for v in items if not v.get("blocked")))')
         exit 0
     fi
     python3 -B fair_patch.py "$tmp/before" "$tmp/new"
-    [[ -f $tmp/new ]] || { echo FAIR_ALREADY_INSTALLED; exit 0; }
+    if [[ ! -f $tmp/new ]]; then
+        python3 -B test_fair.py "$tmp/before" --live --verify
+        python3 -B test_parallel.py /usr/local/bin/xray "$tmp/before" 12
+        echo FAIR_ALREADY_INSTALLED
+        exit 0
+    fi
     echo BEFORE
-    python3 -B test_fair.py "$tmp/before"
+    python3 -B test_fair.py "$tmp/before" --live
     echo AFTER
-    python3 -B test_fair.py "$tmp/new" --verify
+    python3 -B test_fair.py "$tmp/new" --live --verify
     python3 -B test_parallel.py /usr/local/bin/xray "$tmp/new" 12
     python3 -B ../test-de-meter.py "$tmp/new"
 
