@@ -54,11 +54,28 @@ def fragment(role, domains, nodes):
     blocked = ["geoip:private", "100.64.0.0/10", "224.0.0.0/4", "240.0.0.0/4",
                "::/96", "64:ff9b::/96", "ff00::/8",
                "92.243.74.67", "193.233.250.22", "213.108.21.54", *(ipv6(n["address"]) for n in nodes.values())]
-    return {"log": {"access": "none", "loglevel": "warning"},
+    cfg = {"log": {"access": "none", "loglevel": "warning"},
             "inbounds": [{"listen": INNER["ru"], "port": SOCKS, "protocol": "socks",
                           "settings": {"auth": "noauth", "udp": True, "ip": INNER["ru"]}}],
-            "outbounds": [{"protocol": "freedom", "settings": {"targetStrategy": "ForceIPv6v4",
+            "outbounds": [{"protocol": "freedom", "settings": {"targetStrategy": "ForceIPv4",
                            "finalRules": [{"action": "block", "ip": blocked}]}}]}
+
+    return ipv4_only(cfg)
+
+
+def ipv4_only(cfg):
+    """Keep the internal IPv6 listener. Reject IPv6 literals at the public exit."""
+    out, = cfg["outbounds"]
+    settings = out["settings"]
+    guard, = settings["finalRules"]
+    if (out["protocol"] != "freedom" or guard["action"] != "block"
+            or "geoip:private" not in guard["ip"]
+            or settings.get("targetStrategy") not in ("ForceIPv6v4", "ForceIPv4")
+            or "redirect" in settings or "proxySettings" in out):
+        raise ValueError("Custom RU policy preserved")
+    settings["targetStrategy"] = "ForceIPv4"
+    guard["ip"] = list(dict.fromkeys([*guard["ip"], "::/0", "198.18.0.0/15"]))
+    return cfg
 
 
 if __name__ == "__main__":
