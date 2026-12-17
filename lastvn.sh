@@ -18,6 +18,7 @@
 #   sudo bash lastvn.sh inventory        — read-only инвентаризация ресурсов и сети
 #   sudo bash lastvn.sh backup           — локальная резервная копия конфигурации
 #   sudo bash lastvn.sh validate         — проверка конфигурации и сервисов
+#   sudo bash lastvn.sh patch [ветка]    — получить последнюю версию скрипта из GitHub
 #   sudo bash lastvn.sh upgrade          — пересобрать конфиг по последней версии скрипта (ключи сохраняются)
 #   sudo bash lastvn.sh mtproto [--port 8443] [--domain IP.sslip.io] — прокси для Telegram
 #   sudo bash lastvn.sh mtproto-remove   — удалить прокси для Telegram
@@ -1057,6 +1058,8 @@ cmd_selfsteal() {
 # ---------- логи для диагностики ----------
 SELF="/usr/local/sbin/lastvn"
 MON_UNIT="/etc/systemd/system/lastvn-monitor.service"
+PATCH_REPO="viuwsiw/LastVN"
+PATCH_BRANCH="claude/sleepy-goldberg-sk8s2e"
 
 log_dir() { echo /var/log/lastvn; }
 
@@ -1160,6 +1163,34 @@ UNIT
 cmd_logs() {
   need_root; need_installed
   echo "Локальные журналы в $(log_dir)"
+}
+
+# Получает обновлённый скрипт напрямую из GitHub без установки git на VPS.
+# Файл заменяется только после успешной проверки Bash-синтаксиса.
+cmd_patch() {
+  need_root
+  local branch=${1:-$PATCH_BRANCH} url tmp old archive
+  [[ $branch =~ ^[A-Za-z0-9._/-]+$ ]] || die "некорректное имя ветки"
+  tmp=$(mktemp)
+  trap 'rm -f "$tmp"' RETURN
+  url="https://raw.githubusercontent.com/$PATCH_REPO/$branch/lastvn.sh"
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 "$url" -o "$tmp" \
+    || die "не удалось скачать патч из GitHub"
+  [[ -s $tmp ]] || die "GitHub вернул пустой файл"
+  head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash$' || die "полученный файл не похож на lastvn.sh"
+  bash -n "$tmp" || die "полученный скрипт не прошёл проверку Bash"
+  install -d -m700 /var/lib/lastvn/patches
+  old="$SELF"
+  if [[ -f $old ]]; then
+    archive="/var/lib/lastvn/patches/lastvn-$(date '+%Y%m%d-%H%M%S').sh"
+    install -m700 "$old" "$archive"
+  fi
+  install -m755 "$tmp" "$SELF"
+  if [[ -x $MON_UNIT || -f $MON_UNIT ]]; then
+    systemctl daemon-reload
+    systemctl restart lastvn-monitor 2>/dev/null || true
+  fi
+  green "Патч установлен из $PATCH_REPO, ветка $branch"
 }
 
 # Read-only инвентаризация для 3.11–3.12. Вывод предназначен для локального
@@ -1556,6 +1587,7 @@ case ${1:-} in
   inventory) cmd_inventory ;;
   backup)    cmd_backup ;;
   validate)  cmd_validate ;;
+  patch)     shift; cmd_patch "$@" ;;
   monitor-loop) cmd_monitor_loop ;;
   selfsteal) shift; cmd_selfsteal "$@" ;;
   speed)     cmd_speed ;;
