@@ -22,7 +22,9 @@ RETIRED = "    location = /account/ { access_log off; return 410; }"
 def preflight():
     cfg = domain.FRONT.read_text()
     if f"use_backend lastvn_ru if {{ dst {WEB} }}" not in cfg:
-        raise ValueError("Dedicated HAProxy listener required")
+        from native_https import BIND, LISTEN, NG
+        if BIND not in cfg or LISTEN[:-1] not in NG.read_text():
+            raise ValueError("Dedicated web listener required")
     front.validate(cfg)
     records = {r[4][0] for r in socket.getaddrinfo(domain.DOMAIN,443,type=socket.SOCK_STREAM)}
     if records != {WEB}:
