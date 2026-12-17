@@ -27,7 +27,8 @@ def preflight():
             raise ValueError("Dedicated web listener required")
     front.validate(cfg)
     records = {r[4][0] for r in socket.getaddrinfo(domain.DOMAIN,443,type=socket.SOCK_STREAM)}
-    if records != {WEB}:
+    ru_edge = Path('/etc/systemd/system/lastvn-web-wg.socket').is_file()
+    if records != {WEB} and not (ru_edge and records == {'193.233.250.22'}):
         raise ValueError("Unexpected local DNS for lastvn.ru")
     with socket.socket() as test:
         test.bind((WEB,0))
