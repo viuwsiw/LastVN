@@ -14,14 +14,14 @@ PREVIOUS='a8688022fd6d05a417ffa6b3264cadadec432a34c1d9ccf946dc020254c0cc6d'
 
 NEW='d40206147ed69b64f2b71a04bee43fa6d8959652400861bf68a8dd3fc7794082'
 
-def verify(expected):
+def verify(expected, address="127.0.0.1"):
     for port in (443,19443):
-        verify_port(expected,port)
+        verify_port(expected,port,address)
 
-def verify_port(expected,port):
+def verify_port(expected,port,address="127.0.0.1"):
     origin='https://lastvn.ru'+('' if port==443 else ':19443')
     url=origin+'/'
-    base=['curl','-q','--noproxy','*','-fsS','--max-time','8','--resolve',f'lastvn.ru:{port}:127.0.0.1']
+    base=['curl','-q','--noproxy','*','-fsS','--max-time','8','--resolve',f'lastvn.ru:{port}:{address}']
     if subprocess.check_output(base+[url])!=expected:
         raise RuntimeError('HTML mismatch')
     for op in ('status','me','auth_key'):

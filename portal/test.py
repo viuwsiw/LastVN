@@ -16,7 +16,7 @@ class DeliveryTests(unittest.TestCase):
     def test_health_transport(self):
         with patch.object(a.delivery,'config',return_value={'postbox':{'sender':'a','key_id':'b','secret':'c'}}),patch('socket.create_connection') as tcp,patch('ssl.create_default_context'):
             self.assertTrue(a.health.configured_mail())
-            tcp.assert_called_once_with(('postbox.cloud.yandex.net',443),timeout=3)
+            tcp.assert_called_once_with(('postbox.cloud.yandex.net',443),timeout=3,source_address=None)
         with patch.object(a.delivery,'config',side_effect=FileNotFoundError):
             self.assertFalse(a.health.configured_mail())
 
@@ -34,7 +34,7 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual([x.args[0][1] for x in connect.call_args_list],[465,587])
         with patch('socket.create_connection') as connect:
             self.assertTrue(a.health.mail_available())
-            connect.assert_called_once_with(('smtp.yandex.ru',465),timeout=3)
+            connect.assert_called_once_with(('smtp.yandex.ru',465),timeout=3,source_address=None)
 
     def test_tls_retry(self):
         with patch('smtplib.SMTP_SSL',side_effect=TimeoutError),patch('smtplib.SMTP') as plain:

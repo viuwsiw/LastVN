@@ -4,6 +4,7 @@ import base64
 import hashlib
 import http.client
 import json
+import os
 import secrets
 from urllib.parse import urlencode
 
@@ -19,7 +20,9 @@ def digest(value):
 
 
 def request(path, body=None, headers=None):
-    con = http.client.HTTPSConnection("oauth.telegram.org", timeout=5)
+    ip = os.environ.get("LASTVN_WEB_IPV4")
+    con = http.client.HTTPSConnection("oauth.telegram.org", timeout=5,
+                                      source_address=(ip, 0) if ip else None)
     try:
         con.request("POST" if body else "GET", path, body, headers or {})
         response = con.getresponse()

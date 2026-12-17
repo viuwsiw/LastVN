@@ -1,6 +1,7 @@
 """One local DE mail readiness check. No message, recipient or secret output."""
 
 import json
+import os
 import smtplib
 import socket
 import ssl
@@ -19,15 +20,17 @@ def check(cfg):
         isinstance(cfg.get(k), str) and cfg[k].strip() for k in ("mail", "password")
     ):
         return "MAIL_CONFIG_INCOMPLETE"
+    ip = os.environ.get("LASTVN_WEB_IPV4")
+    src = (ip,0) if ip else None
     ctx = ssl.create_default_context()
     for port in (465, 587):
         server = None
         stage = "CONNECT"
         try:
             if port == 465:
-                server = smtplib.SMTP_SSL(HOST, port, local_hostname="lastvn.ru", timeout=5, context=ctx)
+                server = smtplib.SMTP_SSL(HOST, port, source_address=src, local_hostname="lastvn.ru", timeout=5, context=ctx)
             else:
-                server = smtplib.SMTP(HOST, port, local_hostname="lastvn.ru", timeout=5)
+                server = smtplib.SMTP(HOST, port, source_address=src, local_hostname="lastvn.ru", timeout=5)
                 stage = "STARTTLS"
                 server.starttls(context=ctx)
             stage = "AUTH"
@@ -45,7 +48,7 @@ def check(cfg):
     return "SMTP_UNAVAILABLE"
 
 
-def main():
+def main(*, web=False):
     # Use the running unit's credential, including any active Postbox override.
     path = Path("/run/credentials/lastvn-portal.service/smtp.json")
     try:
@@ -62,6 +65,12 @@ def main():
             raw = (Path("/etc/lastvn-mail") / config).read_bytes()
         cfg = json.loads(raw)
         result = check(cfg)
+        if web and result == "POSTBOX_ACTIVE_SMTP_NOT_USED":
+            host = "postbox.cloud.yandex.net"
+            with socket.create_connection((host,443), timeout=5, source_address=(os.environ["LASTVN_WEB_IPV4"],0)) as raw:
+                with ssl.create_default_context().wrap_socket(raw,server_hostname=host):
+                    print("POSTBOX_TLS_OK")
+                    return 0
     except (OSError, ValueError, TypeError) as exc:
         result = "MAIL_CHECK_FAILED " + type(exc).__name__
     print(result)

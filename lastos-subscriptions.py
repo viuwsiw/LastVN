@@ -826,7 +826,7 @@ def install_external(*, rename=False):
         run("systemctl", "restart", SERVICE)
         time.sleep(1)
         for token in tokens:
-            conn = http.client.HTTPSConnection("92-243-74-67.sslip.io", 19443, timeout=8)
+            conn = http.client.HTTPSConnection("lastvn.ru", 443, timeout=8)
             try:
                 conn.request("GET", "/sub/" + token, headers={"Accept": "text/plain"})
                 response = conn.getresponse()

@@ -11,7 +11,10 @@ results = {}
 
 def probe(key):
     address,port,host = CHECKS[key]
-    with socket.create_connection((address,port),timeout=2) as raw:
+    src = delivery.source()
+    if key == 'de' and src:
+        address, port = src[0], 443
+    with socket.create_connection((address,port),timeout=2,source_address=src) as raw:
         with ssl.create_default_context().wrap_socket(raw,server_hostname=host):
             pass
 
@@ -39,7 +42,7 @@ def monitor(key):
 def mail_available():
     for port in (465,587):
         try:
-            with socket.create_connection(('smtp.yandex.ru',port),timeout=3):
+            with socket.create_connection(('smtp.yandex.ru',port),timeout=3,source_address=delivery.source()):
                 return True
         except OSError:
             continue
@@ -53,7 +56,7 @@ def configured_mail():
             if not all(cfg['postbox'].get(k) for k in ('sender','key_id','secret')):
                 return False
             host = 'postbox.cloud.yandex.net'
-            with socket.create_connection((host,443),timeout=3) as raw:
+            with socket.create_connection((host,443),timeout=3,source_address=delivery.source()) as raw:
                 with ssl.create_default_context().wrap_socket(raw,server_hostname=host):
                     return True
         return bool(cfg.get('mail') and cfg.get('password') and mail_available())

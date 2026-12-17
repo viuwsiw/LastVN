@@ -14,6 +14,7 @@ import login_fix
 import domain
 import split_front
 import dedicated_web
+import cutover
 import portal
 from test_domain import port
 
@@ -47,7 +48,7 @@ def run(tmp, nginx, haproxy, xray):
             "-subj",
             "/CN=lastvn.ru",
             "-addext",
-            "subjectAltName=DNS:lastvn.ru",
+            "subjectAltName=DNS:lastvn.ru,DNS:"+domain.OLD,
             "-out",
             cert,
             "-keyout",
@@ -68,7 +69,7 @@ def run(tmp, nginx, haproxy, xray):
         .replace("/opt/lastvn-portal", str(tmp))
         .replace("/run/lastvn-portal", str(tmp))
     )
-    text=login_fix.guard(text)
+    text=cutover.canonical(login_fix.guard(text))
     alternate = port()
     direct = (text.replace(f":{web} ssl proxy_protocol", f":{alternate} ssl")
              .replace("$proxy_protocol_addr", "$remote_addr")
@@ -77,6 +78,16 @@ def run(tmp, nginx, haproxy, xray):
         "/run/lastvn-subscription/http.sock", str(tmp/"sub.sock"))
     callback=Path(__file__).with_name("telegram_callback.conf").read_text().replace("/run/lastvn-portal",str(tmp))
     text=text.replace("    location = /account/ {",callback+"    location = /account/ {",1)
+    legacy = f"""server {{
+    listen 127.0.0.1:{alternate} ssl;
+    server_name {domain.OLD};
+    ssl_certificate {cert};
+    ssl_certificate_key {key};
+    location ^~ /sub/ {{ return 200 "import"; }}
+    location /ws {{ return 200 "transport"; }}
+    {login_fix.install.API}
+}}"""
+    text += cutover.retire(legacy)
     temp_dirs = "".join(f"{kind}_temp_path {tmp}/{kind}; " for kind in
                         ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
     (tmp / "nginx.conf").write_text(f"pid {tmp}/nginx.pid; events {{}} http {{ access_log off; " + temp_dirs + text + " }")
@@ -88,7 +99,7 @@ def run(tmp, nginx, haproxy, xray):
         .replace(":29444", ":" + str(web))
         .replace("24000", "128")
         .replace(":29443", ":1")
-        .replace(":19443", ":1")
+        .replace(":19443", ":"+str(alternate))
     )
     out = json.loads(json.dumps(portal_route.OUT))
     out["settings"]["redirect"] = f"127.0.0.1:{web}"
@@ -120,6 +131,8 @@ def run(tmp, nginx, haproxy, xray):
     tunnel["routing"] = json.loads(portal_alt.website(Path("test"), json.dumps(policy).encode()))["routing"]
     tunnel["outbounds"].extend({"tag":tag, "protocol":"blackhole"} for tag in ("direct","ru-v4"))
     (tmp / "x.json").write_text(json.dumps(tunnel))
+    import os
+    os.environ["LASTVN_WEB_IPV4"]="127.0.0.2"
     portal.DATA = tmp
     portal.SNAP = tmp / "snapshot"
     portal.SNAP.write_text("{}")
@@ -172,6 +185,17 @@ def run(tmp, nginx, haproxy, xray):
             time.sleep(0.25)
             assert proc.poll() is None
         import http.client, ssl, gzip, socket
+        for listener in (front,alternate):
+            for path,expected in (("/?private=1",302),("/account/",410),("/sub/fixture",200),("/ws",200)):
+                c = http.client.HTTPSConnection(domain.OLD,listener,context=ssl.create_default_context(cafile=str(cert)),timeout=5)
+                c._create_connection = lambda addr,timeout,*args: socket.create_connection(("127.0.0.1",listener),timeout)
+                c.request("POST" if path=="/account/" else "GET",path)
+                r=c.getresponse()
+                assert r.status==expected,(path,r.status)
+                if expected==302: assert r.getheader("Location")=="https://lastvn.ru/"
+                if expected==200: assert r.read()==(b"transport" if path=="/ws" else b"import")
+                c.close()
+        print("LEGACY_HOST_OK")
         for address,listener in (("127.0.0.2",front),("127.0.0.1",front),("127.0.0.1",alternate)):
             ctx = ssl.create_default_context(cafile=str(cert))
             for method,query,mime in (("GET","","text/html"),("GET","?format=profile","text/plain"),("POST","","text/plain")):

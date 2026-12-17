@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tempfile
 
-HOST = "92-243-74-67.sslip.io"
+HOST = "lastvn.ru"
 OUTPUT = Path("/root/lastvn-de-links.tsv")
 TOKENS = Path("/usr/local/etc/xray/lastvn.tokens")
 
@@ -19,8 +19,8 @@ def verified_links():
         if not re.fullmatch("[a-f0-9]{32}", token):
             raise ValueError("Invalid DE token format")
         path = "/sub/" + token
-        for accept, marker in (("text/html", "Германия"), ("text/plain", "@92.243.74.67:443?")):
-            conn = http.client.HTTPSConnection(HOST, 19443, timeout=8)
+        for accept, marker in (("text/html", "Моя подписка"), ("text/plain", "@92.243.74.67:443?")):
+            conn = http.client.HTTPSConnection(HOST, 443, timeout=8)
             try:
                 conn.request("GET", path, headers={"Accept": accept})
                 response = conn.getresponse()
@@ -29,7 +29,7 @@ def verified_links():
                     raise RuntimeError(f"DE subscription check failed: {accept}, HTTP {response.status}")
             finally:
                 conn.close()
-        rows.append(f"{name}\thttps://{HOST}:19443{path}\n")
+        rows.append(f"{name}\thttps://{HOST}{path}\n")
     if not rows:
         raise RuntimeError("Empty DE account list")
     return rows

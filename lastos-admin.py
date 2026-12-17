@@ -228,7 +228,8 @@ def show_link(name):
             print(line.strip().partition("#")[0] + "#" + quote("LastVN | VLESS + Reality ⚡", safe=""))
     if WS_PROFILE.exists() and WS_NGINX.exists() and "location ^~ /sub/ {" in WS_NGINX.read_text():
         host, port, *_ = WS_PROFILE.read_text().strip().split("\t")
-        print(f"https://{host}:{port}/sub/{records()[name]}")
+        origin = "https://lastvn.ru" if Path("/etc/lastvn-central-de").is_file() else f"https://{host}:{port}"
+        print(f"{origin}/sub/{records()[name]}")
 
 
 def revoked_users():

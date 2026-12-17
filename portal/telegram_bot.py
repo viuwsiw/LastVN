@@ -1,4 +1,5 @@
 """Private Telegram conversations only. No incoming network listener."""
+import delivery
 import invitations
 import manager
 import visits
@@ -33,7 +34,7 @@ def owner():
 
 
 def call(key, method, **body):
-    c = http.client.HTTPSConnection('api.telegram.org',timeout=30 if method=='getUpdates' else 2 if method=='answerCallbackQuery' else 8)
+    c = http.client.HTTPSConnection('api.telegram.org',source_address=delivery.source(),timeout=30 if method=='getUpdates' else 2 if method=='answerCallbackQuery' else 8)
     try:
         c.request('POST','/bot'+key+'/'+method,json.dumps(body),{'Content-Type':'application/json'})
         r = c.getresponse()

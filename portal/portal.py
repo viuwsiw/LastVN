@@ -437,7 +437,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         key = browser = None
         try:
-            check(self.path=='/account/' and self.headers.get('Origin') in (HOST,HOST+':19443','https://lastvn.ru','https://lastvn.ru:19443')
+            allowed = ('https://lastvn.ru','https://lastvn.ru:19443')
+            if not delivery.source():
+                allowed += (HOST,HOST+':19443')
+            check(self.path=='/account/' and self.headers.get('Origin') in allowed
                   and self.headers.get('Sec-Fetch-Site','same-origin')=='same-origin'
                   and self.headers.get_content_type()=='application/json')
             size = int(self.headers.get('Content-Length','0'))

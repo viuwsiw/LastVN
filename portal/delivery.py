@@ -13,6 +13,11 @@ from email.utils import formatdate, make_msgid
 from pathlib import Path
 
 
+def source():
+    ip = os.environ.get("LASTVN_WEB_IPV4")
+    return (ip, 0) if ip else None
+
+
 def config():
     folder = Path(os.environ.get('CREDENTIALS_DIRECTORY', '/etc/lastvn-mail'))
     return json.loads((folder/'smtp.json').read_bytes())
@@ -41,7 +46,7 @@ def postbox(cfg, recipient, msg):
     string = 'AWS4-HMAC-SHA256\n'+stamp+'\n'+scope+'\n'+hashlib.sha256(canonical.encode()).hexdigest()
     sig = hmac.digest(key,string.encode(),'sha256').hex()
     headers['Authorization'] = f"AWS4-HMAC-SHA256 Credential={cfg['key_id']}/{scope}, SignedHeaders={signed}, Signature={sig}"
-    conn = http.client.HTTPSConnection(host,443,timeout=12)
+    conn = http.client.HTTPSConnection(host,443,timeout=12,source_address=source())
     try:
         conn.request('POST',path,payload,headers)
         response = conn.getresponse()
@@ -59,9 +64,9 @@ def authenticated(cfg):
         server = None
         try:
             if port == 465:
-                server = smtplib.SMTP_SSL('smtp.yandex.ru',port, local_hostname="lastvn.ru", timeout=5,context=context)
+                server = smtplib.SMTP_SSL('smtp.yandex.ru',port, source_address=source(), local_hostname="lastvn.ru", timeout=5,context=context)
             else:
-                server = smtplib.SMTP('smtp.yandex.ru',port, local_hostname="lastvn.ru", timeout=5)
+                server = smtplib.SMTP('smtp.yandex.ru',port, source_address=source(), local_hostname="lastvn.ru", timeout=5)
                 server.starttls(context=context)
             server.login(cfg['mail'],cfg['password'])
         except OSError as exc:

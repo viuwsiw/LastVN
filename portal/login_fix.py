@@ -23,6 +23,7 @@ COMBINED = {
     "portal.py": "fb745a7a8c8de1865f400bba3023d56cc087f002849d2d214ce11289dc9e6d91",
     "index.html": "087a89bd05df6d4f5a91f644dd3747d82cd6bef5dcf05f6b50f8d96babe1f28a",
 }
+PRE_CUTOVER = {'telegram_bot.py': '15ac4d15a080623a51d6d92257925d9a066179702f4e3fd467412d9924c235de', 'delivery.py': '8258ac913283d1e1a40b0209dd161a2e8cbf0c3b45aca33775f12da7cbd85891', 'health.py': '797e111dd9501c7916f4026107bd5379138cd126da8d1f107a28b7f8e35088dc', 'portal.py': '404fd69863294c610999e76a8f43a70c5e970edfadbc4e6a5bc9e96f15c5be21'}
 BASE = {
     "auth_box.py": "27b7d92ea41e38d2f84e995bd46562ed0342a717c5e6a2adfdcca86a1c13dde9",
     "delivery.py": "2b84b0afac0cdd92842d28ee1a6ea4342c6329b0735a08d53d9dff15da125bf6",
@@ -114,7 +115,8 @@ def check_redirect(url):
 
 
 def verify(page, enabled):
-    entry_fix.verify(page)
+    address = os.environ.get("LASTVN_WEB_IPV4", "127.0.0.1")
+    entry_fix.verify(page, address)
     curl = [
         "curl",
         "-q",
@@ -124,7 +126,7 @@ def verify(page, enabled):
         "--max-time",
         "6",
         "--resolve",
-        "lastvn.ru:443:127.0.0.1",
+        f"lastvn.ru:443:{address}",
     ]
     me = json.loads(
         subprocess.check_output(
@@ -148,7 +150,7 @@ def verify(page, enabled):
         for port in (443, 19443):
             origin = "https://lastvn.ru" + (":19443" if port == 19443 else "")
             reply = subprocess.check_output(curl[:-1] + [
-                f"lastvn.ru:{port}:127.0.0.1", "-H", "Origin: " + origin,
+                f"lastvn.ru:{port}:{address}", "-H", "Origin: " + origin,
                 "-H", "Content-Type: application/json", "-d",
                 json.dumps({"op": "telegram_begin", "origin": origin}), origin + "/account/",
             ])
@@ -326,8 +328,8 @@ def deploy(files, enabled):
     page = files[APP / "index.html"]
     try:
         for path, data in files.items():
-            mode = path.stat().st_mode & 0o777 if path == install.SUB else 0o644
-            write(path, data, 0o600 if path in (SECRET, PORTAL_SMTP) else mode)
+            mode = path.stat().st_mode & 0o777 if path in (install.SUB, Path("/usr/local/sbin/lastos-admin")) else 0o644
+            write(path, data, 0o600 if path in (SECRET, PORTAL_SMTP, Path("/root/lastvn-de-links.tsv")) else mode)
         if install.SUB in files:
             subprocess.run(["systemctl", "restart", "lastvn-subscription"], check=True)
         activate()
@@ -339,6 +341,9 @@ def deploy(files, enabled):
                     subprocess.run(["systemctl", "is-active", "--quiet", "lastvn-subscription"], check=True)
                 if NG in files:
                     install.check_profiles(sample=True)
+                    if os.environ.get("LASTVN_WEB_IPV4"):
+                        import cutover
+                        cutover.verify()
                 break
             except Exception:
                 if attempt == 9:
@@ -369,8 +374,8 @@ def main():
         sys.exit(
             "Argon2id requires cryptography >=44 with OpenSSL support. No changes made."
         )
-    if sys.argv[1:] not in (["check"], ["apply"], ["apply","--smtp"]):
-        sys.exit("check | apply [--smtp]")
+    if sys.argv[1:] not in (["check"], ["apply"], ["apply","--smtp"], ["apply","--web"]):
+        sys.exit("check | apply [--smtp | --web]")
     subprocess.run([sys.executable, "-IB", str(HERE / "build.py")], check=True)
     files = {
         APP / name: (HERE / name).read_bytes()
@@ -388,7 +393,10 @@ def main():
         block = callback(domain.TLS)
         if callback(block) != block:
             raise ValueError("Callback")
-        assert subscription_location(subscription_location(block)) == subscription_location(block)
+        import cutover
+        block = cutover.canonical(guard(block))
+        if subscription_location(subscription_location(block)) != subscription_location(block):
+            raise ValueError("Non-idempotent subscription guard")
         subscription_page((HERE.parent/"lastos-subscriptions.py").read_text())
         print("BUILD_OK")
         return
@@ -405,6 +413,7 @@ def main():
             if current != files[APP / name] and digest(current) not in (
                 sha,
                 PREVIOUS.get(name),
+                PRE_CUTOVER.get(name),
                 COMBINED.get(name),
                 {"portal.py":"5145e212bb4a7cd3825df5bfc0641639756a230cfb95feec775c1e71395bf774",
                  "index.html":"d40206147ed69b64f2b71a04bee43fa6d8959652400861bf68a8dd3fc7794082"}.get(name),
@@ -420,7 +429,12 @@ def main():
             ):
                 sys.exit("VERSION_MISMATCH " + name)
         print("Telegram callback https://lastvn.ru/auth/telegram/callback")
-        if SECRET.is_file():
+        web = "--web" in sys.argv
+        if web:
+            import cutover
+            cutover.preflight()
+            client = ""
+        elif SECRET.is_file():
             client = input("Telegram Web Login Client ID (Enter = keep existing): ").strip()
         else:
             client = input("Telegram Web Login Client ID (or SKIP to leave Telegram disabled): ").strip()
@@ -465,7 +479,10 @@ def main():
         if direct in files:
             files[direct] = subscription_location(files[direct].decode()).encode()
         print("SUBSCRIPTION_UI_VALIDATED")
-        prepare_mail(files, repair="--smtp" in sys.argv)
+        if web:
+            cutover.prepare(files, NG, direct)
+        else:
+            prepare_mail(files, repair="--smtp" in sys.argv)
         deploy(files, enabled)
 
 

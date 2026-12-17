@@ -18,6 +18,12 @@ def verify(expected):
                 'curl', '-q', '--noproxy', '*', '-fsS', '--max-time', '8',
                 '--resolve', f'{host}:{port}:127.0.0.1', '-w', '%{http_code}',
                 f'https://{host}:{port}/'])
+            if host != 'lastvn.ru' and result.endswith(b'302'):
+                redirect = subprocess.check_output(['curl','-q','--noproxy','*','-fsS','--max-time','8',
+                    '--resolve',f'{host}:{port}:127.0.0.1','-o','/dev/null','-w','%{http_code} %{redirect_url}',
+                    f'https://{host}:{port}/'])
+                if redirect==b'302 https://lastvn.ru/':
+                    continue
             if result != expected + b'200':
                 raise RuntimeError(f'Unexpected response at {host}:{port}')
             print(host, port, 'OK')
