@@ -293,6 +293,7 @@ def run(tmp, nginx, haproxy, xray):
                     with closing(portal.connect()) as db:
                         code=portal.tg.issue(portal,db,123,"login:")
                     p.locator("#enter").click()
+                    assert p.get_by_role("button",name="Войти через Telegram",exact=True).get_attribute("data-go")=="telegramLogin"
                     p.locator("[data-go=tglogin]").click()
                     assert p.locator("#panel a[href*='start=login']").count()==1
                     p.locator("#panel input[name=code]").fill(code)
@@ -311,7 +312,7 @@ def run(tmp, nginx, haproxy, xray):
                         route.fulfill(status=302,headers={"Location":oidc.CALLBACK+"?code=fixture-"+mode+"&state="+q["state"][0]})
                     p.route("https://oauth.telegram.org/**",provider)
                     p.locator("#enter").click()
-                    p.locator("[data-go=telegramLogin]").click()
+                    p.get_by_role("button",name="Войти через Telegram",exact=True).click()
                     p.locator("#user").wait_for()
                     assert "fixture" in p.locator("#user").inner_text()
                     assert p.url==res.url+"#account", p.url

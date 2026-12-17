@@ -6,7 +6,7 @@ import http.client
 import json
 import os
 import secrets
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import jwt
 
@@ -62,7 +62,8 @@ class Telegram:
                     "nonce": nonce,
                     "code_challenge_method": "S256",
                     "code_challenge": challenge,
-                }
+                },
+                quote_via=quote,
             )
         )
 
@@ -70,6 +71,7 @@ class Telegram:
         auth = base64.b64encode(f"{self.client}:{self.secret}".encode()).decode()
         body = urlencode(
             {
+                "client_id": self.client,
                 "code": code,
                 "grant_type": "authorization_code",
                 "redirect_uri": CALLBACK,

@@ -55,6 +55,9 @@ class Tests(unittest.TestCase):
         url = self.a.begin(BROWSER, purpose, CTX)
         q = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
         self.assertEqual(q["code_challenge_method"], "S256")
+        self.assertEqual(q["redirect_uri"], CALLBACK)
+        self.assertEqual(q["client_id"], "123")
+        self.assertEqual(q["scope"], "openid profile")
         self.assertNotIn("secret", url)
         values = {
             "iss": ISSUER,
@@ -70,7 +73,13 @@ class Tests(unittest.TestCase):
 
         def mock(path, body=None, headers=None):
             if path == "/token":
-                verifier = parse_qs(body)["code_verifier"][0]
+                form = parse_qs(body, keep_blank_values=True, strict_parsing=True)
+                self.assertEqual(form["redirect_uri"], [q["redirect_uri"]])
+                self.assertEqual(form["client_id"], [q["client_id"]])
+                self.assertEqual(form["code"], [code])
+                self.assertEqual(form["grant_type"], ["authorization_code"])
+                self.assertEqual(headers["Authorization"], "Basic " + base64.b64encode(b"123:secret").decode())
+                verifier = form["code_verifier"][0]
                 self.assertEqual(
                     q["code_challenge"],
                     base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())

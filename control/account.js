@@ -55,7 +55,9 @@ function action(text,fn,submit=false){
 function back(){action('Вернуться в кабинет',()=>route())}
 async function oidc(purpose){
  const url=new URL(await api({op:'begin',purpose}));
- if(url.origin!=='https://oauth.telegram.org'||url.pathname!=='/auth')throw Error('Ошибка входа Telegram.');
+ const redirects=url.searchParams.getAll('redirect_uri');
+ if(url.origin!=='https://oauth.telegram.org'||url.pathname!=='/auth'||url.username||url.password||
+    redirects.length!==1||redirects[0]!=='https://lastvn.ru/auth/telegram/callback')throw Error('Ошибка входа Telegram.');
  sessionStorage.setItem('lv-intent',purpose);
  if(purpose==='register')sessionStorage.setItem('lv-invite',invite);
  location.assign(url.href)

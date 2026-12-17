@@ -32,7 +32,7 @@ BASE = {
     "health.py": "36047b915f6b8785c9a50274f8502d35c6b90ce68e1a4c497ac641da5cbb8063",
     "index.html": "7301ed8a0addb0ced922dfc0b2ef10992b07aa6f3562e16e5105d4e5a452c280",
 }
-PAGE = "d40206147ed69b64f2b71a04bee43fa6d8959652400861bf68a8dd3fc7794082"
+PAGE = "0f0ca77c4f55c265910f7ac44a39ec958abfc29ec57a9d2563925946e2406ebd"
 WHEEL = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
 
 

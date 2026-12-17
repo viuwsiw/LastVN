@@ -131,7 +131,9 @@ function show(s,msg=''){
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
-  fields=jump(bot?'tglogin':'telegramLogin','Войти через Telegram')+'<div class="divider">или</div>'+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти по паролю';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+  const primary=telegramLogin||!bot?'telegramLogin':'tglogin';
+  fields=jump(primary,'Войти через Telegram')+'<div class="divider">или</div>'+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти по паролю';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
+  if(telegramLogin&&bot)links+=jump('tglogin','Ввести код от бота')
  }else if(s==='register'){
   if(invitation)intro='Подтвердите приглашение через свой аккаунт Telegram.';
   links=(invitation?jump('telegramLogin','Подтвердить через Telegram'):'')+jump('login','Войти')
