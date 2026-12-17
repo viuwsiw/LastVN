@@ -16,6 +16,7 @@
 #   sudo bash lastvn.sh selfsteal [домен] — маскировка под свой сайт (против шейпинга DPI)
 #   sudo bash lastvn.sh speed            — проверить канал сервера и нагрузку CPU
 #   sudo bash lastvn.sh inventory        — read-only инвентаризация ресурсов и сети
+#   sudo bash lastvn.sh backup           — локальная резервная копия конфигурации
 #   sudo bash lastvn.sh upgrade          — пересобрать конфиг по последней версии скрипта (ключи сохраняются)
 #   sudo bash lastvn.sh mtproto [--port 8443] [--domain IP.sslip.io] — прокси для Telegram
 #   sudo bash lastvn.sh mtproto-remove   — удалить прокси для Telegram
@@ -778,6 +779,7 @@ cmd_upgrade() {
   LAB2_SNI=$(sed -n 's/^LAB2_SNI=//p' "$STATE" 2>/dev/null || true)
   local SPLIT_PORT; SPLIT_PORT=$(sed -n 's/^SPLIT_PORT=//p' "$STATE" 2>/dev/null || true)
   local LOGLEVEL; LOGLEVEL=$(sed -n 's/^LOGLEVEL=//p' "$STATE" 2>/dev/null || true)
+  create_backup "upgrade"
   install -m600 "$CONFIG" "$CONFIG.bak"
   write_config "$port" "$sni" "$priv" "$sid" "$path" "$clients" "$target"
   if ! "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null; then
@@ -820,6 +822,51 @@ cmd_speed() {
   echo
   echo "CPU процессов (во время спидтеста на телефоне запусти: top):"
   ps -eo comm,%cpu,rss --sort=-%cpu | awk 'NR==1 || /xray|mtg|nginx/' | head -6
+}
+
+backup_dir() { echo /var/lib/lastvn/backups; }
+
+create_backup() {
+  local reason=${1:-manual} dir stamp archive
+  dir=$(backup_dir)
+  install -d -m700 "$dir"
+  stamp=$(date '+%Y%m%d-%H%M%S')
+  archive="$dir/lastvn-$stamp-$reason.tar.gz"
+  tar -czf "$archive" --ignore-failed-read \
+    --exclude='*.bak' --exclude='down.bin' \
+    "$CONFIG" "$STATE" "$TOKENS" "$NGINX_CONF" "$MTG_CONF" \
+    /etc/nginx/conf.d/lastvn-http.conf "$SELFSTEAL_CONF" 2>/dev/null || true
+  chmod 600 "$archive"
+  find "$dir" -maxdepth 1 -type f -name 'lastvn-*.tar.gz' -printf '%T@ %p\n' 2>/dev/null \
+    | sort -nr | awk 'NR>10 {sub(/^[^ ]+ /, ""); print}' \
+    | while IFS= read -r old; do rm -f -- "$old"; done
+  printf '%s reason=%s archive=%s\n' "$(date '+%F %T%z')" "$reason" "$archive" >> "$(log_dir)/backup.log"
+  echo "$archive"
+}
+
+cmd_backup() {
+  need_root; need_installed
+  local archive; archive=$(create_backup manual)
+  green "Резервная копия создана: $archive"
+}
+
+write_metric() {
+  local dir=$1 iface=$2 rx=$3 tx=$4 cpu=$5
+  local mem_used mem_total load retrans connections
+  mem_used=$(free -m 2>/dev/null | awk '/Mem:/ {print $3}')
+  mem_total=$(free -m 2>/dev/null | awk '/Mem:/ {print $2}')
+  load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)
+  retrans=$(nstat -az TcpRetransSegs 2>/dev/null | awk '/TcpRetransSegs/ {print $2; exit}')
+  connections=$(ss -Htn state established 2>/dev/null | wc -l)
+  jq -nc --arg ts "$(date --iso-8601=seconds)" --arg iface "$iface" \
+    --argjson rx "${rx:-0}" --argjson tx "${tx:-0}" --argjson cpu "${cpu:-0}" \
+    --argjson mem_used "${mem_used:-0}" --argjson mem_total "${mem_total:-0}" \
+    --arg load "${load:-0}" --arg retrans "${retrans:-0}" --argjson connections "$connections" \
+    '{ts:$ts,iface:$iface,rx_mbit:$rx,tx_mbit:$tx,cpu_percent:$cpu,mem_used_mb:$mem_used,mem_total_mb:$mem_total,load:$load,tcp_retransmits:$retrans,established_connections:$connections}' \
+    >> "$dir/metrics.jsonl"
+  if [[ $(stat -c %s "$dir/metrics.jsonl" 2>/dev/null || echo 0) -gt 10000000 ]]; then
+    tail -n 50000 "$dir/metrics.jsonl" > "$dir/metrics.jsonl.tmp" && mv "$dir/metrics.jsonl.tmp" "$dir/metrics.jsonl"
+  fi
 }
 
 # ---------- Reality self-steal: маскировка под собственный сайт на этом же IP ----------
@@ -991,6 +1038,7 @@ cmd_monitor_loop() {
     drx=$(( (rx - prx) * 8 / 1000000 )); dtx=$(( (tx - ptx) * 8 / 1000000 ))
     cpu=$(( total > ptotal ? 100 - 100 * (idle - pidle) / (total - ptotal) : 0 ))
     prx=$rx; ptx=$tx; pidle=$idle; ptotal=$total
+    write_metric "$dir" "$iface" "$drx" "$dtx" "$cpu"
     if (( drx >= 2 || dtx >= 2 )); then
       local lp lp2; lp=$(sed -n 's/^LAB_PORT=//p; s/^SPLIT_PORT=//p' "$STATE" 2>/dev/null | head -1 || true); lp2=$(sed -n 's/^LAB2_PORT=//p' "$STATE" 2>/dev/null || true)
       printf '%s rx(от клиентов)=%sMbit tx(к клиентам)=%sMbit cpu=%s%% conn443=%s%s\n' \
@@ -1456,6 +1504,7 @@ case ${1:-} in
   debug)     shift; cmd_debug "$@" ;;
   logs)      cmd_logs ;;
   inventory) cmd_inventory ;;
+  backup)    cmd_backup ;;
   monitor-loop) cmd_monitor_loop ;;
   selfsteal) shift; cmd_selfsteal "$@" ;;
   speed)     cmd_speed ;;
