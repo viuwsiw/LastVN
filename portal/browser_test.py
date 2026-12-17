@@ -31,7 +31,9 @@ def main(tmp):
     srv=a.Server(sock,a.Handler)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     env={'__name__':'fixture'}
-    exec(login_fix.subscription_page(Path('../lastos-subscriptions.py').read_text()),env)
+    installed = login_fix.install.patch(Path('../lastos-subscriptions.py').read_text())
+    legacy = installed.replace('data-ui="glass-subscription"', 'data-ui="legacy"')
+    exec(login_fix.web_subscription(legacy),env)
     env.update(CENTRAL_DE=True,DE_ONLY=True,NAME='LastVN: Германия 🇩🇪')
     failures=[]
     def route(r):
@@ -58,7 +60,7 @@ def main(tmp):
             r.fulfill(status=response.status,headers=headers,body=response.read())
             c.close()
         elif r.request.url==a.SUB+token:
-            r.fulfill(content_type='text/html; charset=utf-8',headers={'Content-Security-Policy':login_fix.subscription_csp()},body=env['card']('demo',14312321344,0,0,'/sub/'+token,uploaded=1431321344))
+            r.fulfill(content_type='text/html; charset=utf-8',headers={'Content-Security-Policy':login_fix.subscription_csp()},body=env['_lv_web_card']('demo',14312321344,0,0,'/sub/'+token,uploaded=1431321344))
         elif r.request.url==a.HOST+'/':
             r.fulfill(content_type='text/html; charset=utf-8',body=Path('index.html').read_text())
         else:

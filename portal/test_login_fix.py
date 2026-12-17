@@ -134,6 +134,32 @@ class GlassUpgrade(unittest.TestCase):
         with self.assertRaises(ValueError):
             fix.subscription_page(old.replace("def card(", "def card(extra,",1))
 
+    def test_site_links_variant(self):
+        import site_links
+        current = fix.install.patch((fix.HERE.parent/"lastos-subscriptions.py").read_text())
+        old = site_links.patch(current)
+        self.assertNotEqual(old,current)
+        self.assertEqual(fix.web_subscription(old),current)
+
+    def test_local_renderer_browser_only(self):
+        current = fix.install.patch((fix.HERE.parent/"lastos-subscriptions.py").read_text())
+        old = current.replace("data-ui=\"glass-subscription\"", "data-ui=\"local\"")
+        with self.assertRaises(ValueError):
+            fix.subscription_page(old)
+        new = fix.web_subscription(old)
+        self.assertEqual(fix.web_subscription(new), new)
+        self.assertEqual(new.split("profile = branded_profile",1)[1],old.split("profile = branded_profile",1)[1])
+        env = {"__name__":"fixture"}
+        exec(new,env)
+        env.update(CENTRAL_DE=True,DE_ONLY=True)
+        args=("demo",10,0,0,"/sub/"+"b"*32)
+        self.assertIn(b'data-ui="glass-subscription"',env["_lv_web_card"](*args))
+        env["card"]=lambda *args:b"unavailable"
+        self.assertEqual(env["_lv_web_card"](*args),b"unavailable")
+        for changed in (old.replace("def card(","def card(extra,"),old.replace("self.answer(200, card(","self.answer(201, card(")):
+            with self.assertRaises(ValueError):
+                fix.web_subscription(changed)
+
     def test_web_config_preserves_domain_and_guards(self):
         import domain
         for text in (domain.HTTP+domain.TLS,domain.TLS.replace("ssl proxy_protocol","ssl")):

@@ -231,11 +231,65 @@ def known_assets(block):
         return False
     return digest(ast.get_source_segment(block,card).strip().encode()) in {
         digest((HERE / "card.py").read_bytes().strip()),
+        # Early interactive build, plus variants emitted by site_links.patch.
+        "e80e162663c42aa8f6afd607929584f73e9076d560dbb925ad094ffd03ecd6a0",
+        "653e9ed86c813e6cd94ad96220e733f55771ebfd838a693dc824dd2310951def",
+        "846bde4fce335ac1103e6a03195a17d0750548279529c86b551056ee84f57ae2",
+        "c34161ccb5424abe6db3977aa1f506f97b0aa0db292469a55e0c7128e53da53f",
+        "4c54f3164e667b7d8f4e2ad9443ec509a48503482c219d98abb2ed584c3b810f",
         "3841b223fb82488acb9dd7631074fb3e2e847cc62bcbdb3b53db43aad70c82cc",
         "95f18b3045bc5423971220400a73f8d03c493a7789e8c058521657075f93ebdd",
         "facb8f996d124afc9b92b3930df74080a7f553716e87396e3040afbc7d56f3c8",
         "1a263ff9230108a8534fba08665aa84bb507e4a5d498aa6b5e6be8e95c9187fc",
     }
+
+
+def web_subscription(source):
+    """Adapt only the verified browser response when a local renderer differs."""
+    call = """self.answer(200, card(nick, used, quota, rate, location.path, bool(settings),
+                                  uploaded=uploaded, has_ru_split=has_ru_split), "text/html; charset=utf-8")"""
+    adapted = call.replace(" card(", " _lv_web_card(")
+    assets = install.renderer().split("\n", 1)[1]
+    for name in ("PORTAL_GUIDE", "PORTAL_CSS", "PORTAL_JS"):
+        assets = assets.replace(name, "_LV_WEB_" + name)
+    assets = assets.replace("def card(", "def _lv_glass_card(", 1)
+    adapter = assets + """def _lv_web_card(*args, **kwargs):
+    original = card(*args, **kwargs)
+    if not CENTRAL_DE or not isinstance(original, bytes) or 'Моя подписка'.encode() not in original:
+        return original
+    return _lv_glass_card(*args, **kwargs)
+
+
+"""
+    if "_lv_web_card" in source:
+        if source.count(adapter)==1 and source.count(adapted)==1 and call not in source:
+            return source
+        raise ValueError("Modified subscription adapter")
+    try:
+        return subscription_page(source)
+    except ValueError as exc:
+        if str(exc) != "VERSION_MISMATCH subscription":
+            raise
+
+    # Keep the original module including custom checks and the entire machine
+    # profile branch. Accept only the known call inside Handler.do_GET.
+    tree = ast.parse(source)
+    cards = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name=="card"]
+    handlers = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name=="Handler"]
+    expected = ast.parse((HERE/"card.py").read_text()).body[0]
+    if (len(cards)!=1 or cards[0].decorator_list or ast.dump(cards[0].args)!=ast.dump(expected.args)
+            or len(handlers)!=1 or handlers[0].decorator_list or source.count(call)!=1
+            or "_LV_WEB_" in source or "_lv_glass_card" in source):
+        raise ValueError("Unknown subscription interface " + digest(source.encode())[:12])
+    handler = handlers[0]
+    methods = [n for n in handler.body if isinstance(n, ast.FunctionDef) and n.name=="do_GET"]
+    if len(methods)!=1 or call not in ast.get_source_segment(source, methods[0]):
+        raise ValueError("Unknown HTML response")
+    pos = sum(map(len, source.splitlines(keepends=True)[:handler.lineno-1]))
+    result = source[:pos] + adapter + source[pos:].replace(call, adapted, 1)
+    compile(result, str(install.SUB), "exec")
+    print("BROWSER_ADAPTER_READY", digest(source.encode())[:12])
+    return result
 
 
 def subscription_page(source):
@@ -472,7 +526,7 @@ def main():
                 sys.exit("PyJWT hash mismatch")
             files[wheel] = data
         original = install.SUB.read_text()
-        updated = subscription_page(original)
+        updated = web_subscription(original) if web or "_lv_web_card" in original else subscription_page(original)
         if updated != original:
             files[install.SUB] = updated.encode()
         files[NG] = subscription_location(files[NG].decode()).encode()
