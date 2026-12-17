@@ -1,4 +1,4 @@
-"""Limit one paced read without replacing the installed quota or persistence code."""
+"""Upgrade the verified legacy loop, or constrain reads in a customized meter."""
 import ast
 import hashlib
 from pathlib import Path
@@ -14,7 +14,10 @@ def method(source):
 def patch(source):
     old,node = method(source)
     template = (Path(__file__).resolve().parents[1]/'lastos-limits.py').read_text()
-    if old == method(template)[0]:
+    if old == method(template)[0] or (
+        'pending = memoryview(await reader.read(' in old and
+        'pending = pending[len(chunk):]' in old and 'int(self.rate * .002)' in old
+    ):
         return source
     if 'await asyncio.wait([tasks[1]], timeout=120)' not in source:
         raise ValueError('Duplex update required first')
@@ -34,8 +37,22 @@ def patch(source):
     arg = call.args[0]
     size = ast.unparse(arg)
     bound = 'max(256, int(self.rate * 0.002))'
-    if size.startswith('min(') and bound in size:
-        return source
+    limited = size.startswith('min(') and bound in size
+    # Compare executable code independently of comments and read size.
+    # dcd520c is the last single-block release. A rate reduction while an
+    # unlimited read is outstanding can otherwise monopolize the account.
+    call.args = [ast.Constant(0)]
+    legacy_loop = hashlib.sha256(ast.unparse(node).encode()).hexdigest() == (
+        '5ecab403d95b4a485eba701ab9ff9b7c5d663ced58fcaeb2f6055dd3ddf6327b')
+    if limited:
+        if not legacy_loop or not isinstance(arg,ast.IfExp):
+            return source
+        original = ast.unparse(arg.orelse)
+        expected = f'min(({original}), {bound}) if self.rate else ({original})'
+        if ast.dump(arg) != ast.dump(ast.parse(expected,mode="eval").body):
+            raise ValueError('Custom read limit')
+        arg = arg.orelse
+        size = original
     # Legacy installations select the chunk size conditionally. Keep the
     # condition intact and cap only its bounded integer result.
     legacy = (isinstance(arg,ast.IfExp)
@@ -44,6 +61,15 @@ def patch(source):
     if not (legacy or isinstance(arg,ast.Constant) and type(arg.value) is int and 4096 <= arg.value <= 262144
             or size=='131072 if not self.rate or self.rate >= 37500000 else 65536'):
         raise ValueError('Unexpected read size')
+    if legacy_loop:
+        # Keep the host's read policy and SQLite helpers; only the timing
+        # and per-lock slices come from the current Meter.download.
+        upgraded = method(template)[0].replace('reader.read(131072)', f'reader.read({size})')
+        if source.count(old)!=1:
+            raise ValueError('Ambiguous download loop')
+        result = source.replace(old,upgraded,1)
+        compile(result,'lastos-limits','exec')
+        return result
     if arg.lineno!=arg.end_lineno:
         raise ValueError('Multiline read size')
     lines = source.splitlines(keepends=True)

@@ -49,7 +49,7 @@ async def run(binary, source, rounds):
             db.execute(f'CREATE TABLE {table} (nick TEXT PRIMARY KEY, bytes INTEGER)')
         cls = runpy.run_path(str(source))['Meter']
         cls.connection.__globals__['GATEWAY_PORT'] = port(back)
-        account = cls('sample', dict(quota=0,mbps=0,port=16101), db)
+        account = cls('sample', dict(quota=0,mbps=150,port=16101), db)
         relay = await listen(account.connection)
         sites = json.loads(Path(__file__).with_name('sites.json').read_text())
         cfg = dict(
@@ -128,9 +128,9 @@ async def run(binary, source, rounds):
 
         for domain in ('lastvn.ru','www.lastvn.ru'):
             await route_check(domain,b'DE')
-        for domain in ('test.lastvn.ru','otherlastvn.ru','example.ru','vk.com'):
+        for domain in ('test.lastvn.ru','otherlastvn.ru','example.ru','xn--e1afmkfd.xn--p1ai','vk.com'):
             await route_check(domain,b'RU')
-        print('EXACT_WEB_DE OTHER_RU_OK')
+        print('EXACT_WEB_DE OTHER_RU_OK cap=150Mbps')
         await asyncio.gather(video(),notifications())
         # The same DE flow must survive the loss of RU. Neither a domain
         # nor an IP-only request may escape through the default backend.
