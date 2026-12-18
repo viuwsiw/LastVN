@@ -102,7 +102,7 @@ class Host(unittest.TestCase):
                     return real(data)
                 with patch.multiple(perf,HQ=root,METER=meter,METRICS=metrics_path,
                         PROFILE=root/'net_profile.py',UNIT=root/'perf.service',BACK=root/'backup',
-                        digest=simulate_known),patch.object(perf,'system'),patch.object(perf,'restart') as restart:
+                        digest=simulate_known,preflight=lambda:None,hq_ready=lambda:True),patch.object(perf,'system'),patch.object(perf,'restart') as restart:
                     if fail:
                         restart.side_effect=[RuntimeError('failed start'),None]
                         self.assertRaises(RuntimeError,perf.install)
@@ -114,3 +114,27 @@ class Host(unittest.TestCase):
                     self.assertFalse(perf.UNIT.exists())
                     self.assertEqual(meter.read_bytes(),before)
                     self.assertEqual(metrics_path.read_bytes(),b'old metrics')
+
+    def test_interrupted_rollback_retries_hq_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            back=root/'backup'
+            back.mkdir()
+            metrics_file=root/'metrics.py'
+            metrics_file.write_bytes(b'old')
+            (back/'metrics.py').write_bytes(b'old')
+            meta={str(metrics_file):[perf.digest(b'old'),perf.digest(b'new')]}
+            (back/'files.json').write_text(json.dumps(meta))
+            with patch.multiple(perf,BACK=back,METRICS=metrics_file),patch.object(perf,'system') as ctl, \
+                    patch.object(perf,'preflight') as check,patch.object(perf,'hq_ready') as ready, \
+                    patch.object(perf.time,'sleep'):
+                ready.return_value=False
+                check.side_effect=RuntimeError('invalid')
+                self.assertRaises(RuntimeError,perf.recover)
+                self.assertTrue(back.exists())
+                check.side_effect=None
+                ready.side_effect=[False,True,True,True]
+                perf.recover()
+                self.assertFalse(back.exists())
+                self.assertEqual(ctl.call_args_list[-2].args,('reset-failed','lastvn-hq'))
+                self.assertEqual(ctl.call_args_list[-1].args,('start','lastvn-hq'))

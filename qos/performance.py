@@ -90,8 +90,68 @@ def restart(files):
             system('is-active','--quiet',service)
 
 
-def rollback():
+READY = Path('/run/lastvn-hq/ready')
+
+
+def hq_ready():
+    return (READY.is_file() and sp.run(['systemctl','is-active','--quiet','lastvn-hq'],
+                                      timeout=10).returncode == 0)
+
+
+def preflight():
+    # The daemon can keep its previous plan in RAM after a rejected config.
+    # Check that the installed version can reconstruct the plan before stopping it.
+    result = sp.run(['/usr/bin/python3','-B',str(HQ/'hq.py'),'check'],
+                    capture_output=True,text=True,timeout=20)
+    if result.returncode:
+        report(result.stdout+'\n'+result.stderr)
+        raise RuntimeError('HQ_PLAN_REJECTED')
+
+
+def report(log):
+    # Print categories, never raw config lines, UUIDs, addresses or account names.
+    causes = {'Insufficient pool':'POOL_BUDGET','Uncovered VLESS':'ROUTE_POLICY',
+              'Missing VLESS':'MISSING_ROUTE','Missing LastOS':'ACCOUNT_MISSING',
+              'Active account mismatch':'ACCOUNT_MISMATCH','Foreign lo root':'LO_ROOT_BUSY',
+              'Shared account port':'DUPLICATE_PORT','Unexpected outbound':'OUTBOUND_MISMATCH',
+              'Operation not permitted':'PERMISSIONS','File exists':'TC_CONFLICT',
+              'PermissionError':'FILE_PERMISSIONS','ModuleNotFoundError':'MISSING_MODULE',
+              'JSONDecodeError':'INVALID_JSON','KeyError':'MISSING_FIELD',
+              'Start request repeated':'START_LIMIT','CalledProcessError':'COMMAND_FAILURE',
+              'No such file':'MISSING_FILE','Invalid argument':'INVALID_ARGUMENT'}
+    print('HQ_REASON',','.join(v for k,v in causes.items() if k in log) or 'UNKNOWN',flush=True)
+
+
+def start_previous():
+    if hq_ready():
+        return
+    preflight()
+    system('reset-failed','lastvn-hq')
+    system('start','lastvn-hq')
+    for _ in range(60):
+        if hq_ready():
+            time.sleep(1)
+            if hq_ready():
+                return
+        time.sleep(.5)
+    raise RuntimeError('HQ_NOT_READY')
+
+
+def recover():
+    # Previous release may have put every file back and then failed in restart().
+    # Retrying rollback in that case used to skip the failed service entirely.
+    if not BACK.exists():
+        if hq_ready():
+            print('HQ_ALREADY_READY')
+            return
+        raise RuntimeError('NO_PERF_BACKUP')
+    rollback(recovering=True)
+
+
+def rollback(recovering=False):
     meta=json.loads((BACK/'files.json').read_text())
+    if recovering and (str(METER) in meta or str(METRICS) not in meta):
+        raise RuntimeError('NOT_THE_EXPECTED_METER_UNCHANGED_BACKUP')
     changed=[]
     for name,pair in meta.items():
         path=Path(name)
@@ -111,10 +171,17 @@ def rollback():
             path.unlink()
         else:
             put(path,(BACK/path.name).read_bytes())
-    system('daemon-reload')
+    if UNIT in changed:
+        system('daemon-reload')
+    if METRICS in changed:
+        system('reset-failed','lastvn-hq')
     restart(changed)
+    if str(METRICS) in meta and METRICS not in changed:
+        start_previous()
+    if recovering and not hq_ready():
+        raise RuntimeError('HQ_NOT_READY')
     BACK.rename(BACK.with_name(BACK.name+'.restored.'+str(time.time_ns())))
-    print('PERF_ROLLBACK_OK')
+    print('HQ_RECOVERED' if recovering else 'PERF_ROLLBACK_OK')
 
 
 def install():
@@ -122,6 +189,9 @@ def install():
         raise ValueError('Existing installation or backup')
     system('is-active','--quiet','lastos-limits')
     system('is-active','--quiet','lastvn-hq')
+    preflight()
+    if not hq_ready():
+        raise RuntimeError('HQ_NOT_READY_BEFORE_UPDATE')
     for p in (METER,METRICS):
         if p.is_symlink() or p.stat().st_uid != os.geteuid() or p.stat().st_mode & 0o022:
             raise ValueError('Unexpected file ownership')
@@ -170,10 +240,16 @@ def install():
 
 
 if __name__=='__main__':
-    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback']):
-        raise SystemExit('DE root: apply|rollback')
+    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['recover']):
+        raise SystemExit('DE root: apply|rollback|recover')
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock, open('/run/lastvn-hq-install.lock','a') as other:
         for f in (lock,other):
             fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        (install if sys.argv[1]=='apply' else rollback)()
+        try:
+            {'apply':install,'rollback':rollback,'recover':recover}[sys.argv[1]]()
+        except (RuntimeError,sp.SubprocessError) as error:
+            log=sp.run(['journalctl','-u','lastvn-hq.service','-n','80','--no-pager','-o','cat'],
+                       capture_output=True,text=True,timeout=10)
+            report(log.stdout)
+            sys.exit('PERF_STOPPED '+str(error))
