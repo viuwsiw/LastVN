@@ -23,15 +23,16 @@ def replace(path, data):
 def configure(cfg, role, sites):
     if role == "nl":
         out, = (o for o in cfg["outbounds"] if o.get("tag") == "ru-v4")
-        dest, = out["settings"]["servers"]
+        dest, = out["settings"].get("servers", [out["settings"]])
         if out["protocol"] != "socks" or (dest["address"], dest["port"]) not in (
                 ("10.203.47.1", 11080), (RU, 11086)):
             raise ValueError("Unexpected NL RU egress")
         dest.update(address=RU, port=11086)
     else:
-        expected = {"tag":"ru-dual", "protocol":"socks", "settings":{"servers":[{"address":RU,"port":11086}]}}
+        expected = {"tag":"ru-dual", "protocol":"socks", "settings":{"address":RU,"port":11086}}
         outs = [o for o in cfg["outbounds"] if o.get("tag") == "ru-dual"]
-        if outs and outs != [expected]:
+        legacy = dict(expected, settings={"servers":[expected["settings"]]})
+        if outs and outs not in ([expected], [legacy]):
             raise ValueError("Existing ru-dual differs")
         if not outs:
             cfg["outbounds"].append(expected)

@@ -38,7 +38,7 @@ def rebuild(cfg):
     """The portal and meters are a mandatory prefix. Reject unknown policies."""
     outs = cfg['outbounds']
     ru, = [o for o in outs if o.get('tag') == 'ru-v4']
-    server, = ru['settings']['servers']
+    server, = ru['settings'].get('servers', [ru['settings']])
     if ru['protocol'] != 'socks' or (server['address'], server['port']) != (INNER['ru'], SOCKS):
         raise ValueError('Unknown RU link')
     direct, = [o for o in outs if o.get('tag') == 'direct']

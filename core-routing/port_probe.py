@@ -90,7 +90,7 @@ fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '''+site+
         uid=str(uuid.uuid4())
         cfg=dict(inbounds=[dict(tag='server',listen=HOST,port=server,protocol='vless',
                           settings=dict(decryption='none',clients=[dict(id=uid)]),streamSettings=stream)],
-                 outbounds=[dict(tag='sink',protocol='socks',settings=dict(servers=[dict(address=HOST,port=endpoint.getsockname()[1])]))],
+                 outbounds=[dict(tag='sink',protocol='socks',settings=dict(address=HOST,port=endpoint.getsockname()[1]))],
                  routing=dict(rules=[dict(inboundTag=['server'],outboundTag='sink')]))
         if transport=='ws':
             stream=dict(stream,wsSettings=dict(path='/ws',host=NAME))
@@ -101,8 +101,8 @@ fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '''+site+
             cfg['inbounds'].append(dict(tag=tag,listen=HOST,port=port,protocol='dokodemo-door',
                                          settings=dict(address='192.0.2.1',port=443,network='tcp')))
             tls=dict(serverName=NAME,pinnedPeerCertSha256=hashlib.sha256(ssl.PEM_cert_to_DER_cert(crt.read_text())).hexdigest(),certificates=[dict(usage='verify',certificateFile=str(crt))],alpn=['http/1.1' if transport=='ws' else 'h2'])
-            cfg['outbounds'].append(dict(tag=tag,protocol='vless',settings=dict(vnext=[dict(address=HOST,port=peer,
-                 users=[dict(id=uid,encryption='none')])]),streamSettings=dict(stream,security='tls',tlsSettings=tls)))
+            cfg['outbounds'].append(dict(tag=tag,protocol='vless',settings=dict(address=HOST,port=peer,
+                 id=uid,encryption='none'),streamSettings=dict(stream,security='tls',tlsSettings=tls)))
             if transport=='reality':
                 cfg['outbounds'][-1]['streamSettings']=dict(network='raw',security='reality',
                     realitySettings=dict(serverName=NAME,fingerprint='chrome',password=public,shortId='0123456789abcdef'))

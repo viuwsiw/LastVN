@@ -319,10 +319,10 @@ def hysteria_profile(user, settings):
                       "settings": {"udp": True}}],
         "outbounds": [{
             "protocol": "vless",
-            "settings": {"vnext": [{
+            "settings": {
                 "address": settings["hostname"], "port": settings["hysteria_port"],
-                "users": [{"id": user.username, "encryption": "none"}],
-            }]},
+                "id": user.username, "encryption": "none",
+            },
             "streamSettings": {
                 "network": "hysteria", "security": "tls",
                 "tlsSettings": {"serverName": settings["hostname"], "alpn": ["h3"]},

@@ -54,7 +54,8 @@ class Handler:
         )
         paths = [o for o in self.config["outbounds"] if o.get("tag") == name]
         require(len(paths) == 1 and paths[0]["protocol"] == "vless")
-        targets = paths[0]["settings"]["vnext"]
+        settings = paths[0]["settings"]
+        targets = settings.get("vnext", [settings])
         require(
             len(targets) == 1
             and targets[0]["address"] == "127.0.0.1"

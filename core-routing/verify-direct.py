@@ -14,9 +14,9 @@ def verify(binary, domain, port, user, path, expected):
         local_port = sock.getsockname()[1]
     config = {
         "inbounds": [{"listen": "127.0.0.1", "port": local_port, "protocol": "socks"}],
-        "outbounds": [{"protocol": "vless", "settings": {"vnext": [{
-            "address": domain, "port": port, "users": [{"id": user, "encryption": "none"}],
-        }]}, "streamSettings": {
+        "outbounds": [{"protocol": "vless", "settings": {
+            "address": domain, "port": port, "id": user, "encryption": "none",
+        }, "streamSettings": {
             "network": "ws", "security": "tls", "tlsSettings": {"serverName": domain},
             "wsSettings": {"path": path, "host": domain},
         }}],

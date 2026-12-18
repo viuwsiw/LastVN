@@ -346,7 +346,7 @@ make_split_json() {
                 sniffing: {enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true}}],
     outbounds: [
       {tag: "proxy", protocol: "vless",
-       settings: {vnext: [{address: $w, port: 443, users: [{id: $id, encryption: "none"}]}]},
+       settings: {address: $w, port: 443, id: $id, encryption: "none"},
        streamSettings: {network: "xhttp", security: "tls",
          tlsSettings: {serverName: $w, fingerprint: "chrome", alpn: ["h2", "http/1.1"]},
          xhttpSettings: {host: $w, path: $path, mode: "packet-up",
@@ -1152,7 +1152,7 @@ cmd_selftest() {
     jq -n --argjson sp "$sp" --arg a "$addr" --argjson p "$port" --arg id "$uuid" --argjson ss "$ss" '
       { log: {loglevel: "debug"},
         inbounds: [{listen: "127.0.0.1", port: $sp, protocol: "socks", settings: {udp: false}}],
-        outbounds: [{protocol: "vless", settings: {vnext: [{address: $a, port: $p, users: [{id: $id, encryption: "none"}]}]},
+        outbounds: [{protocol: "vless", settings: {address: $a, port: $p, id: $id, encryption: "none"},
                      streamSettings: $ss}] }' > "$tmp/$name.json"
     "$XRAY_BIN" run -c "$tmp/$name.json" > "$tmp/$name.log" 2>&1 &
     local pid=$!

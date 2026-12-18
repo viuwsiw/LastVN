@@ -55,8 +55,8 @@ def probe(nginx,xray,limit,fix):
         cfg=dict(inbounds=[
             dict(tag='client',listen=HOST,port=client,protocol='dokodemo-door',settings=dict(address='192.0.2.1',port=443,network='tcp')),
             dict(tag='server',listen=HOST,port=server,protocol='vless',settings=dict(decryption='none',clients=[dict(id=uid)]),streamSettings=stream)],
-            outbounds=[dict(tag='tunnel',protocol='vless',settings=dict(vnext=[dict(address=HOST,port=web,users=[dict(id=uid,encryption='none')])]),streamSettings=stream),
-                       dict(tag='sink',protocol='socks',settings=dict(servers=[dict(address=HOST,port=endpoint.getsockname()[1])]))],
+            outbounds=[dict(tag='tunnel',protocol='vless',settings=dict(address=HOST,port=web,id=uid,encryption='none'),streamSettings=stream),
+                       dict(tag='sink',protocol='socks',settings=dict(address=HOST,port=endpoint.getsockname()[1]))],
             routing=dict(rules=[dict(inboundTag=['server'],outboundTag='sink')]))
         (root/'x.json').write_text(json.dumps(cfg))
         for s in sockets:

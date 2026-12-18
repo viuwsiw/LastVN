@@ -122,10 +122,10 @@ def compile_configs(config, limits, local_id=None):
         tag = PREFIX + name
         outbounds.append({
             "tag": tag, "protocol": "vless",
-            "settings": {"vnext": [{
+            "settings": {
                 "address": "127.0.0.1", "port": item["port"],
-                "users": [{"id": local_id, "encryption": "none"}],
-            }]},
+                "id": local_id, "encryption": "none",
+            },
         })
         add_rules.append({
             "type": "field", "user": [name], "inboundTag": profile_inbounds,

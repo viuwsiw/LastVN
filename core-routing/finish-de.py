@@ -125,9 +125,9 @@ def test_split(link):
     reality = {"serverName": q["sni"], "publicKey": q["pbk"], "fingerprint": q["fp"], "shortId": q["sid"]}
     settings = {"path":q["path"], "mode":q["mode"], "extra":json.loads(q["extra"])}
     stream = {"network":"xhttp","security":"reality","realitySettings":reality,"xhttpSettings":settings}
-    target = {"address":url.hostname,"port":url.port,"users":[{"id":url.username,"encryption":"none"}]}
+    target = {"address":url.hostname,"port":url.port,"id":url.username,"encryption":"none"}
     client = {"inbounds":[{"protocol":"socks"}], "outbounds":[{"protocol":"vless",
-              "settings":{"vnext":[target]}, "streamSettings":stream}]}
+              "settings":target, "streamSettings":stream}]}
     local = runpy.run_path(str(ROOT / "stage-de.py"))["local_xray"]
     with local(client) as port:
         result = subprocess.check_output(["curl","-fsS","--max-time","20","--noproxy","",

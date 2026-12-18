@@ -86,11 +86,11 @@ def split_profile(direct_link, ru_address, ru_port):
         "outbounds": [{
             "tag": "proxy",
             "protocol": "vless",
-            "settings": {"vnext": [{
+            "settings": {
                 "address": str(ru_address),
                 "port": ru_port,
-                "users": [{"id": str(UUID(link.username)), "encryption": query.get("encryption", "none")}],
-            }]},
+                "id": str(UUID(link.username)), "encryption": query.get("encryption", "none"),
+            },
             "streamSettings": stream,
         }],
     }

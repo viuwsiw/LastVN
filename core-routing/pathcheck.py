@@ -34,7 +34,8 @@ def policy(config):
     ru = [o for o in config['outbounds'] if o.get('tag')=='ru-v4']
     if not ru:
         return 'NO_RU_EXIT'
-    servers = ru[0].get('settings',{}).get('servers',[])
+    settings = ru[0].get('settings',{})
+    servers = settings.get('servers',[settings])
     if ru[0].get('protocol')!='socks' or len(servers)!=1 or (servers[0].get('address'),servers[0].get('port'))!=(RU,11086):
         return 'OTHER_RU_EXIT'
     order=[]
@@ -65,7 +66,8 @@ def check_meters(config,limits):
         tag='lastos-limit-'+str(name)
         port=limits.get(name,{}).get('port')
         applicable=[r for r in rules if inbound.get('tag') in r.get('inboundTag',[inbound.get('tag')]) and name in r.get('user',[name])]
-        peer=out.get(tag,{}).get('settings',{}).get('vnext',[])
+        settings=out.get(tag,{}).get('settings',{})
+        peer=settings.get('vnext',[settings])
         if (not port or port in seen or not applicable or applicable[0].get('outboundTag')!=tag
                 or applicable[0].get('user')!=[name] or len(peer)!=1
                 or peer[0].get('address')!='127.0.0.1' or peer[0].get('port')!=port):

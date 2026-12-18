@@ -49,7 +49,7 @@ def render(role, nodes, private):
 def fragment(role, domains, nodes):
     if role != "ru":
         return {"outbounds": [{"tag": "ru-dual", "protocol": "socks", "settings": {
-            "servers": [{"address": INNER["ru"], "port": SOCKS}]}}],
+            "address": INNER["ru"], "port": SOCKS}}],
             "routing": {"rules": [{"type": "field", "domain": domains, "outboundTag": "ru-dual"}]}}
     blocked = ["geoip:private", "100.64.0.0/10", "224.0.0.0/4", "240.0.0.0/4",
                "::/96", "64:ff9b::/96", "ff00::/8",

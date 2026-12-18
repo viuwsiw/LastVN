@@ -15,7 +15,7 @@ def fixture():
                outbounds=[dict(tag='direct',protocol='freedom'),dict(tag='block',protocol='blackhole')],
                routing=dict(rules=[meter,guard,guard]))
     apply.transform(cfg,s.SITES,['92.243.74.67'])
-    cfg['outbounds'][-1]['settings']['servers'][0].update(address=s.INNER['ru'],port=s.SOCKS)
+    cfg['outbounds'][-1]['settings'].update(address=s.INNER['ru'],port=s.SOCKS)
     s.de.configure(cfg)
     return s.web.website(s.de.MAIN,json.dumps(cfg).encode())
 

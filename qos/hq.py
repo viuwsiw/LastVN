@@ -73,7 +73,7 @@ def accounts(config, limits, excluded=None):
                         and not set(r) - {'type','user','inboundTag','outboundTag','ruleTag'},
                         'Uncovered VLESS route on ' + tag)
                 o = outs[dest]
-                peer, = o['settings']['vnext']
+                peer, = o['settings'].get('vnext', [o['settings']])
                 require(o['protocol'] == 'vless' and peer['address'] == '127.0.0.1'
                         and peer['port'] == port and not o.get('proxySettings')
                         and not o.get('streamSettings', {}).get('sockopt', {}).get('dialerProxy'),

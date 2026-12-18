@@ -141,7 +141,8 @@ def route_map(config):
         tag = outbound.get("tag", "")
         if not tag.startswith("lastos-limit-") or outbound.get("protocol") != "vless":
             continue
-        peers = outbound.get("settings", {}).get("vnext", [])
+        settings = outbound.get("settings", {})
+        peers = settings.get("vnext", [settings] if "address" in settings else [])
         if len(peers) == 1 and peers[0]["address"] == "127.0.0.1":
             destinations[tag] = int(peers[0]["port"])
     ports = {}

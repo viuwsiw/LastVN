@@ -59,7 +59,7 @@ def transform(cfg, sites, own_ips):
     direct["settings"] = {**direct.get("settings", {}), "targetStrategy": "ForceIPv6",
                           "finalRules": [{"action": "block", "ip": ["0.0.0.0/0", "::/96", "64:ff9b::/96", "fc00::/7", "fe80::/10", "ff00::/8", *own_ips]}]}
     cfg["outbounds"].append({"tag": RU, "protocol": "socks", "settings": {
-        "servers": [{"address": "10.203.47.1", "port": 11080}]}})
+        "address": "10.203.47.1", "port": 11080}})
     routing = cfg.setdefault("routing", {})
     routing["domainStrategy"] = "IPOnDemand"
     rules = routing.setdefault("rules", [])

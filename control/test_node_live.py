@@ -110,15 +110,10 @@ class Live(unittest.IsolatedAsyncioTestCase):
                         "tag": name,
                         "protocol": "vless",
                         "settings": {
-                            "vnext": [
-                                {
-                                    "address": "127.0.0.1",
-                                    "port": target,
-                                    "users": [
-                                        {"id": str(uuid.uuid4()), "encryption": "none"}
-                                    ],
-                                }
-                            ]
+                            "address": "127.0.0.1",
+                            "port": target,
+                            "id": str(uuid.uuid4()),
+                            "encryption": "none",
                         },
                     }
                 )

@@ -58,10 +58,10 @@ async def run(binary, source, rounds):
                 dict(tag='gw',listen='127.0.0.1',port=port(back),protocol='vless',
                      settings=dict(clients=[dict(id=user)],decryption='none'))],
             outbounds=[
-                dict(tag='meter',protocol='vless',settings=dict(vnext=[dict(address='127.0.0.1',
-                     port=port(relay),users=[dict(id=user,encryption='none')])])),
-                dict(tag='direct',protocol='socks',settings=dict(servers=[dict(address='::1',port=port(de))])),
-                dict(tag='ru-v4',protocol='socks',settings=dict(servers=[dict(address='127.0.0.1',port=port(ru))]))],
+                dict(tag='meter',protocol='vless',settings=dict(address='127.0.0.1',
+                     port=port(relay),id=user,encryption='none')),
+                dict(tag='direct',protocol='socks',settings=dict(address='::1',port=port(de))),
+                dict(tag='ru-v4',protocol='socks',settings=dict(address='127.0.0.1',port=port(ru)))],
             routing=dict(domainStrategy='AsIs',rules=[
                 dict(inboundTag=['in'],outboundTag='meter'),
                 WEB_DIRECT,

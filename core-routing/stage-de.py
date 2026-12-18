@@ -164,9 +164,9 @@ def probe_exit(config, url):
                                   "publicKey": params["pbk"][0], "shortId": params["sid"][0]},
               "xhttpSettings": {"path": params["path"][0], "mode": params["mode"][0]}}
     with local_xray(server) as port:
-        target = {"address": "127.0.0.1", "port": port, "users": [{"id": probe_id, "encryption": "none"}]}
+        target = {"address": "127.0.0.1", "port": port, "id": probe_id, "encryption": "none"}
         client = {"inbounds": [{"protocol": "socks"}], "outbounds": [
-            {"protocol": "vless", "settings": {"vnext": [target]}, "streamSettings": stream}]}
+            {"protocol": "vless", "settings": target, "streamSettings": stream}]}
         with local_xray(client) as proxy:
             result = subprocess.check_output(["curl", "-fsS", "--max-time", "15", "--noproxy", "",
                                               "--proxy", f"socks5h://127.0.0.1:{proxy}",
