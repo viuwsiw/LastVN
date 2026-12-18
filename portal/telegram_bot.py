@@ -182,10 +182,37 @@ def screen(uid, msg, text, rows):
     call(token,'sendMessage',protect_content=True,**body)
 
 
-def account(name, admin, invites):
+def limits(a, name, binding):
+    def gib(value):
+        if value is None:
+            return 'нет данных'
+        if 0 < value < 2**30 / 100:
+            return '< 0,01 ГиБ'
+        return f'{value / 2**30:.2f} ГиБ'.replace('.', ',')
+
+    try:
+        item = a.catalog().get(name)
+        if not item or not item['token'] or not binding or a.digest(item['token']) != binding:
+            return 'Лимиты недоступны. Проверьте привязку подписки в кабинете.'
+        quota, used, rate = item['quota'], item['used'], item['rate']
+        speed = f'{rate} Мбит/с' if rate else 'без личного лимита'
+        lines = ['Доступ активен' if item['active'] else 'Доступ отключён',
+                 '⚡ Скорость · ' + speed,
+                 'Квота скачивания · ' + (gib(quota) if quota else 'безлимит'),
+                 '↓ Скачано · ' + gib(used)]
+        if quota:
+            lines.append('Осталось · ' + gib(max(0, quota - used) if used is not None else None))
+        lines.append('↑ Отправлено · ' + gib(item.get('uploaded')))
+        return '\n'.join(lines)
+    except (a.Problem, OSError, ValueError, TypeError, KeyError, AttributeError):
+        return 'Лимиты временно недоступны. Попробуйте обновить данные позже.'
+
+
+def account(name, admin, invites, stats):
     rows = [[('Открыть кабинет', 'https://lastvn.ru/')]]
     if name:
-        text = f'LastVN · Мой аккаунт\n\nTelegram привязан к {name}.\nПодписка и настройки VPN доступны в кабинете.'
+        text = f'LastVN · Мой аккаунт\n\n{name}\n{stats}'
+        rows.insert(0,[('↻ Обновить лимиты','account')])
         if invites:
             rows.append([('Пригласить', '/invite'), ('Мои заявки', '/invites')])
         rows.append([('Вход и безопасность', 'security')])
@@ -277,8 +304,9 @@ def dispatch(a,db,uid,action,cb,msg):
             tab = action if action in ('counts','nodes') else 'live'
             text, rows = dashboard(a.dashboard(),tab,a.OIDC)
         else:
-            linked_user=db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone()
-            text, rows = account(linked_user and linked_user[0],admin,a.OIDC)
+            row = db.execute('SELECT name,binding FROM telegram LEFT JOIN users USING(name) WHERE uid=?',(uid,)).fetchone()
+            stats = limits(a,row[0],row[1]) if row else ''
+            text, rows = account(row and row[0],admin,a.OIDC,stats)
     except a.Problem as exc:
         text, rows = str(exc), back
     screen(uid,target,text,rows)

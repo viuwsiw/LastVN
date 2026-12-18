@@ -64,6 +64,32 @@ class Policy(unittest.TestCase):
         self.assertNotIn("Админ-панель", str(self.call.call_args.kwargs))
         self.assertFalse(self.db.execute("SELECT 1 FROM portal_prompt").fetchone())
 
+    def test_private_limits(self):
+        item = self.catalog["host"]
+        item.update(rate=500, used=3<<30, uploaded=7<<30, quota=10<<30)
+        msg = dict(chat=dict(type="private", id=2), text="/start", **{"from":{"id":2}})
+        a.tg.handle(a, self.db, {"message":msg})
+        body = self.call.call_args.kwargs
+        self.assertIn("500 Мбит/с", body["text"])
+        self.assertIn("Осталось · 7,00 ГиБ", body["text"])
+        self.assertIn("Обновить лимиты", str(body["reply_markup"]))
+        item.update(token="replacement")
+        a.tg.handle(a, self.db, {"message":msg})
+        self.assertNotIn("500", self.call.call_args.kwargs["text"])
+
+    def test_limit_edges(self):
+        item = self.catalog["host"]
+        item.update(rate=0, used=None, quota=10<<30)
+        def view():
+            return a.tg.limits(a, "host", a.digest("key"))
+        self.assertIn("Осталось · нет данных", view())
+        item.update(used=12<<30, active=False)
+        self.assertIn("Осталось · 0,00 ГиБ", view())
+        self.assertIn("Доступ отключён", view())
+        item.update(quota=0)
+        self.assertIn("безлимит", view())
+        self.assertNotIn("Осталось", view())
+
     def invite(self):
         self.send(2, "/invite")
         self.send(2, " @GueSt ")
