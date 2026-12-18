@@ -67,6 +67,44 @@ def write(path, data, mode):
     os.replace(tmp.name, path)
 
 
+def unit_fields(name, *keys):
+    output = sp.check_output(['systemctl','show',name,'--property='+','.join(keys)],
+                             text=True, timeout=10)
+    return dict(line.split('=',1) for line in output.splitlines() if '=' in line)
+
+
+def check_host(action):
+    poll = sp.run(['systemctl','is-active','lastvn-poll.service'],
+                  text=True, capture_output=True, timeout=10)
+    if poll.stdout.strip() not in ('inactive','failed','unknown') or poll.returncode not in (3,4):
+        raise ValueError('SEPARATE_POLL_ACTIVE_OR_UNKNOWN')
+    unit = unit_fields(SERVICE,'ExecStart','MainPID','ActiveState','NeedDaemonReload')
+    command = unit.get('ExecStart','')
+    if '--public-only' in command:
+        raise ValueError('PUBLIC_ONLY_PORTAL')
+    if str(APP/'portal.py') not in command:
+        raise ValueError('UNEXPECTED_PORTAL_EXEC')
+    if action == 'rollback':
+        # The failed service might have no PID. update() still pins all four files.
+        return
+    if unit.get('NeedDaemonReload') == 'yes':
+        raise ValueError('UNIT_CHANGED_ON_DISK')
+    pid = int(unit.get('MainPID','0'))
+    if unit.get('ActiveState')!='active' or pid < 1:
+        raise ValueError('PORTAL_INACTIVE')
+    root = Path('/proc')/str(pid)
+    args = (root/'cmdline').read_bytes().split(b'\0')
+    if os.fsencode(APP/'portal.py') not in args or b'--public-only' in args:
+        raise ValueError('UNEXPECTED_RUNNING_PORTAL')
+    # systemctl show may omit LoadCredential. Check metadata in the running
+    # unit's mount namespace, without opening the credential or dumping env.
+    credential = root/'root/run/credentials'/SERVICE/'bot.token'
+    if not credential.is_file() or credential.stat().st_size == 0:
+        raise ValueError('NO_RUNTIME_BOT_CREDENTIAL')
+    if unit_fields(SERVICE,'MainPID').get('MainPID') != str(pid):
+        raise ValueError('PORTAL_PID_CHANGED')
+
+
 def verify():
     sp.run(['systemctl','is-active','--quiet',SERVICE], check=True, timeout=10)
     data = sp.check_output(['curl','-q','-fsS','--noproxy','*','--max-time','4',
@@ -83,6 +121,7 @@ def restart():
         time.sleep(1)
         try:
             verify()
+            check_host("status")
             return
         except (ValueError,sp.SubprocessError,OSError):
             if i == 5:
@@ -159,11 +198,8 @@ if __name__ == '__main__':
         signal.signal(sig,interrupted)
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        unit = sp.check_output(['systemctl','show',SERVICE,'-p','ExecStart','-p','LoadCredential'],text=True)
-        if (str(APP/'portal.py') not in unit or '--public-only' in unit or 'bot.token' not in unit
-                or sp.run(['systemctl','is-active','--quiet','lastvn-poll.service']).returncode == 0):
-            sys.exit('EMBEDDED_BOT_REQUIRED')
         try:
+            check_host(sys.argv[1])
             update(sys.argv[1])
         except (ValueError, RuntimeError, OSError, sp.SubprocessError) as exc:
             sys.exit('MENUS_STOPPED '+str(exc))
