@@ -417,6 +417,54 @@ def branded_profile(data, split, settings, token=None):
     return base64.b64encode("\n".join(links + extras).encode())
 
 
+def _lastvn_names(generate):
+    import base64
+    import binascii
+    from functools import wraps
+    from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+    @wraps(generate)
+    def named(*args, **kwargs):
+        data = generate(*args, **kwargs)
+        if not isinstance(data, bytes):
+            return data
+        try:
+            lines = base64.b64decode(data, validate=True).decode().splitlines(keepends=True)
+        except (binascii.Error, ValueError):
+            return data
+        changed = False
+        for i, line in enumerate(lines):
+            if not line.startswith('vless://'):
+                continue
+            body, _, fragment = line.partition('#')
+            name = unquote(fragment.rstrip('\r\n'))
+            prefix = 'LastVN | 🇩🇪 '
+            if not name.startswith(prefix):
+                continue
+            try:
+                url = urlsplit(body)
+                params = parse_qs(url.query)
+                port = url.port
+            except ValueError:
+                continue
+            label = name[len(prefix):]
+            if (label in ('WebSocket', 'WebSocket ⚡') and params.get('type') == ['ws']
+                    and params.get('security') == ['tls']):
+                label = 'WebSocket 1 ⚡⚡' if port == 19450 else 'WebSocket 2 ⚡⚡'
+            elif (label in ('TCP + Reality', 'TCP + REALITY') and params.get('type',['tcp']) in (['tcp'],['raw'])
+                  and params.get('security') == ['reality']):
+                label = 'TCP + Reality ⚡'
+            else:
+                continue
+            lines[i] = body + '#' + quote(prefix + label, safe='') + fragment[len(fragment.rstrip('\r\n')):]
+            changed = True
+        return base64.b64encode(''.join(lines).encode()) if changed else data
+    return named
+
+
+branded_profile = _lastvn_names(branded_profile)
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 3
 
