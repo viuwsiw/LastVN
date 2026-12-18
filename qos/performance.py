@@ -349,10 +349,11 @@ def audit_routes():
     import contextlib
     import io
     from collections import Counter
-    for unit in ('xray','lastvn-front','nginx','lastvn-direct','lastvn-ws','lastos-limits','lastvn-hq','lastvn-perf'):
+    for unit in ('xray','lastvn-front','nginx','lastvn-ws','lastos-limits','lastvn-hq','lastvn-perf'):
         result = sp.run(['systemctl','is-active',unit],capture_output=True,text=True,timeout=8)
         state = result.stdout.strip()
-        print(unit, state if state in ('active','inactive','activating','deactivating','failed','reloading') else 'unknown')
+        label = 'xray (LastVN Direct)' if unit == 'xray' else unit
+        print(label, state if state in ('active','inactive','activating','deactivating','failed','reloading') else 'unknown')
     print('HQ_READY_FILE',int(READY.is_file()))
     current = XRAY.read_bytes()
     cfg = json.loads(current)
@@ -408,6 +409,8 @@ def audit_routes():
     print('ROUTE_BACKUPS',sum(results.values()))
     for reason,count in results.items():
         print(reason,count)
+    if not results:
+        print('NO_ROUTE_BACKUP_FOUND')
     print('READ_ONLY_DONE')
 
 

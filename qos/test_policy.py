@@ -113,6 +113,8 @@ class Mapping(unittest.TestCase):
                     proc.return_value.stdout='active'
                     perf.audit_routes()
                     self.assertTrue(all(c.args[0][:2]==['systemctl','is-active'] for c in proc.call_args_list))
+                self.assertIn('xray (LastVN Direct)',output.getvalue())
+                self.assertNotIn('lastvn-direct',output.getvalue())
                 self.assertIn(label,output.getvalue())
                 self.assertNotIn(self.x['inbounds'][0]['settings']['clients'][0]['id'],output.getvalue())
                 self.assertEqual(cfg.read_bytes(),data)
