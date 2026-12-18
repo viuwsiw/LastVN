@@ -25,14 +25,31 @@ def tune(data):
             or not re.search(rb'(?m)^\s*proxy_buffering\s+off;',body)
             or re.search(rb'(?m)^\s*(include|proxy_busy_buffers_size)\s',body)):
         raise RuntimeError('CUSTOM_WS_LOCATION')
-    for directive in (b'proxy_buffer_size',b'proxy_buffers'):
-        if len(re.findall(rb'(?m)^\s*'+directive+rb'\s',body))!=1:
-            raise RuntimeError('CUSTOM_WS_BUFFERS')
-    for old in (b'proxy_buffer_size 16k;',b'proxy_buffers 4 16k;'):
-        pattern=rb'(?m)^([ \t]*)'+re.escape(old)+rb'[ \t]*$'
-        body,n=re.subn(pattern,lambda m:m[0].replace(b'16k;',b'64k;'),body)
-        if n!=1:
-            raise RuntimeError('NOT_STOCK_16K')
+    # Before ceeb60b neither directive was emitted. Only supply defaults
+    # inside the managed Upgrade location. Do not rewrite inherited scopes.
+    anchor=rb'(?m)^([ \t]*)proxy_pass[ \t]+http://127\.0\.0\.1:19449;[ \t]*(\r?\n)'
+    if len(re.findall(anchor,body))!=1:
+        raise RuntimeError('AMBIGUOUS_WS_PROXY')
+    missing=[]
+    for directive,args in ((b'proxy_buffer_size',b''),(b'proxy_buffers',b'4 ')):
+        matches=list(re.finditer(rb'(?m)^[ \t]*'+directive+rb'\b',body))
+        if len(matches)>1:
+            raise RuntimeError('DUPLICATE_'+directive.decode().upper())
+        if not matches:
+            missing.append(directive+b' '+args+b'64k;')
+            continue
+        pattern=(rb'(?m)^[ \t]*'+directive+rb'[ \t]+'
+                 +(rb'4[ \t]+' if args else b'')
+                 +rb'(16[kK]|64[kK]|16384|65536)[ \t]*;[ \t]*(?:#[^\r\n]*)?\r?$')
+        match=re.search(pattern,body)
+        if not match:
+            raise RuntimeError('CUSTOM_'+directive.decode().upper()+'_PRESERVED')
+        if match[1].lower() in (b'16k',b'16384'):
+            body=body[:match.start(1)]+b'64k'+body[match.end(1):]
+    if missing:
+        proxy=re.search(anchor,body)
+        extra=b''.join(proxy[1]+line+proxy[2] for line in missing)
+        body=body[:proxy.end()]+extra+body[proxy.end():]
     return data[:loc.start(1)]+body+data[loc.end(1):]
 
 
@@ -65,12 +82,15 @@ def deploy(rollback):
     old=SITE.read_bytes()
     if rollback:
         new=(BACK/'original').read_bytes()
-        if tune(new)!=old:
+        if new==old or tune(new)!=old:
             raise RuntimeError('LATER_CHANGE_PRESERVED')
     else:
+        new=tune(old)
+        if new==old:
+            print('WS_BUFFER_ALREADY_64K NO_CHANGES')
+            return
         if BACK.exists():
             raise RuntimeError('BACKUP_EXISTS')
-        new=tune(old)
         run('systemctl','is-active','--quiet','nginx')
         run('nginx','-t','-q')
         with tempfile.TemporaryDirectory(dir=BACK.parent) as tmp:

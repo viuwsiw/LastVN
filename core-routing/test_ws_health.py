@@ -16,8 +16,33 @@ class WS(unittest.TestCase):
         new=b.tune(self.old)
         self.assertEqual(new.replace(b'64k',b'16k'),self.old)
         self.assertEqual(new.count(b'64k'),2)
-        for data in (new,self.old*2,self.old.replace(b'19449',b'16201'),self.old.replace(b'off;',b'on;')):
+        self.assertEqual(b.tune(new),new)
+        for data in (self.old*2,self.old.replace(b'19449',b'16201'),self.old.replace(b'off;',b'on;')):
             self.assertRaises(RuntimeError,b.tune,data)
+
+    def test_legacy_and_partial(self):
+        size=b'        proxy_buffer_size 16k;\n'
+        pool=b'        proxy_buffers 4 16k;\n'
+        legacy=self.old.replace(size,b'').replace(pool,b'')
+        self.assertEqual(b.tune(legacy),b.tune(self.old))
+        for data in (legacy,self.old.replace(size,b''),self.old.replace(pool,b'')):
+            changed=b.tune(data)
+            self.assertEqual(changed.count(b'64k;'),2)
+            self.assertEqual(b.tune(changed),changed)
+        for data in (self.old.replace(size,size*2),self.old.replace(pool,b'        proxy_buffers 8 32k;\n')):
+            self.assertRaises(RuntimeError,b.tune,data)
+
+    def test_legacy_rollback(self):
+        legacy=b''.join(line for line in self.old.splitlines(True) if b'proxy_buffer_' not in line and b'proxy_buffers' not in line)
+        with tempfile.TemporaryDirectory() as d:
+            site=Path(d)/'ws.conf'
+            site.write_bytes(legacy)
+            with patch.multiple(b,SITE=site,BACK=Path(d)/'backup'),patch.object(b,'run'),patch.object(b,'reload_nginx') as reload:
+                b.deploy(False)
+                b.deploy(False)
+                self.assertEqual(reload.call_count,1)
+                b.deploy(True)
+                self.assertEqual(site.read_bytes(),legacy)
 
     def test_restore(self):
         with tempfile.TemporaryDirectory() as d:
