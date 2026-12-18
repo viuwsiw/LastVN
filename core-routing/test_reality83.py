@@ -87,3 +87,22 @@ class Migration(unittest.TestCase):
         self.assertEqual(cfg['inbounds'][1]['streamSettings']['grpcSettings']['serviceName'],'svc')
         self.assertEqual(r.repair_ws(cfg,settings,site.replace('/ws ', '/old ')),site)
         self.assertEqual(cfg['inbounds'][0]['streamSettings']['wsSettings']['path'],'/ws')
+
+    def test_missing_managed_backends(self):
+        main = dict(tag='main',port=443,protocol='vless',settings=dict(decryption='none',clients=[]))
+        cfg = dict(inbounds=[main],routing=dict(rules=[dict(inboundTag=['main'],user=['a'])]))
+        r.ensure_backends(cfg)
+        r.ensure_backends(cfg)
+        self.assertEqual([i['port'] for i in cfg['inbounds']],[443,16201,16202])
+        self.assertEqual(cfg['routing']['rules'][0]['inboundTag'],['main','lastvn-tls-ws','lastvn-tls-grpc'])
+        settings = dict(hostname=r.WS_HOST,tls_port=19443,path='/ws-demo',grpc='svc')
+        site = 'server {\n    listen 19443 ssl http2;\n    server_name '+r.WS_HOST+';\n}'
+        for fix in (r.repair_ws,r.repair_grpc):
+            site = fix(cfg,settings,site)
+            self.assertEqual(fix(cfg,settings,site),site)
+        self.assertIn('127.0.0.1:16202',site)
+        cfg['inbounds'][1]['tag']='legacy'
+        r.ensure_backends(cfg)
+        self.assertEqual(cfg['inbounds'][1]['tag'],'legacy')
+        cfg['inbounds'][1]['listen']='0.0.0.0'
+        self.assertRaises(ValueError,r.ensure_backends,cfg)

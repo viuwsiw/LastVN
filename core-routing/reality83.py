@@ -176,17 +176,68 @@ def repair_subscription(source):
     return result
 
 
+def ensure_backends(cfg):
+    """Reconstruct only managed loopback listeners, keeping account rules."""
+    main, = [n for n in cfg['inbounds'] if str(n.get('port')) == '443']
+    for net,port in (('ws',16201),('grpc',16202)):
+        tag = 'lastvn-tls-'+net
+        found = [n for n in cfg['inbounds'] if n.get('tag') == tag or
+                 str(n.get('port')) == str(port)]
+        require(len(found)<=1, f'Ambiguous {net} backend on {port}')
+        if found:
+            node = found[0]
+            stream = node.get('streamSettings',{})
+            require(node.get('listen')=='127.0.0.1' and str(node.get('port'))==str(port)
+                    and node.get('protocol')=='vless' and stream.get('network')==net
+                    and stream.get('security','none')=='none', f'Conflicting backend on {port}')
+            if node.get('tag') != tag:
+                require(node.get('settings')==main['settings'],f'Custom {net} access policy')
+            if not node.get('tag'):
+                node['tag'] = tag
+        else:
+            node = {k:main[k] for k in ('protocol','settings','sniffing') if k in main}
+            node.update(tag=tag,listen='127.0.0.1',port=port,streamSettings={'network':net})
+            cfg['inbounds'].append(node)
+            for rule in cfg.get('routing',{}).get('rules',[]):
+                tags = rule.get('inboundTag',[])
+                if main['tag'] in tags and tag not in tags:
+                    tags.append(tag)
+        node['streamSettings'].setdefault(net+'Settings',{})
+
+
+def add_location(site, port, path, body):
+    require(site.count('server_name '+WS_HOST+';')==1 and
+            len(re.findall(r'(?m)^\s*server\s*\{',site))==1 and
+            str(port) not in site and path not in site, f'Custom nginx route on {port}')
+    anchor = '    server_name '+WS_HOST+';'
+    require(site.count(anchor)==1,'Unknown TLS host layout')
+    return site.replace(anchor,anchor+'\n'+body,1)
+
+
 def repair_ws(cfg, settings, site):
     path = settings['path']
     require(settings['hostname']==WS_HOST and settings['tls_port']==19443 and
             re.fullmatch('/[a-zA-Z0-9_/-]+',path), 'Unexpected WS settings')
     require(WS_HOST in site and '19443 ssl' in site, 'Unknown TLS virtual host')
-    ws, = [i for i in cfg['inbounds'] if i.get('tag')=='lastvn-tls-ws']
+    ws, = [i for i in cfg['inbounds'] if str(i.get('port'))=='16201']
     require(ws['protocol']=='vless' and ws['listen']=='127.0.0.1' and str(ws['port'])=='16201'
             and ws['streamSettings']['network']=='ws', 'Unexpected WS backend')
     ws['streamSettings']['wsSettings']['path'] = path
     pattern = r'(?m)^( +location = )(/[a-zA-Z0-9_/-]+)( \{\n[^{}]*proxy_pass http://127\.0\.0\.1:16201;[^{}]*\})'
-    location, = re.finditer(pattern,site)
+    if '16201' not in site:
+        return add_location(site,16201,path,f"""    location = {path} {{
+        proxy_pass http://127.0.0.1:16201;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }}""")
+    matches = list(re.finditer(pattern,site))
+    require(len(matches)==1,'Unknown nginx WS location on 16201')
+    location = matches[0]
     require('proxy_set_header Upgrade $http_upgrade;' in location[3], 'Custom upgrade headers')
     require(location[2]==path or 'location = '+path+' ' not in site, 'Duplicate path')
     return site[:location.start(2)]+path+site[location.end(2):]
@@ -195,12 +246,22 @@ def repair_ws(cfg, settings, site):
 def repair_grpc(cfg, settings, site):
     name = settings['grpc']
     require(re.fullmatch('[a-zA-Z0-9._-]+',name), 'Unknown gRPC service')
-    grpc, = [i for i in cfg['inbounds'] if i.get('tag')=='lastvn-tls-grpc']
+    grpc, = [i for i in cfg['inbounds'] if str(i.get('port'))=='16202']
     require(grpc['protocol']=='vless' and grpc['listen']=='127.0.0.1' and str(grpc['port'])=='16202'
             and grpc['streamSettings']['network']=='grpc', 'Unexpected gRPC backend')
     grpc['streamSettings']['grpcSettings']['serviceName'] = name
     pattern = r'(?m)^( +location \^~ /)([a-zA-Z0-9._-]+)(/ \{\n[^{}]*grpc_pass grpc://127\.0\.0\.1:16202;[^{}]*\})'
-    loc, = re.finditer(pattern,site)
+    if '16202' not in site:
+        require('http2 on;' in site or 'ssl http2;' in site,'HTTP/2 not configured')
+        return add_location(site,16202,'/'+name+'/',f"""    location ^~ /{name}/ {{
+        grpc_pass grpc://127.0.0.1:16202;
+        client_max_body_size 0;
+        grpc_read_timeout 300s;
+        grpc_send_timeout 300s;
+    }}""")
+    matches = list(re.finditer(pattern,site))
+    require(len(matches)==1,'Unknown nginx gRPC location on 16202')
+    loc = matches[0]
     require(loc[2]==name or 'location ^~ /'+name+'/' not in site, 'Duplicate service')
     body = loc[3]
     if 'client_max_body_size' not in body:
@@ -211,6 +272,7 @@ def repair_grpc(cfg, settings, site):
 def repair(before, settings):
     cfg = json.loads(before[XR])
     address,_ = raw(cfg)
+    ensure_backends(cfg)
     site = repair_ws(cfg,settings,before[WS_SITE].decode())
     site = repair_grpc(cfg,settings,site)
     ha = repair_front(before[HA].decode())
