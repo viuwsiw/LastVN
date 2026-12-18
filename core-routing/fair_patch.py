@@ -42,6 +42,13 @@ def patch(source):
     # dcd520c is the last single-block release. A rate reduction while an
     # unlimited read is outstanding can otherwise monopolize the account.
     call.args = [ast.Constant(0)]
+    # The duplex installer on 919dc05 only patches connection(), leaving
+    # a bare return on EOF. Normalize that one branch for comparison only.
+    for branch in ast.walk(node):
+        if (isinstance(branch, ast.If) and ast.unparse(branch.test) == 'not chunk'
+                and len(branch.body) == 1 and isinstance(branch.body[0], ast.Return)
+                and branch.body[0].value is None):
+            branch.body[0].value = ast.Constant(True)
     legacy_loop = hashlib.sha256(ast.unparse(node).encode()).hexdigest() == (
         '5ecab403d95b4a485eba701ab9ff9b7c5d663ced58fcaeb2f6055dd3ddf6327b')
     if limited:

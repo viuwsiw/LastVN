@@ -4,6 +4,10 @@ cd "$(dirname "$0")"
 target=/usr/local/sbin/lastos-limits
 backup=/root/lastvn-duplex-backup
 mode=duplex
+if [[ ${2:-} == transport || $PWD == /root/lastvn-transport-backup ]]; then
+    mode=transport
+    backup=/root/lastvn-transport-backup
+fi
 if [[ ${2:-} == fair || $PWD == /root/lastvn-fair-v3-backup ]]; then
     mode=fair
     backup=/root/lastvn-fair-v3-backup
@@ -46,10 +50,37 @@ rollback)
 check|apply) ;;
 *) exit 2 ;;
 esac
+if [[ $mode == transport ]]; then
+    python3 -IB xray_errors.py
+fi
 ready || { echo METER_NOT_READY; exit 1; }
 systemctl show -p ExecStart --value lastos-limits | grep -F "$target serve" >/dev/null
 cp -p "$target" "$tmp/before"
-if [[ $mode == fair ]]; then
+if [[ $mode == transport ]]; then
+    python3 -B duplex_patch.py "$tmp/before" "$tmp/duplex"
+    if [[ -f $tmp/duplex ]]; then
+        if python3 -B test_duplex.py "$tmp/before" > "$tmp/result"; then
+            echo BUG_NOT_REPRODUCED
+            exit 0
+        fi
+        cat "$tmp/result"
+        [[ $(grep -c 'up-first OK' "$tmp/result") == 2 && $(grep -c 'down-first FAIL' "$tmp/result") == 2 ]] || { echo UNKNOWN_FAILURE; exit 1; }
+    else
+        cp "$tmp/before" "$tmp/duplex"
+    fi
+    python3 -B fair_patch.py "$tmp/duplex" "$tmp/new"
+    if [[ ! -f $tmp/new ]]; then
+        cp "$tmp/duplex" "$tmp/new"
+    fi
+    python3 -B test_duplex.py "$tmp/new"
+    python3 -B test_fair.py "$tmp/new" --live --verify
+    python3 -B test_parallel.py /usr/local/bin/xray "$tmp/new" 12
+    if cmp -s "$tmp/before" "$tmp/new"; then
+        echo TRANSPORT_CURRENT_NO_RESTART
+        exit 0
+    fi
+    python3 -B ../test-de-meter.py "$tmp/new"
+elif [[ $mode == fair ]]; then
     # At 1050 Mbps a 2 ms slice already exceeds the largest supported read (256 KiB).
     caps=$(python3 -c 'import json
 items = json.load(open("/etc/lastos-limits.json")).values()
@@ -84,7 +115,7 @@ else
     [[ $(grep -c 'up-first OK' "$tmp/result") == 2 && $(grep -c 'down-first FAIL' "$tmp/result") == 2 ]] || { echo UNKNOWN_FAILURE; exit 1; }
     echo AFTER
 fi
-python3 -B test_duplex.py "$tmp/new"
+if [[ $mode != transport ]]; then python3 -B test_duplex.py "$tmp/new"; fi
 if [[ ${1:-check} == check ]]; then echo CHECK_ONLY; exit 0; fi
 [[ ! -e $backup ]] || { echo EXISTING_BACKUP; exit 1; }
 cmp -s "$tmp/before" "$target" || exit 1

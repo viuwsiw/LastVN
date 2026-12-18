@@ -77,7 +77,13 @@ fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '''+site+
         ha=(HERE/'portal/front.cfg').read_text().replace('24000','128').replace('[::]:443 v4v6',f'{HOST}:{external}')
         (root/'ha.cfg').write_text(ha.replace(':19443',f':{web}').replace(':29443',':1'))
         stream=dict(network=transport)
-        if transport=='ws':
+        if transport=='reality':
+            # Test only the local TLS target. Keys never leave the temporary lab.
+            keys=sp.check_output([xray,'x25519'],text=True).splitlines()
+            private,public=[line.split(':',1)[1].strip() for line in keys[:2]]
+            stream=dict(network='raw',security='reality',realitySettings=dict(
+                target=f'{HOST}:{web}',serverNames=[NAME],privateKey=private,shortIds=['0123456789abcdef']))
+        elif transport=='ws':
             stream.update(wsSettings=dict(path='/ws'))
         else:
             stream.update(grpcSettings=dict(serviceName='test'))
@@ -88,12 +94,18 @@ fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '''+site+
                  routing=dict(rules=[dict(inboundTag=['server'],outboundTag='sink')]))
         if transport=='ws':
             stream=dict(stream,wsSettings=dict(path='/ws',host=NAME))
-        for tag,port,peer in [('direct',direct,web),('front',front,external)]:
+        paths=[('direct',direct,web),('front',front,external)]
+        if transport=='reality':
+            paths=[('direct',direct,server)]
+        for tag,port,peer in paths:
             cfg['inbounds'].append(dict(tag=tag,listen=HOST,port=port,protocol='dokodemo-door',
                                          settings=dict(address='192.0.2.1',port=443,network='tcp')))
             tls=dict(serverName=NAME,pinnedPeerCertSha256=hashlib.sha256(ssl.PEM_cert_to_DER_cert(crt.read_text())).hexdigest(),certificates=[dict(usage='verify',certificateFile=str(crt))],alpn=['http/1.1' if transport=='ws' else 'h2'])
             cfg['outbounds'].append(dict(tag=tag,protocol='vless',settings=dict(vnext=[dict(address=HOST,port=peer,
                  users=[dict(id=uid,encryption='none')])]),streamSettings=dict(stream,security='tls',tlsSettings=tls)))
+            if transport=='reality':
+                cfg['outbounds'][-1]['streamSettings']=dict(network='raw',security='reality',
+                    realitySettings=dict(serverName=NAME,fingerprint='chrome',password=public,shortId='0123456789abcdef'))
             cfg['routing']['rules'].append(dict(inboundTag=[tag],outboundTag=tag))
         (root/'x.json').write_text(json.dumps(cfg))
         for s in sockets:
@@ -107,7 +119,7 @@ fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '''+site+
                 raise RuntimeError('Test service failed')
         if transport=='ws':
             port_update.probe({'path':'/ws'}, (web,external), str(crt))
-        for path,port in [('direct',direct),('front',front)]:
+        for path,port,_ in paths:
             t=threading.Thread(target=sink,args=(endpoint,count),daemon=True)
             t.start()
             with socket.create_connection((HOST,port),timeout=10) as c, c.makefile('rb') as r:
@@ -128,5 +140,5 @@ fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '''+site+
 
 
 if __name__=='__main__':
-    for proto,size in [('ws',0),('ws',16),('ws',32),('grpc',0)]:
+    for proto,size in [('reality',0),('ws',0),('ws',16),('ws',32),('grpc',0)]:
         probe(*sys.argv[1:4],size,proto,int(sys.argv[4]))
