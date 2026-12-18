@@ -25,7 +25,37 @@ class Upgrade(unittest.TestCase):
             before=self.original.replace(b'reader.read(131072)',f'reader.read({size})'.encode())
             after=upload.patch(before)
             self.assertEqual(after.replace(b'reader.read(262144)',f'reader.read({size})'.encode()),before)
-            self.assertRaises(RuntimeError,upload.patch,after)
+            self.assertEqual(upload.patch(after),after)
+
+    def test_existing_limit_skips_restart(self):
+        for size in ('262144','256 * 1024','262_144'):
+            data=self.original.replace(b'reader.read(131072)',f'reader.read({size})'.encode())
+            self.target.write_bytes(data)
+            upload.apply()
+            self.assertFalse(self.back.exists())
+            self.assertEqual(self.target.read_bytes(),data)
+        self.restart.assert_not_called()
+
+    def test_legacy_expression_and_rollback(self):
+        before=self.original.replace(b'reader.read(131072)',b'reader.read(n=128*1024)')
+        self.target.write_bytes(before)
+        upload.apply()
+        self.assertIn(b'reader.read(n=262144)',self.target.read_bytes())
+        upload.rollback()
+        self.assertEqual(self.target.read_bytes(),before)
+
+    def test_custom_preserved(self):
+        for arg,reason in [('262144 if self.rate else 65536','CONDITIONAL'),
+                           ('private_name','READ_SIZE=Name'),('524288','READ_SIZE=524288'),
+                           ('65536) or await reader.read(131072','READ_COUNT=2')]:
+            data=self.original.replace(b'reader.read(131072)',f'reader.read({arg})'.encode())
+            self.target.write_bytes(data)
+            with self.assertRaisesRegex(RuntimeError,reason) as caught:
+                upload.apply()
+            self.assertNotIn('private_name',str(caught.exception))
+            self.assertEqual(self.target.read_bytes(),data)
+            self.assertFalse(self.back.exists())
+        self.restart.assert_not_called()
 
     def test_roundtrip(self):
         upload.apply()

@@ -15,23 +15,61 @@ BACK = Path('/root/lastvn-upload-v1')
 SERVICE = 'lastos-limits'
 
 
+def fixed_size(node):
+    # Recognize simple byte counts without evaluating the installed service.
+    if isinstance(node,ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Mult):
+        a,b=node.left,node.right
+        if all(isinstance(n,ast.Constant) and type(n.value) is int and
+               0<n.value<=262144 for n in (a,b)):
+            return a.value*b.value
+    return None
+
+
+def describe(node):
+    size=fixed_size(node)
+    if size is not None:
+        return str(size) if 0<size<=16777216 else 'OUT_OF_RANGE'
+    if isinstance(node,ast.IfExp):
+        return 'CONDITIONAL('+describe(node.body)+','+describe(node.orelse)+')'
+    return type(node).__name__
+
+
 def patch(data):
-    # Keep asyncio's existing backpressure thresholds. Change only the upper
-    # bound of the upload read, which returns immediately on partial input.
-    tree = ast.parse(data)
-    methods = [method for cls in tree.body if isinstance(cls,ast.ClassDef) and cls.name=='Meter'
-               for method in cls.body if isinstance(method,ast.AsyncFunctionDef) and method.name=='upload']
+    tree=ast.parse(data)
+    methods=[method for cls in tree.body if isinstance(cls,ast.ClassDef) and cls.name=='Meter'
+             for method in cls.body if isinstance(method,ast.AsyncFunctionDef) and method.name=='upload']
     if len(methods)!=1:
-        raise RuntimeError('UNSUPPORTED_UPLOAD')
-    reads = [n for n in ast.walk(methods[0]) if isinstance(n,ast.Call)
-             and ast.unparse(n.func)=='reader.read']
-    if len(reads)!=1 or ast.unparse(reads[0]) not in ('reader.read(65536)','reader.read(131072)'):
-        raise RuntimeError('UNSUPPORTED_OR_ALREADY_TUNED')
-    arg=reads[0].args[0]
+        raise RuntimeError('UPLOAD_METHOD_COUNT='+str(len(methods)))
+    method=methods[0]
+    params=method.args.posonlyargs+method.args.args
+    if len(params)<2 or params[0].arg!='self':
+        raise RuntimeError('CUSTOM_UPLOAD_SIGNATURE')
+    calls=[n for n in ast.walk(method) if isinstance(n,ast.Call)
+           and isinstance(n.func,ast.Attribute) and n.func.attr=='read']
+    if len(calls)!=1:
+        sizes=[describe(n.args[0]) if n.args else 'OTHER' for n in calls[:4]]
+        raise RuntimeError('READ_COUNT='+str(len(calls))+' SIZES='+','.join(sizes))
+    call=calls[0]
+    if not isinstance(call.func.value,ast.Name) or call.func.value.id!=params[1].arg:
+        raise RuntimeError('CUSTOM_READER')
+    if len(call.args)==1 and not call.keywords:
+        arg=call.args[0]
+    elif not call.args and len(call.keywords)==1 and call.keywords[0].arg=='n':
+        arg=call.keywords[0].value
+    else:
+        raise RuntimeError('CUSTOM_READ_ARGUMENTS')
+    size=fixed_size(arg)
+    if size==262144:
+        return data
+    if size not in (65536,131072):
+        raise RuntimeError('READ_SIZE='+describe(arg)+' CUSTOM_POLICY_PRESERVED')
+    if arg.lineno!=arg.end_lineno or not any(isinstance(n,ast.Await) and n.value is call
+                                             for n in ast.walk(method)):
+        raise RuntimeError('CUSTOM_READ_STRUCTURE')
     lines=data.splitlines(keepends=True)
     line=lines[arg.lineno-1]
-    if line[arg.col_offset:arg.end_col_offset]!=str(arg.value).encode():
-        raise RuntimeError('CUSTOM_READ_SIZE')
     lines[arg.lineno-1]=line[:arg.col_offset]+b'262144'+line[arg.end_col_offset:]
     result=b''.join(lines)
     compile(result,str(TARGET),'exec')
@@ -96,6 +134,9 @@ def apply():
         raise RuntimeError('UPLOAD_BACKUP_EXISTS')
     original=TARGET.read_bytes()
     installed=patch(original)
+    if original==installed:
+        print('UPLOAD_ALREADY_256K NO_CHANGES')
+        return
     if not ready():
         raise RuntimeError('METER_NOT_READY')
     with tempfile.TemporaryDirectory(dir=BACK.parent) as tmp:
