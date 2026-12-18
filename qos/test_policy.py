@@ -87,6 +87,42 @@ class Mapping(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'METER_CUSTOM_OUTBOUND'):
             perf.missing_routes(self.x,self.limits,snap)
 
+    def test_exact_restore_and_drift(self):
+        self.broken()
+        snap = self.snapshot()
+        self.x['outbounds'].pop(1)
+        old = json.dumps(self.x).encode()
+        perf.missing_routes(self.x,self.limits,snap)
+        current = (json.dumps(self.x,indent=2)+'\n').encode()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            folder=root/'lastvn-routes-abc'
+            folder.mkdir(mode=0o700)
+            (folder/'config.json').write_bytes(old)
+            self.assertEqual(perf.original_routes(root,current,self.limits,snap,False),old)
+            with self.assertRaisesRegex(RuntimeError,'NO_UNIQUE'):
+                perf.original_routes(root,current+b' ',self.limits,snap,False)
+            cfg=root/'config.json'
+            cfg.write_bytes(current)
+            limits=root/'limits'
+            limits.write_text(json.dumps(self.limits))
+            (root/'hq.py').write_text('')
+            with patch.multiple(perf,HQ=root,BACK=root/'backup',XRAY=cfg,LIMITS=limits,
+                                UNIT=root/'unit'),patch.object(perf,'meter_snapshot',return_value=snap), \
+                    patch.object(perf.sp,'run') as proc,patch.object(perf,'system') as ctl, \
+                    patch.object(perf,'start_previous') as resume, patch.object(perf.time,'sleep'):
+                proc.return_value.returncode=1
+                self.assertRaisesRegex(RuntimeError,'ORIGINAL_CONFIG_REJECTED',perf.undo_routes)
+                ctl.assert_not_called()
+                proc.return_value.returncode=0
+                ctl.side_effect=[None,None,RuntimeError('failed'),None,None]
+                self.assertRaisesRegex(RuntimeError,'failed',perf.undo_routes)
+                self.assertEqual(cfg.read_bytes(),current)
+                resume.assert_called_once()
+                ctl.side_effect=None
+                perf.undo_routes()
+                self.assertEqual(cfg.read_bytes(),old)
+
     def test_xray_failure_restores_config(self):
         self.broken()
         with tempfile.TemporaryDirectory() as d:

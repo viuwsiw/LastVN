@@ -336,6 +336,70 @@ def routes():
     recover()
 
 
+def original_routes(root, current, limits, snapshot, legacy):
+    """Only undo a byte-exact replay of 649141b, never guess from timestamps."""
+    candidates = set()
+    for folder in root.glob('lastvn-routes-*'):
+        path = folder/'config.json'
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            continue
+        if folder.stat().st_uid != os.geteuid() or folder.stat().st_mode & 0o077:
+            continue
+        before = path.read_bytes()
+        try:
+            candidate = json.loads(before)
+            missing_routes(candidate, limits, snapshot, legacy)
+            expected = (json.dumps(candidate,ensure_ascii=False,indent=2)+'\n').encode()
+            if expected == current and candidate != json.loads(before):
+                candidates.add(before)
+        except (RuntimeError, ValueError, KeyError, TypeError, IndexError):
+            continue
+    if len(candidates) != 1:
+        raise RuntimeError('NO_UNIQUE_649141B_MATCH')
+    return candidates.pop()
+
+
+def undo_routes():
+    if BACK.exists() or UNIT.exists() or XRAY.is_symlink():
+        raise RuntimeError('UNEXPECTED_INSTALL_STATE')
+    current = XRAY.read_bytes()
+    limits = LIMITS.read_bytes()
+    snapshot = meter_snapshot()
+    legacy = "['settings']['vnext']" in (HQ/'hq.py').read_text()
+    original = original_routes(BACK.parent,current,json.loads(limits),snapshot,legacy)
+    folder = Path(tempfile.mkdtemp(prefix='lastvn-before-undo-',dir=BACK.parent))
+    (folder/'config.json').write_bytes(current)
+    print('CURRENT_CONFIG_SAVED',folder,flush=True)
+    draft = folder/'original.json'
+    draft.write_bytes(original)
+    check = sp.run(['/usr/local/bin/xray','run','-test','-c',str(draft)],
+                   env=dict(os.environ,XRAY_LOCATION_ASSET='/usr/local/share/xray'),
+                   capture_output=True,timeout=30)
+    if check.returncode:
+        raise RuntimeError('ORIGINAL_CONFIG_REJECTED')
+    if XRAY.read_bytes()!=current or LIMITS.read_bytes()!=limits or meter_snapshot()!=snapshot:
+        raise RuntimeError('CONCURRENT_UPDATE')
+    active = sp.run(['systemctl','is-active','--quiet','lastvn-hq'],timeout=10).returncode == 0
+    system('stop','lastvn-hq')
+    try:
+        if XRAY.read_bytes()!=current or LIMITS.read_bytes()!=limits:
+            raise RuntimeError('CONCURRENT_UPDATE')
+        put(XRAY,original)
+        system('reset-failed','xray')
+        system('restart','xray')
+        time.sleep(3)
+        system('is-active','--quiet','xray')
+    except BaseException:
+        if XRAY.read_bytes()==original:
+            put(XRAY,current)
+            system('reset-failed','xray')
+            system('restart','xray')
+        if active and XRAY.read_bytes()==current:
+            start_previous()
+        raise
+    print('DE_ROUTES_RESTORED HQ_STOPPED XRAY_ACTIVE')
+
+
 def recover():
     # Previous release may have put every file back and then failed in restart().
     # Retrying rollback in that case used to skip the failed service entirely.
@@ -439,14 +503,14 @@ def install():
 
 
 if __name__=='__main__':
-    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['recover'],['routes']):
-        raise SystemExit('DE root: apply|rollback|recover|routes')
+    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['recover'],['undo-routes']):
+        raise SystemExit('DE root: apply|rollback|recover|undo-routes')
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock, open('/run/lastvn-hq-install.lock','a') as other:
         for f in (lock,other):
             fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:
-            {'apply':install,'rollback':rollback,'recover':recover,'routes':routes}[sys.argv[1]]()
+            {'apply':install,'rollback':rollback,'recover':recover,'undo-routes':undo_routes}[sys.argv[1]]()
         except (RuntimeError,sp.SubprocessError) as error:
             log=sp.run(['journalctl','-u','lastvn-hq.service','-n','80','--no-pager','-o','cat'],
                        capture_output=True,text=True,timeout=10)
