@@ -87,6 +87,37 @@ class Mapping(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'METER_CUSTOM_OUTBOUND'):
             perf.missing_routes(self.x,self.limits,snap)
 
+    def test_audit_no_writes(self):
+        import contextlib, io
+        self.broken()
+        snap=self.snapshot()
+        self.x['outbounds'].pop(1)
+        old=json.dumps(self.x).encode()
+        perf.missing_routes(self.x,self.limits,snap)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            cfg=root/'config.json'
+            limits=root/'limits'
+            limits.write_text(json.dumps(self.limits))
+            (root/'hq.py').write_text('')
+            folder=root/'lastvn-routes-abc'
+            folder.mkdir(mode=0o700)
+            (folder/'config.json').write_bytes(old)
+            for data,label in [(old,'ALREADY_ORIGINAL'),(json.dumps(self.x).encode(),'FORMAT_ONLY'),
+                               (json.dumps(dict(self.x,log={})).encode(),'REPLAY_DIFF=other')]:
+                cfg.write_bytes(data)
+                output=io.StringIO()
+                with patch.multiple(perf,HQ=root,BACK=root/'backup',XRAY=cfg,LIMITS=limits), \
+                        patch.object(perf,'meter_snapshot',return_value=snap),patch.object(perf.sp,'run') as proc, \
+                        contextlib.redirect_stdout(output):
+                    proc.return_value.stdout='active'
+                    perf.audit_routes()
+                    self.assertTrue(all(c.args[0][:2]==['systemctl','is-active'] for c in proc.call_args_list))
+                self.assertIn(label,output.getvalue())
+                self.assertNotIn(self.x['inbounds'][0]['settings']['clients'][0]['id'],output.getvalue())
+                self.assertEqual(cfg.read_bytes(),data)
+                self.assertEqual((folder/'config.json').read_bytes(),old)
+
     def test_exact_restore_and_drift(self):
         self.broken()
         snap = self.snapshot()

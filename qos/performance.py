@@ -336,6 +336,81 @@ def routes():
     recover()
 
 
+def differences(left, right):
+    fields = ('inbounds','outbounds','routing')
+    changed = [key for key in fields if left.get(key) != right.get(key)]
+    if {k:v for k,v in left.items() if k not in fields} != {k:v for k,v in right.items() if k not in fields}:
+        changed.append('other')
+    return ','.join(changed) or 'same'
+
+
+def audit_routes():
+    """Local status only. No writes, remote probes, or client identifiers."""
+    import contextlib
+    import io
+    from collections import Counter
+    for unit in ('xray','lastvn-front','nginx','lastvn-direct','lastvn-ws','lastos-limits','lastvn-hq','lastvn-perf'):
+        result = sp.run(['systemctl','is-active',unit],capture_output=True,text=True,timeout=8)
+        state = result.stdout.strip()
+        print(unit, state if state in ('active','inactive','activating','deactivating','failed','reloading') else 'unknown')
+    print('HQ_READY_FILE',int(READY.is_file()))
+    current = XRAY.read_bytes()
+    cfg = json.loads(current)
+    limits = json.loads(LIMITS.read_bytes())
+    runtime = Path('/run/lastvn-front-config/config.json')
+    if runtime.is_file():
+        live = json.loads(runtime.read_bytes())
+        adapted=json.loads(current)
+        mains=[n for n in adapted['inbounds'] if str(n.get('port'))=='443']
+        if len(mains)==1:
+            mains[0].update(listen='127.0.0.1',port=29443)
+        print('FRONT_COPY_DIFF',differences(adapted,live))
+    listeners=set()
+    for path in (Path('/proc/net/tcp'),Path('/proc/net/tcp6')):
+        if path.exists():
+            for row in path.read_text().splitlines()[1:]:
+                cols=row.split()
+                if cols[3]=='0A':
+                    listeners.add(int(cols[1].split(':')[1],16))
+    print('TCP_LISTEN',*(p for p in (443,2443,16099,16201,16202,19443,19449,19450,29443) if p in listeners))
+    snapshot=None
+    try:
+        snapshot=meter_snapshot()
+        ports={v['port'] for v in limits.values() if not v.get('blocked')}
+        print('METER_PORTS',len(ports & snapshot[2]),'OF',len(ports))
+    except (RuntimeError,sp.SubprocessError,OSError,ValueError,KeyError) as error:
+        print('METER_STATE',str(error) if type(error) is RuntimeError else type(error).__name__)
+    legacy = "['settings']['vnext']" in (HQ/'hq.py').read_text()
+    results=Counter()
+    for folder in BACK.parent.glob('lastvn-routes-*'):
+        path=folder/'config.json'
+        if (folder.is_symlink() or path.is_symlink() or not path.is_file()
+                or folder.stat().st_uid != os.geteuid() or folder.stat().st_mode & 0o077):
+            results['SKIPPED_UNSAFE_OR_MISSING']+=1
+            continue
+        try:
+            before=json.loads(path.read_bytes())
+            diff=differences(before,cfg)
+            if diff=='same':
+                results['ALREADY_ORIGINAL']+=1
+                continue
+            with contextlib.redirect_stdout(io.StringIO()):
+                missing_routes(before,limits,snapshot,legacy)
+            if before==cfg:
+                expected=(json.dumps(before,ensure_ascii=False,indent=2)+'\n').encode()
+                results['EXACT' if expected==current else 'FORMAT_ONLY']+=1
+            else:
+                results['BEFORE_DIFF='+diff+' REPLAY_DIFF='+differences(before,cfg)]+=1
+        except RuntimeError as err:
+            results['REPLAY_'+str(err)]+=1
+        except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
+            results['UNREADABLE']+=1
+    print('ROUTE_BACKUPS',sum(results.values()))
+    for reason,count in results.items():
+        print(reason,count)
+    print('READ_ONLY_DONE')
+
+
 def original_routes(root, current, limits, snapshot, legacy):
     """Only undo a byte-exact replay of 649141b, never guess from timestamps."""
     candidates = set()
@@ -503,8 +578,14 @@ def install():
 
 
 if __name__=='__main__':
-    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['recover'],['undo-routes']):
-        raise SystemExit('DE root: apply|rollback|recover|undo-routes')
+    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['recover'],['undo-routes'],['audit']):
+        raise SystemExit('DE root: apply|rollback|recover|undo-routes|audit')
+    if sys.argv[1:] == ['audit']:
+        try:
+            audit_routes()
+        except Exception as error:
+            sys.exit('AUDIT_STOPPED '+type(error).__name__)
+        sys.exit(0)
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock, open('/run/lastvn-hq-install.lock','a') as other:
         for f in (lock,other):
