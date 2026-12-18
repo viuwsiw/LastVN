@@ -11,21 +11,24 @@ import tempfile
 import time
 
 APP = Path('/opt/lastvn-portal')
-SAVE = Path('/root/lastvn-menus-a6f77ef')
+SAVE = Path('/root/lastvn-limits-283159d')
 SERVICE = 'lastvn-portal.service'
-URL = 'https://raw.githubusercontent.com/viuwsiw/LastVN/a6f77eff5eeb40461b6d4922772aa889b60020cc/portal/'
+URL = 'https://raw.githubusercontent.com/viuwsiw/LastVN/283159df1eaaf15e5537b2935cbfbb9317f1f2a1/portal/'
 OLD = {
     'manager.py': '9ced3c4e3f443d36861f67887f16a613d0518c1f2f61521f491fac7163a7a73e',
     'visits.py': '27206ae405c7294161f96ebc9e1599530c195485fe240b7000fdf413aba4153d',
     'invitations.py': '0458d5fd77fd3eb73eb4fc5dd15a047d0aed547d650356d74eb07f6741a88fd6',
     'telegram_bot.py': 'f336eb76a5f38d9d1dfd9d2b5b4b14c308968f0cc33ecb119dbb6b29af9f4617',
 }
-NEW = {
+MENUS = {
     'manager.py': '9bfbd6a9f8d257424a22b357467ed5d92b07a0b631f1f3b7a80cb4a149a33351',
     'visits.py': '636d9f2c18facbf55d95c9f19be5896b362296cefbfdd96a9e56855905de3d05',
     'invitations.py': '0c0fe26e5021a9637b08da43cf7df73de652fe15d495b4525662ca88bbd7e626',
     'telegram_bot.py': '98442ed580f6436bc4a2da707bc1e43fa20a70be82fb3d1f24beb55a4c0a694b',
 }
+
+
+NEW = {**MENUS, 'telegram_bot.py': 'dc3220b0521aea48b3bf2e24a6a0bf93bdf87c0c8247fa8c4f270e5b66c76837'}
 
 
 def digest(data):
@@ -132,17 +135,23 @@ def update(action):
     before = read(APP)
     hashes = {k:digest(v) for k,v in before.items()}
     if action == 'status':
-        print('MENUS', 'NEW' if hashes == NEW else 'OLD' if hashes == OLD else 'OTHER')
+        print('MENUS', 'LIMITS' if hashes == NEW else 'PREVIOUS' if hashes in (OLD,MENUS) else 'OTHER')
         verify()
         print('PORTAL_OK')
         return
     apply = action == 'apply'
-    if hashes == (NEW if apply else OLD):
+    if apply:
+        previous = MENUS if hashes == MENUS else OLD
+    else:
+        target = read(SAVE)
+        previous = MENUS if all(digest(target[k]) == v for k,v in MENUS.items()) else OLD
+        require(target, previous)
+    if hashes == (NEW if apply else previous):
         verify()
-        print('NO_CHANGES', 'NEW' if apply else 'OLD')
+        print('NO_CHANGES', 'LIMITS' if apply else 'PREVIOUS')
         return
     if apply:
-        require(before, OLD)
+        require(before, previous)
         verify()
         target = fetch()
         SAVE.mkdir(mode=0o700, exist_ok=True)
@@ -150,15 +159,13 @@ def update(action):
             raise ValueError('UNSAFE_BACKUP')
         for name,data in before.items():
             write(SAVE/name,data,0o600)
-        require(read(SAVE),OLD)
+        require(read(SAVE),previous)
         write(SAVE/'update.py',Path(__file__).read_bytes(),0o600)
         print('BACKUP',SAVE,flush=True)
     else:
         for name in OLD:
-            if hashes[name] not in (OLD[name],NEW[name]):
+            if hashes[name] not in (previous[name],NEW[name]):
                 raise ValueError('LATER_CHANGE ' + name)
-        target = read(SAVE)
-        require(target, OLD)
     modes = {k:(APP/k).stat().st_mode & 0o777 for k in OLD}
     changed = []
     try:
@@ -169,7 +176,7 @@ def update(action):
             if before[name]!=data:
                 changed.append(name)
                 write(path,data,modes[name])
-        require(read(APP), NEW if apply else OLD)
+        require(read(APP), NEW if apply else previous)
         restart()
     except BaseException:
         if apply and changed:
@@ -177,11 +184,11 @@ def update(action):
                 path = APP/name
                 if not path.is_symlink() and path.read_bytes()==target[name]:
                     write(path,before[name],modes[name])
-            require(read(APP),OLD)
+            require(read(APP),previous)
             restart()
             print('RESTORED_OLD_PORTAL_OK')
         raise
-    print('MENUS_APPLIED' if apply else 'MENUS_RESTORED','PORTAL_OK')
+    print('LIMITS_APPLIED' if apply else 'MENUS_RESTORED','PORTAL_OK')
 
 
 def interrupted(*args):
