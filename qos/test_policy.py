@@ -4,6 +4,9 @@ import unittest
 import uuid
 from pathlib import Path
 import hq
+import performance as perf
+import tempfile
+from unittest.mock import patch
 
 
 class Mapping(unittest.TestCase):
@@ -14,6 +17,65 @@ class Mapping(unittest.TestCase):
         listeners = [dict(protocol='vless',tag=tag,settings=dict(clients=clients))
                      for tag in ('main','lastvn-tcp','lastvn-tls-ws')]
         self.x = json.loads(compiler(dict(inbounds=listeners,outbounds=[]), self.limits)[0])
+
+    def broken(self):
+        for node,port,net in zip(self.x['inbounds'],(443,2443,16201),('xhttp','raw','ws')):
+            node.update(port=port,listen='127.0.0.1',streamSettings=dict(network=net))
+        self.x['inbounds'][-1]['tag']='old-ws'
+        self.x['outbounds'].append(dict(tag='block',protocol='blackhole'))
+        self.x['routing']['rules'].append(dict(outboundTag='block',ip=['geoip:private']))
+
+    def test_recompile_keeps_managed_alias(self):
+        self.broken()
+        compiler = runpy.run_path(str(Path(__file__).resolve().parents[1]/'lastos-limits.py'))['compile_configs']
+        cfg = json.loads(compiler(self.x,self.limits)[0])
+        self.assertEqual(hq.accounts(cfg,self.limits),list(range(16100,16108)))
+        cfg['inbounds'][-1]['listen']='0.0.0.0'
+        cfg = json.loads(compiler(cfg,self.limits)[0])
+        self.assertNotIn('old-ws',cfg['routing']['rules'][0]['inboundTag'])
+
+    def test_fill_only_missing(self):
+        self.broken()
+        self.limits['0']['blocked']=True
+        with self.assertRaisesRegex(ValueError,'Missing VLESS'):
+            hq.accounts(self.x,self.limits)
+        out=self.x['outbounds'][1]
+        out['settings']={'vnext':[out['settings']]}
+        self.assertEqual(perf.missing_routes(self.x,self.limits),['16201']*7)
+        self.assertEqual(hq.accounts(self.x,self.limits),list(range(16101,16108)))
+        self.assertEqual(perf.missing_routes(self.x,self.limits),[])
+        self.assertEqual(self.x['routing']['rules'][8]['outboundTag'],'block')
+
+    def test_refuse_wrong_port_and_preserve_custom_policy(self):
+        self.broken()
+        self.x['outbounds'][0]['settings']['port']=16199
+        self.assertRaises(RuntimeError,perf.missing_routes,self.x,self.limits)
+        self.x['routing']['rules'].append(dict(inboundTag=['old-ws'],outboundTag='direct'))
+        self.assertEqual(perf.missing_routes(self.x,self.limits),[])
+
+    def test_xray_failure_restores_config(self):
+        self.broken()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            back=root/'backup'
+            back.mkdir()
+            metrics=root/'metrics.py'
+            metrics.write_bytes(b'old')
+            (back/'metrics.py').write_bytes(b'old')
+            (back/'files.json').write_text(json.dumps({str(metrics):[perf.digest(b'old'),'new']}))
+            cfg=root/'config.json'
+            old=json.dumps(self.x)
+            cfg.write_text(old)
+            limits=root/'limits'
+            limits.write_text(json.dumps(self.limits))
+            with patch.multiple(perf,BACK=back,METRICS=metrics,XRAY=cfg,LIMITS=limits,
+                                UNIT=root/'unit',PROFILE=root/'profile'), patch.object(perf,'system') as ctl, \
+                    patch.object(perf,'check_candidate'),patch.object(perf,'preflight'):
+                ctl.side_effect=[None,None,RuntimeError('restart failed'),None,None]
+                self.assertRaisesRegex(RuntimeError,'restart failed',perf.routes)
+                self.assertEqual(cfg.read_text(),old)
+                self.assertTrue(back.exists())
+                self.assertEqual(ctl.call_args_list[-1].args,('restart','xray'))
 
     def device(self):
         item = dict(protocol='vless', tag='device-qos-18443', port=18443,

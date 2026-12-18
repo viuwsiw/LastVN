@@ -110,6 +110,16 @@ def compile_configs(config, limits, local_id=None):
     profile_inbounds = [item["tag"] for item in config["inbounds"] if item.get("tag") in {
         current_inbound["tag"], "lastvn-tcp", "lastvn-tls-ws", "lastvn-tls-grpc", "lastvn-hysteria",
     }]
+    # Older DE installs may retain their original loopback tags after a repair.
+    # Include only the same managed clients on the known nginx backends.
+    for node in config["inbounds"]:
+        stream = node.get("streamSettings", {})
+        tag = node.get("tag")
+        if (tag and tag not in profile_inbounds and node.get("protocol") == "vless"
+                and node.get("listen") == "127.0.0.1" and stream.get("security", "none") == "none"
+                and (str(node.get("port")), stream.get("network")) in (("16201", "ws"), ("16202", "grpc"))
+                and node.get("settings") == current_inbound["settings"]):
+            profile_inbounds.append(tag)
     old_routing = config.setdefault("routing", {}).setdefault("rules", [])
     old_routing[:] = [
         rule for rule in old_routing if not rule.get("outboundTag", "").startswith(PREFIX)

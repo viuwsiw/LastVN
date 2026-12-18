@@ -137,6 +137,122 @@ def start_previous():
     raise RuntimeError('HQ_NOT_READY')
 
 
+XRAY = Path('/usr/local/etc/xray/config.json')
+LIMITS = Path('/etc/lastos-limits.json')
+
+
+def missing_routes(cfg, limits):
+    """Append exact matches after all existing policies, including blackholes."""
+    rules = cfg['routing']['rules']
+    outs = {o['tag']: o for o in cfg['outbounds'] if o.get('tag')}
+    if len(outs) != sum(bool(o.get('tag')) for o in cfg['outbounds']):
+        raise RuntimeError('DUPLICATE_OUTBOUND')
+    added = []
+    for node in cfg['inbounds']:
+        if node['protocol'] != 'vless':
+            continue
+        tag = node['tag']
+        port = str(node['port'])
+        net = node.get('streamSettings', {}).get('network', 'tcp')
+        managed = ((port in ('443','29443') and net in ('xhttp','splithttp')) or
+                   (tag == 'lastvn-hysteria' and net == 'hysteria') or
+                   (port == '2443' and tag == 'lastvn-tcp' and net in ('tcp','raw')) or
+                   (node.get('listen') == '127.0.0.1' and
+                    (port,net) in (('16201','ws'),('16202','grpc'))))
+        for client in node['settings']['clients']:
+            name = client['email']
+            if name not in limits or limits[name].get('blocked'):
+                continue
+            if any(tag in r.get('inboundTag',[tag]) and name in r.get('user',[name])
+                   and outs.get(r.get('outboundTag'),{}).get('protocol') != 'blackhole'
+                   for r in rules):
+                continue
+            if not managed:
+                print('HQ_UNMANAGED_INBOUND')
+                continue
+            dest = 'lastos-limit-' + name
+            out = outs.get(dest,{})
+            settings = out.get('settings',{})
+            peers = settings.get('vnext',[settings])
+            if (out.get('protocol') != 'vless' or len(peers) != 1
+                    or peers[0].get('address') != '127.0.0.1'
+                    or peers[0].get('port') != limits[name]['port']
+                    or not 16100 <= limits[name]['port'] < 17100
+                    or out.get('proxySettings') or out.get('streamSettings',{}).get('sockopt',{}).get('dialerProxy')):
+                raise RuntimeError('METER_TARGET_MISMATCH')
+            rules.append(dict(type='field', user=[name], inboundTag=[tag], outboundTag=dest))
+            added.append(port)
+    return added
+
+
+def check_candidate(path):
+    # Evaluate the installed plan with only its config path redirected.
+    code = """import runpy,sys
+from pathlib import Path
+plan = runpy.run_path(sys.argv[1])['plan']
+assert 'XRAY' in plan.__globals__
+plan.__globals__['XRAY'] = Path(sys.argv[2])
+plan()
+"""
+    for cmd, reason in [
+            (['/usr/bin/python3','-IB','-c',code,str(HQ/'hq.py'),str(path)], 'HQ_PLAN_REJECTED'),
+            (['/usr/local/bin/xray','run','-test','-c',str(path)], 'XRAY_CONFIG_REJECTED')]:
+        result = sp.run(cmd, capture_output=True, text=True, timeout=30,
+                        env=dict(os.environ, XRAY_LOCATION_ASSET='/usr/local/share/xray'))
+        if result.returncode:
+            report(result.stdout+'\n'+result.stderr)
+            raise RuntimeError(reason)
+
+
+def routes():
+    if not BACK.exists():
+        return recover()
+    meta = json.loads((BACK/'files.json').read_text())
+    if (str(METRICS) not in meta or set(meta) - {str(p) for p in (METRICS,UNIT,PROFILE)}
+            or any(p.exists() or p.is_symlink() for p in (UNIT,PROFILE))
+            or digest(METRICS.read_bytes()) != meta[str(METRICS)][0]
+            or digest((BACK/METRICS.name).read_bytes()) != meta[str(METRICS)][0]):
+        raise RuntimeError('UNEXPECTED_ROLLBACK_STATE')
+    if XRAY.is_symlink() or not XRAY.is_file():
+        raise RuntimeError('UNEXPECTED_CONFIG_PATH')
+    system('is-active','--quiet','lastos-limits')
+    system('is-active','--quiet','xray')
+    old, limits = XRAY.read_bytes(), LIMITS.read_bytes()
+    cfg = json.loads(old)
+    added = missing_routes(cfg, json.loads(limits))
+    if added:
+        data = (json.dumps(cfg,ensure_ascii=False,indent=2)+'\n').encode()
+        with tempfile.TemporaryDirectory(dir=BACK) as tmp:
+            candidate = Path(tmp)/'candidate.json'
+            candidate.write_bytes(data)
+            check_candidate(candidate)
+        folder = Path(tempfile.mkdtemp(prefix='lastvn-routes-',dir=BACK.parent))
+        (folder/'config.json').write_bytes(old)
+        print('ROUTE_BACKUP',folder,flush=True)
+        if XRAY.read_bytes() != old or LIMITS.read_bytes() != limits:
+            raise RuntimeError('CONCURRENT_UPDATE')
+        put(XRAY,data)
+        restarting = False
+        try:
+            preflight()
+            restarting = True
+            system('restart','xray')
+            time.sleep(2)
+            system('is-active','--quiet','xray')
+        except BaseException:
+            if XRAY.read_bytes() != data:
+                raise RuntimeError('CONCURRENT_UPDATE')
+            put(XRAY,old)
+            if restarting:
+                system('reset-failed','xray')
+                system('restart','xray')
+            raise
+        print('ROUTES_ADDED',len(added),'PORTS',*sorted(set(added)))
+    else:
+        preflight()
+    recover()
+
+
 def recover():
     # Previous release may have put every file back and then failed in restart().
     # Retrying rollback in that case used to skip the failed service entirely.
@@ -240,14 +356,14 @@ def install():
 
 
 if __name__=='__main__':
-    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['recover']):
-        raise SystemExit('DE root: apply|rollback|recover')
+    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['recover'],['routes']):
+        raise SystemExit('DE root: apply|rollback|recover|routes')
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock, open('/run/lastvn-hq-install.lock','a') as other:
         for f in (lock,other):
             fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:
-            {'apply':install,'rollback':rollback,'recover':recover}[sys.argv[1]]()
+            {'apply':install,'rollback':rollback,'recover':recover,'routes':routes}[sys.argv[1]]()
         except (RuntimeError,sp.SubprocessError) as error:
             log=sp.run(['journalctl','-u','lastvn-hq.service','-n','80','--no-pager','-o','cat'],
                        capture_output=True,text=True,timeout=10)
