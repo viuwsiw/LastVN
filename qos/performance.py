@@ -141,7 +141,55 @@ XRAY = Path('/usr/local/etc/xray/config.json')
 LIMITS = Path('/etc/lastos-limits.json')
 
 
-def missing_routes(cfg, limits):
+GATEWAY = Path('/etc/lastos-limits-egress.json')
+
+
+def meter_snapshot():
+    """Only trust loopback listeners actually held by the running LastOS meter."""
+    pid = sp.check_output(['systemctl','show','-p','MainPID','--value','lastos-limits'],
+                          text=True, timeout=10).strip()
+    if not pid.isdecimal() or int(pid) <= 1:
+        raise RuntimeError('METER_NOT_RUNNING')
+    proc = Path('/proc')/pid
+    sockets = set()
+    for fd in (proc/'fd').iterdir():
+        try:
+            sockets.add(os.readlink(fd))
+        except FileNotFoundError:
+            continue
+    ports = set()
+    for line in (proc/'net/tcp').read_text().splitlines()[1:]:
+        fields = line.split()
+        host, port = fields[1].split(':')
+        if host == '0100007F' and fields[3] == '0A' and 'socket:['+fields[9]+']' in sockets:
+            ports.add(int(port,16))
+    runtime = proc/'root/run/credentials/lastos-limits.service/egress.json'
+    gateway = GATEWAY.read_bytes()
+    if runtime.exists() and json.loads(runtime.read_bytes())['inbounds'] != json.loads(gateway)['inbounds']:
+        raise RuntimeError('METER_GATEWAY_DRIFT')
+    return pid, gateway, ports
+
+
+def meter_outbound(dest, port, snapshot, legacy):
+    _, gateway, ports = snapshot
+    if port not in ports:
+        raise RuntimeError('METER_PORT_NOT_OWNED')
+    nodes = [n for n in json.loads(gateway)['inbounds']
+             if n.get('tag') == 'lastos-limits-egress']
+    if (len(nodes) != 1 or nodes[0].get('listen') != '127.0.0.1'
+            or nodes[0].get('port') != 16099 or nodes[0].get('protocol') != 'vless'
+            or nodes[0].get('streamSettings') or nodes[0]['settings'].get('decryption') != 'none'):
+        raise RuntimeError('CUSTOM_METER_GATEWAY')
+    clients = nodes[0]['settings']['clients']
+    if len(clients) != 1 or clients[0].get('flow') or not clients[0].get('id'):
+        raise RuntimeError('CUSTOM_METER_ACCESS')
+    user = dict(id=clients[0]['id'], encryption='none')
+    peer = dict(address='127.0.0.1', port=port)
+    settings = dict(vnext=[dict(peer, users=[user])]) if legacy else dict(peer, **user)
+    return dict(tag=dest, protocol='vless', settings=settings)
+
+
+def missing_routes(cfg, limits, snapshot=None, legacy=False):
     """Append exact matches after all existing policies, including blackholes."""
     rules = cfg['routing']['rules']
     outs = {o['tag']: o for o in cfg['outbounds'] if o.get('tag')}
@@ -163,23 +211,56 @@ def missing_routes(cfg, limits):
             name = client['email']
             if name not in limits or limits[name].get('blocked'):
                 continue
-            if any(tag in r.get('inboundTag',[tag]) and name in r.get('user',[name])
-                   and outs.get(r.get('outboundTag'),{}).get('protocol') != 'blackhole'
-                   for r in rules):
+            dest = 'lastos-limit-' + name
+            first = next((r for r in rules if tag in r.get('inboundTag',[tag])
+                          and name in r.get('user',[name])
+                          and outs.get(r.get('outboundTag'),{}).get('protocol') != 'blackhole'), None)
+            if first is not None and first.get('outboundTag') != dest:
                 continue
             if not managed:
-                print('HQ_UNMANAGED_INBOUND')
+                if first is None:
+                    print('HQ_UNMANAGED_INBOUND')
                 continue
-            dest = 'lastos-limit-' + name
-            out = outs.get(dest,{})
+            target = limits[name]['port']
+            if type(target) is not int or not 16100 <= target < 17100:
+                raise RuntimeError('METER_PORT_RANGE')
+            if sum(item.get('port') == target for item in limits.values()) != 1:
+                raise RuntimeError('METER_SHARED_PORT')
+            if snapshot is not None and target not in snapshot[2]:
+                raise RuntimeError('METER_PORT_NOT_OWNED')
+            if dest not in outs:
+                if snapshot is None:
+                    raise RuntimeError('METER_OUTBOUND_ABSENT')
+                if any(r.get('outboundTag') == dest and r.get('user') != [name] for r in rules):
+                    raise RuntimeError('METER_FOREIGN_RULE')
+                out = meter_outbound(dest, target, snapshot, legacy)
+                cfg['outbounds'].append(out)
+                outs[dest] = out
+                print('METER_OUTBOUND_PREPARED')
+            out = outs[dest]
             settings = out.get('settings',{})
             peers = settings.get('vnext',[settings])
             if (out.get('protocol') != 'vless' or len(peers) != 1
                     or peers[0].get('address') != '127.0.0.1'
-                    or peers[0].get('port') != limits[name]['port']
-                    or not 16100 <= limits[name]['port'] < 17100
                     or out.get('proxySettings') or out.get('streamSettings',{}).get('sockopt',{}).get('dialerProxy')):
-                raise RuntimeError('METER_TARGET_MISMATCH')
+                raise RuntimeError('METER_CUSTOM_TARGET')
+            if peers[0].get('port') != target:
+                if snapshot is None:
+                    raise RuntimeError('METER_PORT_DRIFT')
+                if out is cfg['outbounds'][0] or any(
+                        r.get('outboundTag') == dest and r.get('user') != [name] for r in rules):
+                    raise RuntimeError('METER_NONEXCLUSIVE_TARGET')
+                expected = meter_outbound(dest, target, snapshot, 'vnext' in settings)
+                previous = peers[0].get('port')
+                if type(previous) is not int or not 16100 <= previous < 17100:
+                    raise RuntimeError('METER_CUSTOM_PORT')
+                peers[0]['port'] = target
+                if out != expected:
+                    peers[0]['port'] = previous
+                    raise RuntimeError('METER_CUSTOM_OUTBOUND')
+                print('METER_PORT_CORRECTION_PREPARED')
+            if first is not None:
+                continue
             rules.append(dict(type='field', user=[name], inboundTag=[tag], outboundTag=dest))
             added.append(port)
     return added
@@ -219,8 +300,10 @@ def routes():
     system('is-active','--quiet','xray')
     old, limits = XRAY.read_bytes(), LIMITS.read_bytes()
     cfg = json.loads(old)
-    added = missing_routes(cfg, json.loads(limits))
-    if added:
+    snapshot = meter_snapshot()
+    legacy = "['settings']['vnext']" in (HQ/'hq.py').read_text()
+    added = missing_routes(cfg, json.loads(limits), snapshot, legacy)
+    if cfg != json.loads(old):
         data = (json.dumps(cfg,ensure_ascii=False,indent=2)+'\n').encode()
         with tempfile.TemporaryDirectory(dir=BACK) as tmp:
             candidate = Path(tmp)/'candidate.json'
@@ -229,7 +312,7 @@ def routes():
         folder = Path(tempfile.mkdtemp(prefix='lastvn-routes-',dir=BACK.parent))
         (folder/'config.json').write_bytes(old)
         print('ROUTE_BACKUP',folder,flush=True)
-        if XRAY.read_bytes() != old or LIMITS.read_bytes() != limits:
+        if XRAY.read_bytes() != old or LIMITS.read_bytes() != limits or meter_snapshot() != snapshot:
             raise RuntimeError('CONCURRENT_UPDATE')
         put(XRAY,data)
         restarting = False

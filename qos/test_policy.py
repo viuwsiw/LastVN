@@ -50,8 +50,42 @@ class Mapping(unittest.TestCase):
         self.broken()
         self.x['outbounds'][0]['settings']['port']=16199
         self.assertRaises(RuntimeError,perf.missing_routes,self.x,self.limits)
+        self.x['outbounds'][0]['settings']['port']=16100
         self.x['routing']['rules'].append(dict(inboundTag=['old-ws'],outboundTag='direct'))
         self.assertEqual(perf.missing_routes(self.x,self.limits),[])
+
+    def snapshot(self):
+        compiler = runpy.run_path(str(Path(__file__).resolve().parents[1]/'lastos-limits.py'))['compile_configs']
+        key = self.x['outbounds'][0]['settings']['id']
+        _, gateway, _ = compiler(json.loads(json.dumps(self.x)), self.limits, key)
+        return ('2', gateway, set(range(16100,16108)))
+
+    def test_restore_absent_and_stale(self):
+        self.broken()
+        snap = self.snapshot()
+        self.x['outbounds'].pop(1)
+        self.x['outbounds'][0]['settings']['port']=16199
+        self.x['outbounds'].insert(0,dict(protocol='freedom',tag='direct'))
+        perf.missing_routes(self.x,self.limits,snap,legacy=True)
+        self.assertIn('vnext',self.x['outbounds'][-1]['settings'])
+        self.assertEqual(hq.accounts(self.x,self.limits),list(range(16100,16108)))
+        self.assertEqual(perf.missing_routes(self.x,self.limits,snap),[])
+
+    def test_no_listener_no_repair(self):
+        self.broken()
+        snap=self.snapshot()
+        snap[2].remove(16100)
+        self.x['outbounds'].pop(0)
+        with self.assertRaisesRegex(RuntimeError,'METER_PORT_NOT_OWNED'):
+            perf.missing_routes(self.x,self.limits,snap)
+
+    def test_no_custom_replacement(self):
+        self.broken()
+        snap=self.snapshot()
+        self.x['outbounds'][0]['settings'].update(port=16150,id='custom')
+        self.x['outbounds'].insert(0,dict(protocol='freedom',tag='direct'))
+        with self.assertRaisesRegex(RuntimeError,'METER_CUSTOM_OUTBOUND'):
+            perf.missing_routes(self.x,self.limits,snap)
 
     def test_xray_failure_restores_config(self):
         self.broken()
@@ -68,7 +102,9 @@ class Mapping(unittest.TestCase):
             cfg.write_text(old)
             limits=root/'limits'
             limits.write_text(json.dumps(self.limits))
-            with patch.multiple(perf,BACK=back,METRICS=metrics,XRAY=cfg,LIMITS=limits,
+            (root/'hq.py').write_text('')
+            with patch.object(perf,'meter_snapshot',return_value=('2',b'',set(range(16100,16108)))), \
+                    patch.multiple(perf,HQ=root,BACK=back,METRICS=metrics,XRAY=cfg,LIMITS=limits,
                                 UNIT=root/'unit',PROFILE=root/'profile'), patch.object(perf,'system') as ctl, \
                     patch.object(perf,'check_candidate'),patch.object(perf,'preflight'):
                 ctl.side_effect=[None,None,RuntimeError('restart failed'),None,None]
