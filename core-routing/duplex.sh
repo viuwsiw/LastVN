@@ -53,7 +53,19 @@ esac
 if [[ $mode == transport ]]; then
     python3 -IB xray_errors.py
 fi
-ready || { echo METER_NOT_READY; exit 1; }
+# Only recover an explicitly failed unit. Leave intentionally stopped units alone.
+if ! ready; then
+    if [[ $mode == duplex && ${1:-check} == apply &&
+          $(systemctl show -p ActiveState --value lastos-limits) == failed ]]; then
+        systemctl show -p ExecStart --value lastos-limits | grep -F "$target serve" >/dev/null
+        python3 -B test_duplex.py "$target" || { echo FAILED_UNIT_NEEDS_REVIEW; exit 1; }
+        restart || { echo METER_RECOVERY_FAILED; exit 1; }
+        echo METER_RECOVERED
+    else
+        echo METER_NOT_READY
+        exit 1
+    fi
+fi
 systemctl show -p ExecStart --value lastos-limits | grep -F "$target serve" >/dev/null
 cp -p "$target" "$tmp/before"
 if [[ $mode == transport ]]; then
@@ -105,7 +117,11 @@ print(sum(0 < v.get("mbps", 0) < 1050 for v in items if not v.get("blocked")))')
 
 else
     python3 -B duplex_patch.py "$tmp/before" "$tmp/new"
-    [[ -f $tmp/new ]] || exit 0
+    if [[ ! -f $tmp/new ]]; then
+        python3 -B test_duplex.py "$tmp/before"
+        echo DUPLEX_VERIFIED
+        exit 0
+    fi
     echo BEFORE
     if python3 -B test_duplex.py "$tmp/before" > "$tmp/result"; then
         echo BUG_NOT_REPRODUCED
