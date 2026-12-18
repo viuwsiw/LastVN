@@ -184,7 +184,7 @@ class Bot:
                             "BLOCKED_PAUSED": "Заблокирована",
                         }[plan["status"]]
                     )
-                    text = f"{status} · срок до {date} · до 1500 Мбит/с · устройств {len(plan['devices'])}/3"
+                    text = f"{status} · срок до {date} · до {plan['mbps']} Мбит/с · устройств {len(plan['devices'])}/3"
                     for d in plan["devices"]:
                         text += "\n" + d["label"]
                         m = d["stats"]

@@ -140,7 +140,7 @@ def allocate(samples, capacities):
     for direction in ("up", "down"):
         free = dict(capacities)
         require(all(math.isfinite(x) and x >= 0 for x in free.values()))
-        quota = {k[2]: 1500.0 for k in demand}
+        quota = {k[2]: 2000.0 for k in demand}
         while True:
             active = [
                 k

@@ -40,7 +40,7 @@ def view(a, uid):
             )
         ],
         slots=3,
-        mbps=1500,
+        mbps=2000,
     )
 
 

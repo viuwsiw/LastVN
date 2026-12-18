@@ -189,14 +189,14 @@ class Platform(unittest.TestCase):
                 for d in ("up", "down")
             ]
             self.assertEqual(
-                set(nodes.allocate(samples, {"DE": 3000}).values()), {1500 / count}
+                set(nodes.allocate(samples, {"DE": 3000}).values()), {2000 / count}
             )
         samples = [("up", "DE", "owner", "one", 100)] * 100 + [
             ("up", "RU", "owner", "one", 2000),
             ("up", "DE", "owner", "two", 10),
         ]
         result = nodes.allocate(samples, {"DE": 2000, "RU": 200})
-        self.assertEqual(sum(result.values()), 1500)
+        self.assertEqual(sum(result.values()), 2000)
         self.assertEqual(result["up", "RU", "owner", "one"], 200)
         self.assertEqual(
             set(
