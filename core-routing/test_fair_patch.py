@@ -1,5 +1,6 @@
 import unittest
-from fair_patch import patch
+from fair_patch import patch, SLICER
+import textwrap
 
 SOURCE = """class Meter:
     async def download(self, reader, writer):
@@ -26,9 +27,10 @@ class FairPatch(unittest.TestCase):
             before = SOURCE.replace('65536',size)
             after = patch(before)
             self.assertEqual(patch(after),after)
-            changed = [b for a,b in zip(before.splitlines(),after.splitlines()) if a!=b]
+            stripped = after.replace(textwrap.indent(SLICER,' '*8),'')
+            changed = [b for a,b in zip(before.splitlines(),stripped.splitlines()) if a!=b]
             self.assertEqual(len(changed),1)
-            self.assertIn('reader.read(min(',changed[0])
+            self.assertIn('_lv_read(min(',changed[0])
             self.assertIn('self.custom_flush()',after)
 
     def test_reject(self):
@@ -91,3 +93,34 @@ class FairPatch(unittest.TestCase):
             after = patch(before)
             self.assertIn('pending = pending[len(chunk):]', after)
             self.assertEqual(patch(after), after)
+
+
+class LiveRate(unittest.IsolatedAsyncioTestCase):
+    async def test_deferred_read_keeps_order_and_accounting(self):
+        import asyncio
+        from types import SimpleNamespace
+        payload = bytes(range(256)) * 1024
+        for size in ('65536 if self.rate else 262144',
+                     'min(262144, max(256, int(self.rate * 0.002))) if self.rate else 262144'):
+            namespace = {}
+            upgraded = patch(SOURCE.replace('65536',size))
+            self.assertEqual(patch(upgraded), upgraded)
+            exec(upgraded, namespace)
+            meter = namespace['Meter']()
+            meter.lock = asyncio.Lock()
+            meter.policy_changed = asyncio.Event()
+            meter.rate = meter.used = meter.quota = meter.blocked = 0
+            meter.custom_flush = lambda: None
+            chunks = []
+
+            async def read(n):
+                if chunks:
+                    return b''
+                self.assertEqual(n, len(payload))
+                meter.rate = 1_000_000
+                return payload
+
+            await meter.download(SimpleNamespace(read=read), SimpleNamespace(write=chunks.append))
+            self.assertLessEqual(max(map(len, chunks)), 2000)
+            self.assertEqual(b''.join(chunks), payload)
+            self.assertEqual(meter.used, len(payload))

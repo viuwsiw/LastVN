@@ -3,6 +3,28 @@ import ast
 import hashlib
 from pathlib import Path
 import sys
+import textwrap
+
+
+# Preserve site-specific quota, pacing and accounting code. Bound bytes again
+# after the await: the limit may have changed while the socket was idle.
+SLICER = """_lv_pending = b""
+async def _lv_read(size):
+    nonlocal _lv_pending
+    if not _lv_pending:
+        _lv_pending = await reader.read(size)
+    if not self.rate or not _lv_pending:
+        data, _lv_pending = _lv_pending, b""
+        return data
+    limit = max(256, int(self.rate * 0.002))
+    if len(_lv_pending) <= limit:
+        data, _lv_pending = _lv_pending, b""
+        return data
+    view = memoryview(_lv_pending)
+    _lv_pending = view[limit:]
+    return bytes(view[:limit])
+"""
+
 
 
 def method(source):
@@ -21,6 +43,8 @@ def patch(source):
         return source
     if 'await asyncio.wait([tasks[1]], timeout=120)' not in source:
         raise ValueError('Duplex update required first')
+    if textwrap.indent(SLICER,' ' * node.body[0].col_offset) in source and 'await _lv_read(' in old:
+        return source
     reads = [n for n in ast.walk(node) if isinstance(n,ast.Await)
              and isinstance(n.value,ast.Call) and ast.unparse(n.value.func)=='reader.read']
     locks = [n for n in ast.walk(node) if isinstance(n,ast.AsyncWith)
@@ -49,11 +73,14 @@ def patch(source):
                 and len(branch.body) == 1 and isinstance(branch.body[0], ast.Return)
                 and branch.body[0].value is None):
             branch.body[0].value = ast.Constant(True)
-    legacy_loop = hashlib.sha256(ast.unparse(node).encode()).hexdigest() == (
+    fingerprint = hashlib.sha256(ast.unparse(node).encode()).hexdigest()
+    # 48cac8d predates the shared clock, so initialize it on first use.
+    pre_clock = fingerprint == 'acf5c2bd872020bb7709ae133d0c3de247b9cbc07964d643d18cfb61cdc6b46c'
+    legacy_loop = pre_clock or fingerprint == (
         '5ecab403d95b4a485eba701ab9ff9b7c5d663ced58fcaeb2f6055dd3ddf6327b')
     if limited:
-        if not legacy_loop or not isinstance(arg,ast.IfExp):
-            return source
+        if not isinstance(arg,ast.IfExp):
+            raise ValueError('Custom read limit')
         original = ast.unparse(arg.orelse)
         expected = f'min(({original}), {bound}) if self.rate else ({original})'
         if ast.dump(arg) != ast.dump(ast.parse(expected,mode="eval").body):
@@ -72,17 +99,21 @@ def patch(source):
         # Keep the host's read policy and SQLite helpers; only the timing
         # and per-lock slices come from the current Meter.download.
         upgraded = method(template)[0].replace('reader.read(131072)', f'reader.read({size})')
+        if pre_clock:
+            upgraded = upgraded.replace('start = self.next_send', "start = getattr(self, 'next_send', 0.0)")
         if source.count(old)!=1:
             raise ValueError('Ambiguous download loop')
         result = source.replace(old,upgraded,1)
         compile(result,'lastos-limits','exec')
         return result
-    if arg.lineno!=arg.end_lineno:
-        raise ValueError('Multiline read size')
+    if call.lineno!=call.end_lineno or '_lv_pending' in old or '_lv_read' in old:
+        raise ValueError('Unsupported read expression')
     lines = source.splitlines(keepends=True)
-    line = lines[arg.lineno-1].encode()
-    replacement = f'min(({size}), {bound}) if self.rate else ({size})'
-    lines[arg.lineno-1] = (line[:arg.col_offset]+replacement.encode()+line[arg.end_col_offset:]).decode()
+    line = lines[call.lineno-1].encode()
+    replacement = f'_lv_read(min(({size}), {bound}) if self.rate else ({size}))'
+    lines[call.lineno-1] = (line[:call.col_offset]+replacement.encode()+line[call.end_col_offset:]).decode()
+    first = node.body[0]
+    lines.insert(first.lineno-1, textwrap.indent(SLICER, ' '*first.col_offset))
     result = ''.join(lines)
     compile(result,'lastos-limits','exec')
     return result
