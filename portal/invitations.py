@@ -49,19 +49,21 @@ def send(a, uid, text, buttons=()):
     a.tg.call(a.tg.token, "sendMessage", chat_id=uid, text=text, **options)
 
 
-def show(a, db, uid, row, admin):
+LABELS = {
+    "PENDING": "На рассмотрении",
+    "APPROVED": "Согласована",
+    "AWAITING_REGISTRATION": "Ждём регистрацию",
+    "REGISTERED": "Нужна подписка",
+    "ACTIVE": "Активна",
+    "CANCELLED": "Отозвана",
+    "EXPIRED": "Истекла",
+    "REJECTED": "Отклонена",
+}
+
+
+def show(a, db, uid, row, admin, message=None):
     ref = row["ref"]
     state = row["status"]
-    labels = {
-        "PENDING": "На рассмотрении",
-        "APPROVED": "Согласована",
-        "AWAITING_REGISTRATION": "Ожидает регистрации",
-        "REGISTERED": "Зарегистрирован",
-        "ACTIVE": "Подписка активирована",
-        "CANCELLED": "Отозвана",
-        "EXPIRED": "Истекла",
-        "REJECTED": "Отклонена",
-    }
     buttons = []
     if admin and state == "PENDING":
         buttons = [
@@ -77,7 +79,7 @@ def show(a, db, uid, row, admin):
         ]
     if state in ("APPROVED", "AWAITING_REGISTRATION", "PENDING"):
         buttons.append(("Отозвать", "iv:cancel:" + ref))
-    text = "@" + row["target"] + " · " + labels[state]
+    text = "@" + row["target"] + " · " + LABELS[state]
     if admin and state == "REGISTERED":
         text += (
             "\nЛогин: "
@@ -85,10 +87,11 @@ def show(a, db, uid, row, admin):
             + ". Создайте подписку с этим логином в LastOS, затем подтвердите привязку."
         )
         buttons.append(("Привязать подписку", "iv:activate:" + ref))
-    send(a, uid, text, buttons)
+    buttons.append(("‹ К заявкам", "/requests" if admin else "/invites"))
+    a.tg.screen(uid, message, text, [[button] for button in buttons])
 
 
-def handle(a, db, uid, action, cb):
+def handle(a, db, uid, action, cb, message=None):
     prompt = (
         not cb
         and not action.startswith("/")
@@ -109,7 +112,15 @@ def handle(a, db, uid, action, cb):
         with db:
             db.execute("BEGIN IMMEDIATE")
             expire(db)
-            if action == "/requests":
+            view = re.fullmatch("iv:(mine|review):([a-f0-9]{20})", action) if cb else None
+            if view:
+                row = db.execute("SELECT * FROM portal_invites WHERE ref=?", (view[2],)).fetchone()
+                a.check(row, "Заявка не найдена.")
+                if view[1] == "review":
+                    a.check(admin)
+                else:
+                    a.check(sponsor(a, db, uid) == row["sponsor"])
+            elif action == "/requests":
                 a.check(admin)
                 rows = db.execute(
                     "SELECT * FROM portal_invites WHERE status IN ('PENDING','REGISTERED','APPROVED','AWAITING_REGISTRATION') ORDER BY created DESC LIMIT 10"
@@ -217,15 +228,20 @@ def handle(a, db, uid, action, cb):
                 row = db.execute(
                     "SELECT * FROM portal_invites WHERE ref=?", (ref,)
                 ).fetchone()
-        if action in ("/requests", "/invites"):
-            if not rows:
-                send(a, uid, "Заявок пока нет.")
-            for row in rows:
-                show(a, db, uid, row, action == "/requests")
+        if view:
+            show(a, db, uid, row, view[1] == "review", message)
+        elif action in ("/requests", "/invites"):
+            review = action == "/requests"
+            prefix = "iv:review:" if review else "iv:mine:"
+            title = "Заявки на подключение" if review else "Мои заявки"
+            text = title + ("\nПоследние заявки · до 10" if rows else "\nЗаявок пока нет.")
+            buttons = [[("@" + r["target"] + " · " + LABELS[r["status"]], prefix + r["ref"])] for r in rows]
+            buttons.append([("‹ Админ-панель", "live") if review else ("‹ Мой аккаунт", "account")])
+            a.tg.screen(uid, message, text, buttons)
         elif action == "/invite":
-            send(a, uid, "Пришлите имя пользователя Telegram без @ в течение 5 минут.")
+            a.tg.screen(uid, message, "Пригласить пользователя\nПришлите имя Telegram без @ в течение 5 минут.", [[("Отмена", "account")]])
         elif prompt or action.startswith("/invite "):
-            send(a, uid, "Заявка направлена администратору на рассмотрение.")
+            send(a, uid, "Заявка направлена администратору на рассмотрение.", [("Мои заявки", "/invites")])
             show(a, db, owner, row, True)
         elif token:
             send(
@@ -239,7 +255,7 @@ def handle(a, db, uid, action, cb):
             if dest[0] != uid:
                 show(a, db, dest[0], row, False)
     except a.Problem as exc:
-        send(a, uid, str(exc))
+        send(a, uid, str(exc), [("Мой аккаунт", "account")])
     return True
 
 

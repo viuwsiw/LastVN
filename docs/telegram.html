@@ -1,0 +1,49 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LastVN · Telegram</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f7;color:#152735;font:16px/1.5 system-ui,sans-serif}main{max-width:970px;margin:auto;padding:36px 20px}header{display:flex;align-items:center;justify-content:space-between;font-weight:700}small{font-size:12px;letter-spacing:1px;color:#516473}h1{font-size:clamp(28px,5vw,46px);letter-spacing:-1.6px;line-height:1.12;margin:35px 0 20px}button{border:none;font:inherit;cursor:pointer;border-radius:10px;font-weight:550;padding:11px 16px;color:inherit}nav{display:flex;gap:4px;padding:4px;background:#dfe6ed;width:fit-content;border-radius:14px}nav button{background:transparent;font-size:14px}button[aria-pressed=true]{background:white;box-shadow:0 2px 6px #19324415}p{color:#455b6e;max-width:700px}article{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:22px;margin-top:24px}section{border-radius:22px;overflow:hidden;background:radial-gradient(ellipse at bottom right,#234557,#0f1926);color:#fff;min-height:500px}section header{background:#1d2c3b;padding:16px 18px;font-size:15px;gap:11px;justify-content:flex-start}i{font-style:normal;background:#47a7e8;border-radius:50%;padding:8px 11px}header span{flex:1}header button{background:#293e50;color:#b8dffe;font-size:13px;padding:7px 10px}.pad{padding:18px}.bubble{white-space:pre-line;background:#24384a;padding:15px 16px;border-radius:16px 16px 16px 3px;font-size:15px;margin-bottom:6px;overflow-wrap:anywhere}.bubble:first-line{font-weight:bold}.row{display:flex;gap:5px;margin-bottom:5px}.row button{background:#385266d9;flex:1;font-size:14px;padding:12px 4px;overflow-wrap:anywhere}.row button:hover,header button:hover{background:#237db5}footer{margin-top:20px;font-size:13px;color:#506173}
+</style>
+<main><header>LastVN <small>TELEGRAM / UX</small></header><h1>Два взгляда на меню</h1>
+<nav><button aria-pressed="true" onclick="selectMode(0)">A · Разделы</button><button aria-pressed="false" onclick="selectMode(1)">B · Задачи</button></nav>
+<p id="info"></p><article><section id="u"></section><section id="a"></section></article>
+<footer>Интерактивный эскиз · Данные вымышлены. Все действия локальные. «В начало» сбрасывает выбранный экран. Цвет кнопок в Telegram зависит от темы.</footer></main>
+<script>
+let mode=0;
+const pages={
+u:['LastVN · Мой аккаунт\n\nTelegram привязан к alex.\nПодписка и настройки VPN доступны в кабинете.','Открыть кабинет|site','Пригласить|invite;Мои заявки|mine','Вход и безопасность|security'],
+a:['LastVN · Админ-панель\n🟢 DE   🟢 RU   🟢 Вход\n\nС трафиком QoS  12   ·   Подписок  46\nСервер DE  ·  CPU 24%   RAM 32%\nПоследний замер · 12:45 UTC','Пользователи|users;Заявки|review','Серверы|nodes;Статистика|stats','🌐 Сайт|web;↻ Обновить|refresh','Мой аккаунт|u'],
+u1:['LastVN · Подписка активна\n\nДо продления 9 дней. Что хотите сделать?','Подключить устройство|connect','Открыть кабинет|site;Мои заявки|mine','Другие действия|u'],
+a1:['LastVN · Требуют внимания\n\n2 заявки ждут решения.\nСервисы работают штатно.','Разобрать заявки · 2|review','Найти пользователя|find','Все разделы|a'],
+connect:['Новое устройство\nВыберите платформу для инструкции.','iOS|guide;Android|guide','Windows|guide;macOS|guide'],
+guide:['Подключение\nОткройте кабинет на устройстве и выберите приложение для импорта подписки.','Открыть кабинет|site'],
+find:['Поиск пользователя\nВведите логин или выберите недавнюю запись.','alex|card'],
+site:['Кабинет LastVN\nВ боте откроется lastvn.ru. В макете переход отключён.'],
+invite:['Пригласить пользователя\nПришлите имя Telegram без @ в течение 5 минут.','Отмена|u'],
+mine:['Мои заявки\nПоследние заявки · до 10','@vera · На рассмотрении|pending'],
+pending:['@vera · На рассмотрении','Отозвать|done','‹ К заявкам|mine'],
+security:['Вход и безопасность\n\nДля входа на сайт выберите «Код входа». Для подтверждения аккаунта в кабинете — «Код привязки». Коды действуют 5 минут.','Код входа|code;Код привязки|code','Мой ID|id','Выйти на всех устройствах|exit'],
+code:['Демонстрационный код\n•••• •••• ••••\nНикому не сообщайте код.'],id:['Ваш Telegram ID — 123456'],
+exit:['Завершить все сеансы на сайте?\n\nНа каждом устройстве придётся войти заново. VPN продолжит работать.','Завершить сеансы|done','Отмена|u'],
+users:['LastOS · Пользователи (2)\n🟢 Доступ  🟠 Отключён  ⚪ Ключ отозван\nСтраница 1 из 1','Задать логин|new;Случайный логин|confirm','🟢 alex|card','⚪ vera|inactive'],
+new:['Введите логин латиницей. До 64 символов.','Отмена|users'],
+card:['LastOS · alex\nСкачано 24.00 ГиБ\nКвота · безлимит\nСкорость · 500 Мбит/с','🔗 Ссылка|link;Лимиты|limit','Управление доступом|access','‹ Пользователи|users'],
+inactive:['LastOS · vera\nКлюч отозван','Выпустить новый ключ|confirm','‹ Пользователи|users'],
+access:['Управление доступом · alex','Отозвать ключ|confirm','Удалить пользователя|confirm','‹ К пользователю|card'],
+confirm:['Подтверждение операции\nВ демо команда не отправляется.','Отмена|users'],
+link:['alex · Личная подписка\nСсылка скрыта в демо.','‹ К пользователю|card'],
+limit:['alex · Введите квоту в ГиБ и скорость в Мбит/с через пробел.\nНапример, 100 1500.','Отмена|card'],
+review:['Заявки на подключение\nПоследние заявки · до 10','@vera · На рассмотрении|one','@max · На рассмотрении|two'],
+nodes:['Серверы · DE\n🟢 Германия\n🟢 Россия\n🟢 Авторизация\n\nCPU 24%   RAM 32%\n↓ RX 87 Мбит/с\n↑ TX 96 Мбит/с'],
+stats:['Подписки\nС трафиком QoS  12\nПодключены QoS  19\nДоступ разрешён  42\nВсего подписок  46'],
+web:['Сводка сайта\nВизитов всего  283\nВходов  51'],refresh:['Данные обновлены · 12:46 UTC'],done:['Демо завершено\nДанные не изменены.']};
+for(const [id,name] of [['one','vera'],['two','max']])pages[id]=['@'+name+' · На рассмотрении','Согласовать|done','Отклонить|done','‹ К заявкам|review'];
+function show(role,id){
+const root=document.getElementById(role),[text,...rows]=pages[id];
+root.innerHTML='<header><i>LV</i><span>LastVN · '+(role==='u'?'Пользователь':'Администратор')+'</span><button>В начало</button></header><div class="pad"><div class="bubble"></div></div>';
+const home=role+(mode?'1':'');root.querySelector('button').onclick=()=>show(role,home);
+root.querySelector('.bubble').textContent=text;
+if(id!==home)rows.push(id==='u'&&role==='a'?'‹ Админ-панель|a':(['security','mine','code','id','site'].includes(id)?'‹ Мой аккаунт|u':'‹ В начало|'+home));
+for(const line of rows){let r=document.createElement('div');r.className='row';root.lastChild.append(r);
+for(const item of line.split(';')){let [label,to]=item.split('|'),b=document.createElement('button');b.textContent=label;b.onclick=()=>show(role,to);r.append(b)}}}
+function selectMode(n){mode=n;document.querySelectorAll('nav button').forEach((b,i)=>b.setAttribute('aria-pressed',i===n));document.getElementById('info').textContent=n?'Идея для следующей версии. Клиенту — подключение устройства, администратору — очередь заявок и поиск.':'Первая версия в коде. У каждой роли своё меню. Нажмите на кнопки, чтобы пройти основные сценарии.';show('u',n?'u1':'u');show('a',n?'a1':'a')}selectMode(0)
+</script></html>

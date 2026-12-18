@@ -113,12 +113,20 @@ class ManagerTests(unittest.TestCase):
             m.menu(a,42,'m:reissue:'+m.ref('retired',self.data['retired']),True)
             self.assertEqual(request.call_args.args[1],'reissue')
 
-    def click(self,action,api,db=None):
-        msg={'message_id':8,'chat':{'type':'private','id':42},'from':{'id':888}}
+    def click(self,action,api,db=None,protected=False):
+        msg={'message_id':8,'has_protected_content':protected,'chat':{'type':'private','id':42},'from':{'id':888}}
         query={'from':{'id':42},'id':'1234','message':msg,'data':action}
         with patch.object(a.tg,'call',side_effect=api) as calls:
             a.tg.handle(a,db,{'callback_query':query})
             return calls.call_args_list
+
+    def test_access_submenu(self):
+        with patch.object(a,'catalog',return_value=self.data), patch.object(m,'request') as req:
+            card = m.menu(a,42,'m:view:'+self.key,True)
+            self.assertNotIn('m:delete:',str(card))
+            access = m.menu(a,42,'m:access:'+self.key,True)
+            self.assertIn('m:delete:',str(access))
+            req.assert_not_called()
 
     def test_expired_ack(self):
         with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'catalog',return_value=self.data):
@@ -132,7 +140,7 @@ class ManagerTests(unittest.TestCase):
     def test_edit_fallback(self):
         with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'dashboard',return_value=dict(nodes=dict(ru=True,de=True,mail=False))):
             for action in ('nodes','live','counts'):
-                calls=self.click(action,[True,RuntimeError(),True])
+                calls=self.click(action,[True,RuntimeError(),True],protected=True)
                 self.assertEqual([x.args[1] for x in calls],['answerCallbackQuery','editMessageText','sendMessage'])
                 self.assertIn('LastVN',calls[-1].kwargs['text'])
 

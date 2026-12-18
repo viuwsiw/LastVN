@@ -8,7 +8,7 @@ import time
 
 SOCKET = '/run/lastvn-manager.sock'
 waiting = {}
-MENU = [('👥 Все пользователи','m:list'),('📊 Обзор','live')]
+MENU = [('‹ Пользователи','m:list'),('Админ-панель','live')]
 NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}')
 
 
@@ -50,7 +50,7 @@ def menu(a, uid, action, callback):
         page = int(key) if key.isdigit() else 0
         names = sorted(data,key=str.casefold)
         page = min(page,max(0,(len(names)-1)//8))
-        rows = [[('＋ Создать','m:new'),('🎲 Сгенерировать','m:auto')]]
+        rows = [[('Задать логин','m:new'),('Случайный логин','m:auto')]]
         for name in names[8*page:8*page+8]:
             item = data[name]
             label = '🟢 ' if item['active'] else '🟠 ' if item['token'] else '⚪ '
@@ -59,7 +59,7 @@ def menu(a, uid, action, callback):
         if page: nav.append(('← Назад','m:list:'+str(page-1)))
         if len(names)>8*(page+1): nav.append(('Далее →','m:list:'+str(page+1)))
         if nav: rows.append(nav)
-        return f'LastOS · Пользователи ({len(names)})\n🟢 Доступ  🟠 Отключён  ⚪ Ключ отозван\nВыберите учётную запись.',rows+[[('📊 Обзор сервера','live'),('🌐 Сайт','web')]]
+        return f'LastOS · Пользователи ({len(names)})\n🟢 Доступ  🟠 Отключён  ⚪ Ключ отозван\nСтраница {page+1} из {max(1,(len(names)+7)//8)}',rows+[[('‹ Админ-панель','live'),('🌐 Сайт','web')]]
     if op=='new':
         waiting[uid]=(time.monotonic()+120,'add','')
         return 'Введите логин латиницей. Можно использовать цифры, точку, дефис и подчёркивание. До 64 символов.',[[('Отмена','m:list')]]
@@ -86,11 +86,14 @@ def menu(a, uid, action, callback):
                 text += f"\nСкачано {item['used']/2**30:.2f} ГиБ\nКвота · {quota}\nСкорость · {rate}"
                 if item['active']:
                     rows.append([('🔗 Ссылка','m:link:'+key),('Лимиты','m:limit:'+key)])
-                rows.append([('Отозвать ключ','m:revoke:'+key)])
+
             else:
                 text+='\nКлюч отозван'
                 rows.append([('🔑 Выпустить новый ключ','m:reissue:'+key)])
-            return text,rows+[[('Удалить пользователя','m:delete:'+key)],MENU]
+            return text,rows+[[('Управление доступом','m:access:'+key)],MENU]
+        if op=='access':
+            rows = [[('Отозвать ключ','m:revoke:'+key)]] if item['token'] else []
+            return 'Управление доступом · '+name, rows+[[('Удалить пользователя','m:delete:'+key)],[('‹ К пользователю','m:view:'+key)]]
         if op=='link' and item['active']:
             return name+' · Личная подписка\n'+a.SUB+item['token'],[[('← К пользователю','m:view:'+key)],MENU]
         if op=='limit':

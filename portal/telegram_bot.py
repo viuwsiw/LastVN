@@ -136,7 +136,7 @@ def summary(d,tab):
         for k,title in [('de','Германия'),('ru','Россия'),('mail','Авторизация')]:
             lines.append({True:'🟢',False:'🔴',None:'⚪'}[d['nodes'][k]]+' '+title)
         lines.append('Соединения QoS   '+val('connections'))
-    if tab=='live':
+    if tab in ('live','nodes'):
         lines += ['CPU   '+val('cpu','%')+'    RAM   '+val('ram','%'),
                   '↓ RX   '+val('rx',' Мбит/с'),'↑ TX   '+val('tx',' Мбит/с'),
                   'Канал по настройке   '+val('link',' Мбит/с'),'Пул QoS   '+val('pool',' Мбит/с')]
@@ -163,11 +163,70 @@ def handle(a,db,update):
         dispatch(a,db,uid,action,cb,msg)
     except Exception as exc:
         print('Telegram dispatch failed',type(exc).__name__,flush=True)
-        call(token,'sendMessage',chat_id=uid,text='Не удалось показать результат. Проверьте состояние через /admin перед повтором. Для обычного меню отправьте /start.')
+        call(token,'sendMessage',chat_id=uid,text='Не удалось показать результат. Откройте /start и проверьте состояние перед повтором.')
+
+
+def screen(uid, msg, text, rows):
+    keyboard = [[dict(text=t, url=v) if v.startswith('https://') else
+                 dict(text=t, callback_data=v) for t,v in row] for row in rows]
+    body = dict(chat_id=uid, text=text, reply_markup=dict(inline_keyboard=keyboard),
+                link_preview_options={'is_disabled': True})
+    if msg and msg.get('message_id'):
+        if msg.get('text') == text and msg.get('reply_markup') == body['reply_markup']:
+            return
+        try:
+            call(token,'editMessageText',message_id=msg['message_id'],**body)
+            return
+        except Exception as exc:
+            print('Telegram edit failed',type(exc).__name__,flush=True)
+    call(token,'sendMessage',protect_content=True,**body)
+
+
+def account(name, admin, invites):
+    rows = [[('Открыть кабинет', 'https://lastvn.ru/')]]
+    if name:
+        text = f'LastVN · Мой аккаунт\n\nTelegram привязан к {name}.\nПодписка и настройки VPN доступны в кабинете.'
+        if invites:
+            rows.append([('Пригласить', '/invite'), ('Мои заявки', '/invites')])
+        rows.append([('Вход и безопасность', 'security')])
+    else:
+        text = ('LastVN · Привязка Telegram\n\n1. Войдите в кабинет по паролю.\n'
+                '2. Откройте привязку Telegram.\n3. Получите код здесь и введите его в кабинете.')
+        rows.append([('Код привязки', 'code'), ('Мой ID', '/id')])
+    if admin:
+        rows.append([('‹ Админ-панель', 'live')])
+    return text, rows
+
+
+def dashboard(d, tab, invites):
+    if tab != 'live':
+        return summary(d,tab), [[('↻ Обновить',tab)], [('‹ Админ-панель','live')]]
+    nodes = d['nodes']
+    status = '  '.join({True:'🟢',False:'🔴',None:'⚪'}[nodes[k]]+' '+title
+                      for k,title in [('de','DE'),('ru','RU'),('mail','Вход')])
+    stamp = time.strftime('%H:%M UTC',time.gmtime(d['stamp'])) if 'stamp' in d else 'нет замера'
+    text = (f'LastVN · Админ-панель\n{status}\n\n'
+            f'С трафиком QoS  {d.get("active","—")}   ·   Подписок  {d.get("total","—")}\n'
+            f'Сервер DE  ·  CPU {d.get("cpu","—")}%   RAM {d.get("ram","—")}%\n'
+            f'Последний замер · {stamp}')
+    rows = [[('Пользователи','m:list')]]
+    if invites:
+        rows[0].append(('Заявки','/requests'))
+    rows += [[('Серверы','nodes'),('Статистика','counts')],
+             [('🌐 Сайт','web'),('↻ Обновить','live')], [('Мой аккаунт','account')]]
+    return text, rows
 
 
 def dispatch(a,db,uid,action,cb,msg):
-    if not cb and action in ('/start login','/login'):
+    # A new command or another menu cancels any unfinished text input.
+    if cb or action.startswith('/'):
+        manager.waiting.pop(uid,None)
+        if db is not None:
+            with db:
+                db.execute('DELETE FROM portal_prompt WHERE uid=?',(uid,))
+    target = msg if cb and msg.get('has_protected_content') else None
+    back = [[('‹ Мой аккаунт','account')]]
+    if (not cb and action in ('/start login','/login')) or (cb and action=='login_code'):
         if not db.execute('SELECT 1 FROM telegram JOIN users USING(name) WHERE uid=?',(uid,)).fetchone():
             text='Telegram не привязан. Войдите по паролю на lastvn.ru и привяжите Telegram в кабинете.'
         else:
@@ -176,69 +235,53 @@ def dispatch(a,db,uid,action,cb,msg):
                 text=f'Код входа в LastVN: {code}\nДействует 5 минут. Введите только на https://lastvn.ru. Никому не передавайте код.'
             except a.Problem:
                 text='Слишком много попыток. Попробуйте через 5 минут.'
-        call(token,'sendMessage',chat_id=uid,text=text,protect_content=True,disable_web_page_preview=True)
-        return
-    if invitations.handle(a,db,uid,action,cb):
-        return
-    if action=='/logout_all' or (cb and action=='logout_all'):
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            linked_user=db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone()
-            if linked_user:
-                a.revoke_sessions(db,linked_user[0])
-        text='Все сеансы на сайте завершены. VPN продолжает работать.' if linked_user else 'Сначала привяжите Telegram в личном кабинете.'
-        call(token,'sendMessage',chat_id=uid,text=text)
+        return screen(uid,target,text,back)
+    if invitations.handle(a,db,uid,action,cb,target):
         return
     admin = False
-    linked_name = None
-    buttons = [[('Получить код','code'),('Мой ID','/id')]]
-    text = 'LastVN · Подтверждение аккаунта\nПолучите код и введите его в личном кабинете.'
     try:
         try:
             admin = authorized(a,db,uid)
         except (a.Problem,OSError,ValueError):
-            if action not in ('/id','code','/code','/start verify'):
-                raise a.Problem('Данные LastOS временно недоступны. Проверьте службу lastvn-data.')
+            if action not in ('/id','code','/code','/start verify','account','security','/logout_all','logout_all','logout_confirm'):
+                raise a.Problem('Сервис временно недоступен. Попробуйте позже.')
         web = action=='/web' or bool(cb and re.fullmatch(r'web(?::[0-9]{1,6})?',action))
         if not admin and (web or action in ('/admin','/start admin','live','nodes','users','counts') or action.startswith('m:')):
-            raise a.Problem('Доступ к управлению закрыт. Проверьте привязку Telegram и действующую подписку в кабинете.')
-        if admin:
+            raise a.Problem('Доступ к управлению закрыт.')
+        if admin and action not in ('/admin','/start admin'):
             output = visits.bot_report(db,action) if web else manager.menu(a,uid,'m:list' if cb and action=='users' else action,bool(cb))
             if output:
                 text, rows = output
                 if text is not None:
-                    keyboard = [[dict(text=t,callback_data=v) for t,v in row] for row in rows]
-                    call(token,'sendMessage',chat_id=uid,text=text,protect_content=True,
-                         link_preview_options={'is_disabled':True},reply_markup=dict(inline_keyboard=keyboard))
+                    screen(uid,target,text,rows)
                 return
-            buttons = [[('⚙ LastOS · Управление','m:list'),('🌐 Сайт','web')],[('📊 Обзор','live'),('📡 Связь','nodes')],[('👥 Статистика','counts'),('↻ Обновить',action if action in ('counts','nodes') else 'live')]]+buttons
+        rows = back
         if action=='/id':
             text = 'Ваш Telegram ID — '+str(uid)
         elif action in ('code','/code','/start verify'):
-            text = 'Код LastVN на 5 минут\n'+issue(a,db,uid)+'\nНикому не сообщайте код. Вводите его только на сайте LastVN.'
-        elif admin:
-            text = summary(a.dashboard(),action if action in ('counts','nodes') else 'live')
-        elif linked_name := db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone():
-            text = 'Telegram привязан · '+linked_name[0]
+            text = 'Код привязки LastVN на 5 минут\n'+issue(a,db,uid)+'\nНикому не сообщайте код. Вводите его только на сайте LastVN.'
+        elif action=='security':
+            text = 'Вход и безопасность\n\nДля входа на сайт выберите «Код входа». Для подтверждения аккаунта в кабинете — «Код привязки». Коды действуют 5 минут.'
+            rows = [[('Код входа','login_code'),('Код привязки','code')],[('Мой ID','/id')],[('Выйти на всех устройствах','logout_all')]]+back
+        elif action in ('logout_all','/logout_all'):
+            text = 'Завершить все сеансы на сайте?\n\nНа каждом устройстве придётся войти заново. VPN продолжит работать.'
+            rows = [[('Завершить сеансы','logout_confirm')],[('Отмена','account')]]
+        elif cb and action=='logout_confirm':
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                linked_user=db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone()
+                if linked_user:
+                    a.revoke_sessions(db,linked_user[0])
+            text='Все сеансы на сайте завершены. VPN продолжает работать.' if linked_user else 'Сначала привяжите Telegram в личном кабинете.'
+        elif admin and action!='account':
+            tab = action if action in ('counts','nodes') else 'live'
+            text, rows = dashboard(a.dashboard(),tab,a.OIDC)
+        else:
+            linked_user=db.execute('SELECT name FROM telegram WHERE uid=?',(uid,)).fetchone()
+            text, rows = account(linked_user and linked_user[0],admin,a.OIDC)
     except a.Problem as exc:
-        text = str(exc)
-    if admin and a.OIDC:
-        buttons.append([('Заявки на подключение','/requests')])
-    if admin or linked_name:
-        if a.OIDC:
-            buttons.append([('Пригласить пользователя','/invite'),('Мои заявки','/invites')])
-        buttons.append([('Выйти на всех устройствах на сайте','logout_all')])
-    keyboard = [[dict(text=t,callback_data=v) for t,v in row] for row in buttons]
-    markup = dict(inline_keyboard=keyboard)
-    if cb and action in ('live','nodes','counts') and admin and msg.get('message_id'):
-        if text==msg.get('text'):
-            text += '\nНовых данных пока нет.'
-        try:
-            call(token,'editMessageText',chat_id=uid,message_id=msg['message_id'],text=text,reply_markup=markup)
-            return
-        except Exception as exc:
-            print('Telegram edit failed',type(exc).__name__,flush=True)
-    call(token,'sendMessage',chat_id=uid,text=text,reply_markup=markup)
+        text, rows = str(exc), back
+    screen(uid,target,text,rows)
 
 
 def poll(a):

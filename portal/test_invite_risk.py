@@ -37,6 +37,33 @@ class Policy(unittest.TestCase):
         self.assertTrue(inv.handle(a, self.db, uid, action, action.startswith("iv:")))
         return self.call.call_args.kwargs["text"]
 
+    def test_compact_list_and_permissions(self):
+        for name in ("guest", "second"):
+            self.send(2, "/invite " + name)
+        self.call.reset_mock()
+        self.send(2, "/invites")
+        self.call.assert_called_once()
+        keyboard = self.call.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertEqual(len(keyboard), 3)
+        data = keyboard[0][0]["callback_data"]
+        self.assertIn("Отозвать", str(self.send(2, data)) + str(self.call.call_args.kwargs))
+        self.assertNotIn("Согласовать", str(self.call.call_args.kwargs))
+        review = data.replace("mine", "review")
+        self.send(2, review)
+        self.assertNotIn("Согласовать", str(self.call.call_args.kwargs))
+        self.send(1, review)
+        self.assertIn("Согласовать", str(self.call.call_args.kwargs))
+
+    def test_cancel_prompt_and_edit_protected_menu(self):
+        self.send(2, "/invite")
+        msg = dict(chat=dict(type="private", id=2), has_protected_content=True, message_id=9)
+        cb = {"from": {"id": 2}, "message": msg, "data": "account", "id": "test"}
+        a.tg.handle(a, self.db, {"callback_query": cb})
+        self.assertEqual(self.call.call_args.args[1], "editMessageText")
+        self.assertIn("Мой аккаунт", self.call.call_args.kwargs["text"])
+        self.assertNotIn("Админ-панель", str(self.call.call_args.kwargs))
+        self.assertFalse(self.db.execute("SELECT 1 FROM portal_prompt").fetchone())
+
     def invite(self):
         self.send(2, "/invite")
         self.send(2, " @GueSt ")

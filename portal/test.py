@@ -249,6 +249,10 @@ class Tests(unittest.TestCase):
             self.assertGreater(self.api('session')['remaining'],0)
             msg['chat']['type']='private'
             a.tg.handle(a,self.db,dict(message=msg))
+            self.assertGreater(self.api('session')['remaining'],0)
+            self.assertIn('Завершить все сеансы',call.call_args.kwargs['text'])
+            cb = dict(id='test',data='logout_confirm',message=msg,**{'from':dict(id=456)})
+            a.tg.handle(a,self.db,dict(callback_query=cb))
             self.assertEqual(self.api('session')['remaining'],0)
             self.assertIn('завершены',call.call_args.kwargs['text'])
 
