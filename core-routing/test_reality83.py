@@ -42,6 +42,9 @@ class Migration(unittest.TestCase):
         for ha,ng in [(shared,None),(base,None),(native,None),
                       (native,n.LISTEN+'\n    listen 19443 ssl;\n    server_name lastvn.ru;')]:
             new,site = r.front(ha,ng,'[::1]',['example.org'])
+            routing = r.repair_front(new)
+            self.assertNotIn('lv_tcp83 if { req.ssl_sni', routing)
+            self.assertIn('use_backend lastvn_ru if',routing)
             self.assertIn('server raw [::1]:2443',new)
             self.assertIn('default_backend existing',new)
             if ng:
@@ -59,3 +62,28 @@ class Migration(unittest.TestCase):
             r.switch(files,False)
             self.assertEqual([x.args[1] for x in syscmd.call_args_list],
                              ['lastvn-subscription','lastvn-front','nginx','xray'])
+
+    def test_existing_profiles(self):
+        src = (ROOT/'lastos-subscriptions.py').read_text()
+        first = r.subscription(src)
+        env = {'__name__':'template','__file__':str(ROOT/'lastos-subscriptions.py')}
+        exec(r.repair_subscription(first),env)
+        user = urlsplit('vless://uuid@92.243.74.67:443?sni=example.org&pbk=key&sid=aa&fp=chrome')
+        settings = dict(raw_port=2443,tls_port=19443,hostname=r.WS_HOST,path='/ws',grpc='svc')
+        tcp,ws,grpc = map(urlsplit,env['transport_links'](user,settings))
+        self.assertEqual((tcp.hostname,tcp.port,ws.hostname,ws.port,grpc.port),(r.IP,443,r.MAIN,443,443))
+        from urllib.parse import parse_qs
+        self.assertEqual(grpc.hostname,r.MAIN)
+        g = parse_qs(grpc.query)
+        self.assertEqual((g['authority'],g['alpn'],g['serviceName']),([r.WS_HOST],['h2'],['svc']))
+        q = parse_qs(ws.query)
+        self.assertEqual((q['sni'],q['host'],q['alpn']),([r.WS_HOST],[r.WS_HOST],['http/1.1']))
+        cfg = dict(inbounds=[dict(tag='lastvn-tls-ws',listen='127.0.0.1',port=16201,protocol='vless',
+                                   streamSettings=dict(network='ws',wsSettings=dict(path='/old')))])
+        site = env['nginx_transports']('server {\n    listen 19443 ssl;\n    server_name '+r.WS_HOST+';\n    location / { return 404; }\n}',settings)
+        cfg['inbounds'].append(dict(tag='lastvn-tls-grpc',listen='127.0.0.1',port=16202,
+            protocol='vless',streamSettings=dict(network='grpc',grpcSettings=dict(serviceName='old'))))
+        self.assertEqual(r.repair_grpc(cfg,settings,site.replace('/svc/', '/old/')),site)
+        self.assertEqual(cfg['inbounds'][1]['streamSettings']['grpcSettings']['serviceName'],'svc')
+        self.assertEqual(r.repair_ws(cfg,settings,site.replace('/ws ', '/old ')),site)
+        self.assertEqual(cfg['inbounds'][0]['streamSettings']['wsSettings']['path'],'/ws')

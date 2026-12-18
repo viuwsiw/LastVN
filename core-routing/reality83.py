@@ -133,7 +133,104 @@ def switch(data, forward):
     require(not failures, 'Rollback incomplete: '+str(failures))
 
 
+WS_HOST = '92-243-74-67.sslip.io'
+WS_SITE = Path('/etc/nginx/conf.d/lastvn-ws.conf')
+
+
+def repair_front(text):
+    require('server nginx 127.0.0.1:19443' in text and
+            'use_backend portal if { req.ssl_sni -i '+WS_HOST+' }' in text and
+            text.count('backend lv_tcp83\n    server raw ')==1, 'Unknown DE frontend')
+    shared = 'bind [::]:443 v4v6' in text
+    if not shared and '    default_backend lv_tcp83\n' in text:
+        require('frontend lv_de83\n    bind '+IP+':443\n' in text, 'Unknown binding')
+        return text
+    dst = f'{{ dst {IP} }} ' if shared else ''
+    pattern = r'(?m)^    use_backend lv_tcp83 if '+re.escape(dst)+r'\{ req.ssl_sni -i [a-zA-Z0-9. -]+ \}$'
+    # Keep explicit site and WS routes. A missing SNI must not send REALITY to the portal.
+    rules = [f'    use_backend lastvn_ru if {dst}{{ req.ssl_sni -i lastvn.ru }}']
+    if shared:
+        rules.append(f'    use_backend portal if {dst}{{ req.ssl_sni -i {WS_HOST} }}')
+        if 'lua.lastvn_sni' in text:
+            rules += [f'    use_backend {backend} if {dst}{{ var(txn.lastvn_sni) -m str {name} }}'
+                      for backend,name in [('lastvn_ru','lastvn.ru'),('portal',WS_HOST)]]
+        rules.append('    use_backend lv_tcp83 if '+dst.strip())
+        text = text.replace(f'    use_backend lastvn_ru if {dst.strip()}\n','')
+    else:
+        require('frontend lv_de83\n    bind '+IP+':443\n' in text, 'Missing dedicated DE bind')
+        pattern += r'\n    default_backend lastvn_ru'
+        rules.append('    default_backend lv_tcp83')
+    result,count = re.subn(pattern,'\n'.join(rules),text)
+    require(count==1,'Unknown REALITY routing')
+    return result
+
+
+def repair_subscription(source):
+    old = '(settings["hostname"], settings["tls_port"], {**tls, "type": "ws",'
+    require(source.count(old)==1 and '("83.141.87.71", 443,' in source, 'Expected v1 subscription')
+    result = source.replace(old,'("92.243.74.67", 443, {**tls, "type": "ws", "alpn": "http/1.1",')
+    grpc = '(settings["hostname"], settings["tls_port"], {**tls, "type": "grpc",'
+    require(result.count(grpc)==1,'Unknown gRPC link')
+    result = result.replace(grpc,'("92.243.74.67", 443, {**tls, "type": "grpc", "authority": settings["hostname"],')
+    compile(result,str(SUB),'exec')
+    return result
+
+
+def repair_ws(cfg, settings, site):
+    path = settings['path']
+    require(settings['hostname']==WS_HOST and settings['tls_port']==19443 and
+            re.fullmatch('/[a-zA-Z0-9_/-]+',path), 'Unexpected WS settings')
+    require(WS_HOST in site and '19443 ssl' in site, 'Unknown TLS virtual host')
+    ws, = [i for i in cfg['inbounds'] if i.get('tag')=='lastvn-tls-ws']
+    require(ws['protocol']=='vless' and ws['listen']=='127.0.0.1' and str(ws['port'])=='16201'
+            and ws['streamSettings']['network']=='ws', 'Unexpected WS backend')
+    ws['streamSettings']['wsSettings']['path'] = path
+    pattern = r'(?m)^( +location = )(/[a-zA-Z0-9_/-]+)( \{\n[^{}]*proxy_pass http://127\.0\.0\.1:16201;[^{}]*\})'
+    location, = re.finditer(pattern,site)
+    require('proxy_set_header Upgrade $http_upgrade;' in location[3], 'Custom upgrade headers')
+    require(location[2]==path or 'location = '+path+' ' not in site, 'Duplicate path')
+    return site[:location.start(2)]+path+site[location.end(2):]
+
+
+def repair_grpc(cfg, settings, site):
+    name = settings['grpc']
+    require(re.fullmatch('[a-zA-Z0-9._-]+',name), 'Unknown gRPC service')
+    grpc, = [i for i in cfg['inbounds'] if i.get('tag')=='lastvn-tls-grpc']
+    require(grpc['protocol']=='vless' and grpc['listen']=='127.0.0.1' and str(grpc['port'])=='16202'
+            and grpc['streamSettings']['network']=='grpc', 'Unexpected gRPC backend')
+    grpc['streamSettings']['grpcSettings']['serviceName'] = name
+    pattern = r'(?m)^( +location \^~ /)([a-zA-Z0-9._-]+)(/ \{\n[^{}]*grpc_pass grpc://127\.0\.0\.1:16202;[^{}]*\})'
+    loc, = re.finditer(pattern,site)
+    require(loc[2]==name or 'location ^~ /'+name+'/' not in site, 'Duplicate service')
+    body = loc[3]
+    if 'client_max_body_size' not in body:
+        body = body.replace('grpc_pass ', 'client_max_body_size 0;\n        grpc_pass ',1)
+    return site[:loc.start(2)]+name+body+site[loc.end():]
+
+
+def repair(before, settings):
+    cfg = json.loads(before[XR])
+    address,_ = raw(cfg)
+    site = repair_ws(cfg,settings,before[WS_SITE].decode())
+    site = repair_grpc(cfg,settings,site)
+    ha = repair_front(before[HA].decode())
+    require('server raw '+address+':2443' in ha, 'TCP backend mismatch')
+    after = {HA:ha.encode(),SUB:repair_subscription(before[SUB].decode()).encode()}
+    if site.encode()!=before[WS_SITE]:
+        after[WS_SITE] = site.encode()
+    if cfg!=json.loads(before[XR]):
+        after[XR] = json.dumps(cfg,indent=2).encode()
+    return after
+
+
 def main(action):
+    global BACK, NG, FILES
+    v2 = action in ('repair','undo')
+    if v2:
+        BACK = Path('/root/lastvn-reality83-v2')
+        NG = WS_SITE
+        FILES = (HA, NG, SUB, XR)
+        action = 'apply' if action=='repair' else 'rollback'
     if action=='rollback':
         before = {p:(BACK/p.name).read_bytes() for p in FILES if (BACK/p.name).exists()}
         require(HA in before and SUB in before, 'No backup')
@@ -154,17 +251,20 @@ def main(action):
         require(not p.is_symlink() and (not p.exists() or
                 (p.is_file() and p.stat().st_uid==0 and not p.stat().st_mode & 0o022)), 'Unsafe file')
     before = {p:p.read_bytes() for p in FILES if p.exists()}
-    cfg = json.loads(before[XR])
-    address,names = raw(cfg)
-    ha = before[HA].decode()
-    native = NG in before and (IP+':443').encode() in before[NG]
-    require(not (native and 'bind [::]:443 v4v6' in ha),'Conflicting listeners')
-    ha,ng = front(ha,before[NG].decode() if native else None,address,names)
-    after = {HA:ha.encode(),SUB:subscription(before[SUB].decode()).encode()}
-    if native:
-        after[NG] = ng.encode()
-    if cfg != json.loads(before[XR]):
-        after[XR] = json.dumps(cfg,indent=2).encode()
+    if v2:
+        after = repair(before,json.loads(Path('/etc/lastos-transports.json').read_bytes()))
+    else:
+        cfg = json.loads(before[XR])
+        address,names = raw(cfg)
+        ha = before[HA].decode()
+        native = NG in before and (IP+':443').encode() in before[NG]
+        require(not (native and 'bind [::]:443 v4v6' in ha),'Conflicting listeners')
+        ha,ng = front(ha,before[NG].decode() if native else None,address,names)
+        after = {HA:ha.encode(),SUB:subscription(before[SUB].decode()).encode()}
+        if native:
+            after[NG] = ng.encode()
+        if cfg != json.loads(before[XR]):
+            after[XR] = json.dumps(cfg,indent=2).encode()
     with tempfile.NamedTemporaryFile() as f:
         f.write(after[HA])
         f.flush()
@@ -184,11 +284,11 @@ def main(action):
         switch({p:v for p,v in before.items() if p.read_bytes()!=v},False)
         BACK.rename(BACK.with_name(BACK.name+'.failed.'+str(time.time_ns())))
         raise
-    print('DE_REALITY_83_APPLIED')
+    print('DE_TRANSPORTS_V2_APPLIED' if v2 else 'DE_REALITY_83_APPLIED')
 
 
 if __name__=='__main__':
-    require(os.geteuid()==0 and len(sys.argv)==2,'root: apply|rollback')
+    require(os.geteuid()==0 and len(sys.argv)==2,'root: apply|rollback|repair|undo')
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
