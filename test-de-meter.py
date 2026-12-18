@@ -29,7 +29,7 @@ async def main():
     db = sqlite3.connect(":memory:")
     db.execute("CREATE TABLE usage(nick TEXT PRIMARY KEY, bytes INTEGER)")
     db.execute(module.get("UPLOAD_SCHEMA", "CREATE TABLE usage_upload(nick TEXT PRIMARY KEY, bytes INTEGER)"))
-    for rate in (300, 500, 1000, 1500, 0):
+    for rate in (300, 500, 1000, 1500, 2000, 0):
         meter = module["Meter"](f"test{rate}", dict(mbps=rate, quota=0), db)
         streams = [Stream(256) for _ in range(4)]
         clock = asyncio.get_running_loop().time

@@ -510,11 +510,18 @@ class Meter:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def upload(self, reader, writer, progress):
+        # StreamWriter.drain can return synchronously while the socket is writable.
+        # Let control messages and other accounts run even with buffered input.
+        pending_yield = 0
         while chunk := await reader.read(131072):
             writer.write(chunk)
             self.uploaded += len(chunk)
             progress[0] += len(chunk)
             await writer.drain()
+            pending_yield += len(chunk)
+            if pending_yield >= 262144:
+                pending_yield = 0
+                await asyncio.sleep(0)
         writer.write_eof()
 
 
