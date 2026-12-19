@@ -91,10 +91,7 @@ def sql(statement,project=PROJECT,db='lastvn'):
     return result.stdout.decode().strip()
 
 
-def transaction(data):
-    chunks=['BEGIN;', "SET LOCAL lock_timeout='3s';","SELECT pg_advisory_xact_lock(19451945);",
-            (HERE/'schema.sql').read_text()]
-    chunks.append("CREATE TEMP TABLE initial ON COMMIT DROP AS SELECT NOT EXISTS (SELECT FROM lastvn.identities) AS empty;")
+def staged(data):
     for table,cols in TABLES.items():
         encoded=base64.b64encode(json.dumps(data[table],allow_nan=False).encode()).decode()
         fields=[]
@@ -109,9 +106,19 @@ def transaction(data):
             elif col in ('blocked','reset_usage','revoked'):
                 val=f'({val})::boolean'
             fields.append(val+' AS '+col)
-        chunks.append(f"""
+        yield table,cols,f"""
         CREATE TEMP TABLE tmp_{table} ON COMMIT DROP AS
         SELECT {','.join(fields)} FROM jsonb_array_elements(convert_from(decode('{encoded}','base64'),'UTF8')::jsonb) AS a(v);
+        """
+
+
+def transaction(data):
+    chunks=['BEGIN;', "SET LOCAL lock_timeout='3s';","SELECT pg_advisory_xact_lock(19451945);",
+            (HERE/'schema.sql').read_text()]
+    chunks.append("CREATE TEMP TABLE initial ON COMMIT DROP AS SELECT NOT EXISTS (SELECT FROM lastvn.identities) AS empty;")
+    for table,cols,stage in staged(data):
+        chunks.append(stage)
+        chunks.append(f"""
         LOCK TABLE lastvn.{table} IN SHARE ROW EXCLUSIVE MODE;
         INSERT INTO lastvn.{table} ({cols}) SELECT * FROM tmp_{table}
         WHERE (SELECT empty FROM initial);
@@ -123,20 +130,80 @@ def transaction(data):
     return '\n'.join(chunks+['COMMIT;'])
 
 
+def refresh_sql(data):
+    """Update only monotone counters, with exact comparisons under one lock."""
+    parts=["BEGIN;", "SET LOCAL lock_timeout='3s';", "SELECT pg_advisory_xact_lock(19451945);",
+           "CREATE TEMP TABLE drift(label text) ON COMMIT DROP;"]
+    for table,cols,stage in staged(data):
+        parts.extend([stage, f"LOCK TABLE lastvn.{table} IN SHARE ROW EXCLUSIVE MODE;"])
+        if table!='traffic':
+            parts.append(f"""INSERT INTO drift SELECT '{table}' WHERE EXISTS (
+                (SELECT {cols} FROM lastvn.{table} EXCEPT ALL SELECT * FROM tmp_{table})
+                UNION ALL (SELECT * FROM tmp_{table} EXCEPT ALL SELECT {cols} FROM lastvn.{table}));""")
+    parts.append("""
+    INSERT INTO drift SELECT 'traffic_reset_or_missing' WHERE EXISTS (
+        SELECT FROM lastvn.traffic p LEFT JOIN tmp_traffic t USING(name)
+        WHERE t.name IS NULL OR (p.downloaded IS NOT NULL AND
+            (t.downloaded IS NULL OR t.downloaded<p.downloaded))
+        OR (p.uploaded IS NOT NULL AND (t.uploaded IS NULL OR t.uploaded<p.uploaded)));
+    INSERT INTO lastvn.traffic AS old(name,downloaded,uploaded)
+      SELECT * FROM tmp_traffic WHERE NOT EXISTS (SELECT FROM drift)
+      ON CONFLICT(name) DO UPDATE SET downloaded=excluded.downloaded,uploaded=excluded.uploaded
+      WHERE (old.downloaded,old.uploaded) IS DISTINCT FROM (excluded.downloaded,excluded.uploaded);
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT FROM drift) AND EXISTS (
+        (SELECT name,downloaded,uploaded FROM lastvn.traffic EXCEPT ALL SELECT * FROM tmp_traffic)
+        UNION ALL (SELECT * FROM tmp_traffic EXCEPT ALL SELECT name,downloaded,uploaded FROM lastvn.traffic))
+      THEN RAISE EXCEPTION 'counter verification failed'; END IF;
+    END $$;
+    SELECT label FROM drift ORDER BY label;
+    COMMIT;""")
+    return '\n'.join(parts)
+
+
+def changes(before,after):
+    drift=[k for k in TABLES if k!='traffic' and before[k]!=after[k]]
+    current={name:(down,up) for name,down,up in after['traffic']}
+    for name,*old in before['traffic']:
+        if name not in current or any(x is not None and (y is None or y<x)
+                                      for x,y in zip(old,current[name])):
+            drift.append('traffic_reset_or_missing')
+            break
+    return drift
+
+
+def refresh():
+    first=snapshot(Path('/'))
+    data=snapshot(Path('/'))
+    drift=changes(first,data)
+    if drift:
+        sys.exit('SOURCE_CHANGED '+','.join(drift))
+    blocked=sql(refresh_sql(data))
+    if blocked:
+        sys.exit('PG_REFRESH_BLOCKED '+','.join(blocked.splitlines()))
+    latest=snapshot(Path('/'))
+    drift=changes(data,latest)
+    if drift:
+        sys.exit('PG_SNAPSHOT_STALE_AFTER_COMMIT '+','.join(drift))
+    print('PG_SHADOW_VERIFIED' if data==latest else 'PG_STATIC_VERIFIED TRAFFIC_ADVANCED')
+
+
 def main():
     if os.geteuid() or not Path('/etc/lastvn-central-de').is_file():
         sys.exit('DE_ROOT_REQUIRED')
-    if sys.argv[1:] not in (['check'],['import']):
-        sys.exit('check | import')
+    if sys.argv[1:] not in (['check'],['import'],['refresh']):
+        sys.exit('check | import | refresh')
     if sp.run(['systemctl','is-active','--quiet','lastvn-poll.service']).returncode==0:
         sys.exit('SEPARATE_AUTH_SCHEMA')
-    if sys.argv[1]=='import':
+    if sys.argv[1] in ('import','refresh'):
         if not Path('/var/run/docker.sock').is_socket():
             sys.exit('LOCAL_DOCKER_REQUIRED')
         for key in list(os.environ):
             if key.startswith(('DOCKER_','COMPOSE_','PG')):
                 del os.environ[key]
         os.umask(0o077)
+        if sys.argv[1]=='refresh':
+            return refresh()
         snapshot(Path('/'))
         sp.run(compose('up','-d','--wait','--wait-timeout','90'),check=True)
     data=snapshot(Path('/'))

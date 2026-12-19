@@ -53,6 +53,17 @@ def qa(project,p):
         raise AssertionError('drift not rejected')
     assert query('SELECT mbps FROM lastvn.personal_limits')=='500'
     print('DRIFT ROLLBACK OK')
+    grown=m.snapshot(p)
+    grown['traffic'][0][1]+=100
+    assert not query(m.refresh_sql(grown))
+    assert not query(m.refresh_sql(grown))
+    assert not m.changes(data,grown)
+    assert 'traffic_reset_or_missing' in m.changes(grown,data)
+    assert 'traffic_reset_or_missing' in query(m.refresh_sql(data))
+    changed['traffic'][0][1]+=200
+    assert query(m.refresh_sql(changed))=='limits'
+    assert query('SELECT downloaded FROM lastvn.traffic')==str((4<<30)+100)
+    print('TRAFFIC ADVANCE REPEAT RESET STATIC DRIFT OK')
     query('CREATE DATABASE restored')
     cmd=m.compose('exec','-T','-u','postgres','db',project=project)
     for n in (1,4,12):
