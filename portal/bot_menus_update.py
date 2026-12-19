@@ -11,9 +11,9 @@ import tempfile
 import time
 
 APP = Path('/opt/lastvn-portal')
-SAVE = Path('/root/lastvn-limits-283159d')
+SAVE = Path('/root/lastvn-incy-c485b15')
 SERVICE = 'lastvn-portal.service'
-URL = 'https://raw.githubusercontent.com/viuwsiw/LastVN/283159df1eaaf15e5537b2935cbfbb9317f1f2a1/portal/'
+URL = 'https://raw.githubusercontent.com/viuwsiw/LastVN/c485b1510c1b4e2798d82866fdc2556dc0f7ecf2/portal/'
 OLD = {
     'manager.py': '9ced3c4e3f443d36861f67887f16a613d0518c1f2f61521f491fac7163a7a73e',
     'visits.py': '27206ae405c7294161f96ebc9e1599530c195485fe240b7000fdf413aba4153d',
@@ -28,7 +28,10 @@ MENUS = {
 }
 
 
-NEW = {**MENUS, 'telegram_bot.py': 'dc3220b0521aea48b3bf2e24a6a0bf93bdf87c0c8247fa8c4f270e5b66c76837'}
+LIMITS = {**MENUS, 'telegram_bot.py': 'dc3220b0521aea48b3bf2e24a6a0bf93bdf87c0c8247fa8c4f270e5b66c76837'}
+
+
+NEW = {**LIMITS, 'telegram_bot.py': 'd7f9ed116a1b954ed484d582d93448ccd657d831c10a5954f0096a4c9dad14a6'}
 
 
 def digest(data):
@@ -135,20 +138,21 @@ def update(action):
     before = read(APP)
     hashes = {k:digest(v) for k,v in before.items()}
     if action == 'status':
-        print('MENUS', 'LIMITS' if hashes == NEW else 'PREVIOUS' if hashes in (OLD,MENUS) else 'OTHER')
+        print('MENUS', 'INCY' if hashes == NEW else 'PREVIOUS' if hashes in (OLD,MENUS,LIMITS) else 'OTHER')
         verify()
         print('PORTAL_OK')
         return
     apply = action == 'apply'
     if apply:
-        previous = MENUS if hashes == MENUS else OLD
+        previous = LIMITS if hashes == LIMITS else MENUS if hashes == MENUS else OLD
     else:
         target = read(SAVE)
-        previous = MENUS if all(digest(target[k]) == v for k,v in MENUS.items()) else OLD
+        saved = {k:digest(v) for k,v in target.items()}
+        previous = LIMITS if saved == LIMITS else MENUS if saved == MENUS else OLD
         require(target, previous)
     if hashes == (NEW if apply else previous):
         verify()
-        print('NO_CHANGES', 'LIMITS' if apply else 'PREVIOUS')
+        print('NO_CHANGES', 'INCY' if apply else 'PREVIOUS')
         return
     if apply:
         require(before, previous)
@@ -188,7 +192,7 @@ def update(action):
             restart()
             print('RESTORED_OLD_PORTAL_OK')
         raise
-    print('LIMITS_APPLIED' if apply else 'MENUS_RESTORED','PORTAL_OK')
+    print('INCY_APPLIED' if apply else 'MENUS_RESTORED','PORTAL_OK')
 
 
 def interrupted(*args):
@@ -206,6 +210,8 @@ if __name__ == '__main__':
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:
+            if sys.argv[1]=='apply':
+                sp.run(['/usr/bin/python3','-IB','-c','import qrcode, PIL.Image'], check=True)
             check_host(sys.argv[1])
             update(sys.argv[1])
         except (ValueError, RuntimeError, OSError, sp.SubprocessError) as exc:
