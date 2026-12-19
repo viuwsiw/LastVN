@@ -123,11 +123,21 @@ def leaf(port, down):
     return 0x100 + 2*(port-16100) + down
 
 
-def htb(parent, minor, rate, ceil, op):
+def account_htb(cfg, parent, minor, rate, ceil, op):
+    # Same HTB priority band, twice the DRR quantum for spare capacity.
+    # Lift only the adaptive part of a ceiling, never the guaranteed rate or PIR.
+    port = cfg.get('_preferred_port')
+    preferred = port is not None and minor in (leaf(port,0),leaf(port,1))
+    if preferred:
+        ceil = min(cfg['pir'], rate + 2 * (ceil - rate))
+    htb(parent, minor, rate, ceil, op, 131072 if preferred else 65536)
+
+
+def htb(parent, minor, rate, ceil, op, quantum=65536):
     burst = max(131072, rate * 125)
     cburst = max(131072, ceil * 125)
     tc(f'class {op} dev lo parent {ROOT}{parent} classid {ROOT}{minor:x} htb '
-       f'rate {rate}mbit ceil {ceil}mbit burst {burst} cburst {cburst} quantum 65536')
+       f'rate {rate}mbit ceil {ceil}mbit burst {burst} cburst {cburst} quantum {quantum}')
 
 
 def update(old, cfg, ports):
@@ -158,7 +168,7 @@ def update(old, cfg, ports):
         for d, field in enumerate(('dst_port','src_port')):
             m = leaf(p,d)
             cid = f'{ROOT}{m:x}'
-            htb(str(2+d), m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add')
+            account_htb(cfg, str(2+d), m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add')
             if p not in existing:
                 tc(f'qdisc add dev lo parent {cid} handle {m:x}: fq limit 4096 flow_limit 8 '
                    'quantum 65536')
@@ -174,6 +184,10 @@ def plan():
     if excluded and tuple(excluded) != getattr(plan, 'reported', ()):
         print('HQ_WARNING legacy XHTTP outside account QoS, ports:', *sorted(excluded), flush=True)
     plan.reported = tuple(excluded)
+    cfg.pop('_preferred_port',None)
+    owner = limits.get('mama_test', {})
+    if not owner.get('blocked') and owner.get('port') in ports:
+        cfg['_preferred_port'] = owner['port']
     # Divide the directional budget across enabled accounts, in whole Mbps.
     validate(cfg, [])
     if ports:
@@ -212,7 +226,7 @@ def serve():
                     for d in (0,1):
                         m = leaf(p,d)
                         if m in ceilings:
-                            htb(str(2+d),m,old[0]['cir'],old[0]['pir'],'change')
+                            account_htb(old[0],str(2+d),m,old[0]['cir'],old[0]['pir'],'change')
             prev, ceilings = {}, {}
             old = update(old, *new)
             print('HQ_OK accounts', len(old[1]), 'legacy caps', capped, flush=True)
@@ -223,7 +237,7 @@ def serve():
                 raise RuntimeError('Missing HTB class') from exc
             print('Metrics unavailable', type(exc).__name__, flush=True)
         else:
-            balance(*old, prev, current, leaf, htb, ceilings)
+            balance(*old, prev, current, leaf, lambda *args: account_htb(old[0], *args), ceilings)
             prev = current
         (STATE/'ready').touch()
         time.sleep(old[0]['interval'])
