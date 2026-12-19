@@ -11,9 +11,9 @@ import tempfile
 import time
 
 APP = Path('/opt/lastvn-portal')
-SAVE = Path('/root/lastvn-incy-c485b15')
+SAVE = Path('/root/lastvn-invites-8b245b7')
 SERVICE = 'lastvn-portal.service'
-URL = 'https://raw.githubusercontent.com/viuwsiw/LastVN/c485b1510c1b4e2798d82866fdc2556dc0f7ecf2/portal/'
+URL = 'https://raw.githubusercontent.com/viuwsiw/LastVN/8b245b76f87e6275dc21e2788536a2762ad61f5c/portal/'
 OLD = {
     'manager.py': '9ced3c4e3f443d36861f67887f16a613d0518c1f2f61521f491fac7163a7a73e',
     'visits.py': '27206ae405c7294161f96ebc9e1599530c195485fe240b7000fdf413aba4153d',
@@ -31,7 +31,10 @@ MENUS = {
 LIMITS = {**MENUS, 'telegram_bot.py': 'dc3220b0521aea48b3bf2e24a6a0bf93bdf87c0c8247fa8c4f270e5b66c76837'}
 
 
-NEW = {**LIMITS, 'telegram_bot.py': 'd7f9ed116a1b954ed484d582d93448ccd657d831c10a5954f0096a4c9dad14a6'}
+INCY = {**LIMITS, 'telegram_bot.py': 'd7f9ed116a1b954ed484d582d93448ccd657d831c10a5954f0096a4c9dad14a6'}
+
+
+NEW = {**INCY, 'invitations.py': 'de61614101a0f1302cc01026b1601735cf88f69f328e4bb13530b02b5af691bd'}
 
 
 def digest(data):
@@ -138,21 +141,21 @@ def update(action):
     before = read(APP)
     hashes = {k:digest(v) for k,v in before.items()}
     if action == 'status':
-        print('MENUS', 'INCY' if hashes == NEW else 'PREVIOUS' if hashes in (OLD,MENUS,LIMITS) else 'OTHER')
+        print('MENUS', 'INVITES' if hashes == NEW else 'PREVIOUS' if hashes in (OLD,MENUS,LIMITS,INCY) else 'OTHER')
         verify()
         print('PORTAL_OK')
         return
     apply = action == 'apply'
     if apply:
-        previous = LIMITS if hashes == LIMITS else MENUS if hashes == MENUS else OLD
+        previous = INCY if hashes == INCY else LIMITS if hashes == LIMITS else MENUS if hashes == MENUS else OLD
     else:
         target = read(SAVE)
         saved = {k:digest(v) for k,v in target.items()}
-        previous = LIMITS if saved == LIMITS else MENUS if saved == MENUS else OLD
+        previous = INCY if saved == INCY else LIMITS if saved == LIMITS else MENUS if saved == MENUS else OLD
         require(target, previous)
     if hashes == (NEW if apply else previous):
         verify()
-        print('NO_CHANGES', 'INCY' if apply else 'PREVIOUS')
+        print('NO_CHANGES', 'INVITES' if apply else 'PREVIOUS')
         return
     if apply:
         require(before, previous)
@@ -192,7 +195,7 @@ def update(action):
             restart()
             print('RESTORED_OLD_PORTAL_OK')
         raise
-    print('INCY_APPLIED' if apply else 'MENUS_RESTORED','PORTAL_OK')
+    print('INVITES_APPLIED' if apply else 'MENUS_RESTORED','PORTAL_OK')
 
 
 def interrupted(*args):
