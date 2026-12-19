@@ -38,7 +38,7 @@ def role():
     de = Path('/etc/lastvn-central-de').is_file()
     ru = any(Path(p).is_file() for p in ('/etc/lastvn-web-ru.json','/usr/local/etc/xray/lastvn-ru-relay.json'))
     cpus = os.cpu_count()
-    if de and cpus == 4:
+    if de and cpus in (4, 5):
         return 'DE'
     if ru and not de and cpus == 1:
         return 'RU'
