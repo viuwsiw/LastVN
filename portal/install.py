@@ -36,7 +36,13 @@ API="""
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy no-referrer always;
         add_header X-Frame-Options DENY always;
-        add_header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header Content-Security-Policy "default-src 'none'; img-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    }
+    location = /favicon.ico {
+        root /opt/lastvn-portal;
+        try_files /favicon.ico =404;
+        default_type image/x-icon;
+        add_header Cache-Control "public, max-age=86400";
     }
 """
 
@@ -206,7 +212,7 @@ def install():
         APP.chmod(0o755)
         import geo_data, auth_box
         geo_data.install(APP)
-        for file in ('portal.py','invitations.py','session_risk.py','telegram_login.py','visits.py','auth_box.py','postbox.py','delivery.py','health.py','telegram_bot.py','bot_approval.py','manager.py','monitor.py','vpn_sessions.py','sync.py','policy.html','index.html','install.py'):
+        for file in ('portal.py','invitations.py','session_risk.py','telegram_login.py','visits.py','auth_box.py','postbox.py','delivery.py','health.py','telegram_bot.py','bot_approval.py','manager.py','monitor.py','vpn_sessions.py','sync.py','policy.html','favicon.ico','index.html','install.py'):
             run('install','-m','644',str(HERE/file),str(APP/file))
         for unit in SERVICES:
             run('install','-m','644',str(HERE/unit),str(UNITS/unit))

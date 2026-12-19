@@ -28,7 +28,7 @@ s=s.replace('<!--fonts-->','<style>'+face+'</style>')
 def source_hash(text):
     return "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode('ascii') + "'"
 
-policy = (f"default-src 'none'; script-src {source_hash(app)} {source_hash(visuals)}; style-src {source_hash(styles)} {source_hash(face)}; "
+policy = (f"default-src 'none'; img-src 'self'; script-src {source_hash(app)} {source_hash(visuals)}; style-src {source_hash(styles)} {source_hash(face)}; "
           "font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'")
 meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}"><meta name="referrer" content="no-referrer">'
 s = s.replace('<!--styles-->', meta + '<style>' + styles + '</style>')

@@ -25,7 +25,7 @@ ROUTES = """    location = /politics { return 308 https://lastvn.ru/policy; }
         try_files /policy.html =404;
         default_type text/html;
         charset utf-8;
-        add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" always;
+        add_header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" always;
         add_header X-Content-Type-Options nosniff always;
         add_header Referrer-Policy no-referrer always;
     }

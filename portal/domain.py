@@ -60,7 +60,7 @@ server {
         try_files /policy.html =404;
         default_type text/html;
         charset utf-8;
-        add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" always;
+        add_header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" always;
         add_header X-Content-Type-Options nosniff always;
         add_header Referrer-Policy no-referrer always;
     }
@@ -72,7 +72,13 @@ server {
         add_header Cache-Control "no-store" always;
         add_header Referrer-Policy no-referrer always;
         add_header X-Frame-Options DENY always;
-        add_header Content-Security-Policy "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header Content-Security-Policy "default-src 'none'; img-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+    }
+    location = /favicon.ico {
+        root /opt/lastvn-portal;
+        try_files /favicon.ico =404;
+        default_type image/x-icon;
+        add_header Cache-Control "public, max-age=86400";
     }
     location / { return 404; }
 }
