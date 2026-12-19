@@ -1,4 +1,6 @@
 """Private Telegram conversations only. No incoming network listener."""
+import live_admin
+import sys
 import delivery
 import bot_approval
 import manager
@@ -85,7 +87,10 @@ def call(key, method, **body):
         data = json.loads(r.read())
         if not data['ok']:
             print('Telegram API',method,'status',r.status,flush=True)
-            raise RuntimeError('Telegram API unavailable')
+            error=RuntimeError('Telegram API unavailable')
+            error.permanent=r.status in (400,403)
+            error.retry=data.get('parameters',{}).get('retry_after',0)
+            raise error
         return data['result']
     finally:
         c.close()
@@ -153,7 +158,7 @@ def verify(a,db,form,me,sid,ip):
 
 def summary(d,tab):
     val = lambda k,s='': str(d[k])+s if k in d else '—'
-    lines = ['LastVN  ·  DE   '+(time.strftime('%H:%M:%S UTC',time.gmtime(d['stamp'])) if 'stamp' in d else 'нет замера')]
+    lines = ['LastVN  /  '+('Серверы' if tab=='nodes' else 'Подписки')+'\n🕒  '+(time.strftime('%H:%M:%S UTC',time.gmtime(d['stamp'])) if 'stamp' in d else 'нет замера'),'']
     if tab in ('live','nodes'):
         for k,title in [('de','Германия'),('ru','Россия'),('mail','Авторизация')]:
             lines.append({True:'🟢',False:'🔴',None:'⚪'}[d['nodes'][k]]+' '+title)
@@ -188,20 +193,25 @@ def handle(a,db,update):
         call(token,'sendMessage',chat_id=uid,text='Не удалось показать результат. Откройте /start и проверьте состояние перед повтором.')
 
 
-def screen(uid, msg, text, rows):
+def screen_body(uid, text, rows):
     keyboard = [[dict(text=t, **v) if isinstance(v,dict) else dict(text=t, url=v) if v.startswith('https://') else
                  dict(text=t, callback_data=v) for t,v in row] for row in rows]
     body = dict(chat_id=uid, text=text, reply_markup=dict(inline_keyboard=keyboard),
                 link_preview_options={'is_disabled': True})
+    return body
+
+
+def screen(uid, msg, text, rows):
+    body=screen_body(uid,text,rows)
     if msg and msg.get('message_id'):
         if msg.get('text') == text and msg.get('reply_markup') == body['reply_markup']:
-            return
+            return msg['message_id']
         try:
             call(token,'editMessageText',message_id=msg['message_id'],**body)
-            return
+            return msg['message_id']
         except Exception as exc:
             print('Telegram edit failed',type(exc).__name__,flush=True)
-    call(token,'sendMessage',protect_content=True,**body)
+    return (call(token,'sendMessage',protect_content=True,**body) or {}).get('message_id')
 
 
 def limits(a, name, binding):
@@ -238,6 +248,7 @@ def account(name, admin, invites, stats):
         rows.insert(0,[('↻ Обновить лимиты','account')])
         if invites:
             rows.append([('Пригласить', '/invite'), ('Мои заявки', '/invites')])
+        rows.append([('Приватность VPN','privacy')])
         rows.append([('Вход и безопасность', 'security')])
     else:
         text = ('LastVN · Привязка Telegram\n\n1. Войдите в кабинет по паролю.\n'
@@ -250,24 +261,18 @@ def account(name, admin, invites, stats):
 
 def dashboard(d, tab, invites):
     if tab != 'live':
-        return summary(d,tab), [[('↻ Обновить',tab)], [('‹ Админ-панель','live')]]
-    nodes = d['nodes']
-    status = '  '.join({True:'🟢',False:'🔴',None:'⚪'}[nodes[k]]+' '+title
-                      for k,title in [('de','DE'),('ru','RU'),('mail','Вход')])
-    stamp = time.strftime('%H:%M UTC',time.gmtime(d['stamp'])) if 'stamp' in d else 'нет замера'
-    text = (f'LastVN · Админ-панель\n{status}\n\n'
-            f'С трафиком QoS  {d.get("active","—")}   ·   Подписок  {d.get("total","—")}\n'
-            f'Сервер DE  ·  CPU {d.get("cpu","—")}%   RAM {d.get("ram","—")}%\n'
-            f'Последний замер · {stamp}')
-    rows = [[('Пользователи','m:list')]]
+        return summary(d,tab), [[('‹ Админ-панель','live')]]
+    text = live_admin.overview(d)
+    rows = [[('👥 Пользователи','m:list')]]
     if invites:
         rows[0].append(('Заявки','/requests'))
-    rows += [[('📶 Сессии VPN','m:sessions:0')], [('Серверы','nodes'),('Статистика','counts')],
-             [('🌐 Сайт','web'),('↻ Обновить','live')], [('Мой аккаунт','account')]]
+    rows += [[('📶 Сессии VPN','m:sessions:0')], [('🖥 Серверы','nodes'),('📊 Статистика','counts')],
+             [('🌐 Сайт','web')], [('Мой аккаунт','account')]]
     return text, rows
 
 
 def dispatch(a,db,uid,action,cb,msg):
+    live_admin.cancel(uid)
     # A new command or another menu cancels any unfinished text input.
     if cb or action.startswith('/'):
         manager.waiting.pop(uid,None)
@@ -296,6 +301,11 @@ def dispatch(a,db,uid,action,cb,msg):
         web = action=='/web' or bool(cb and re.fullmatch(r'web(?::[0-9]{1,6})?',action))
         if not admin and (web or action in ('/admin','/start admin','live','nodes','users','counts') or action.startswith('m:')):
             raise a.Problem('Доступ к управлению закрыт.')
+        if cb and (action in ('privacy','privacy_off') or action.startswith('privacy_on:')):
+            import domain_stats
+            return screen(uid,target,*domain_stats.preference(a,db,uid,action))
+        if admin and (cb or action in ('/admin','/start admin','/web','/start')) and live_admin.show(sys.modules[__name__],a,db,uid,action,target):
+            return
         if admin and action not in ('/admin','/start admin'):
             output = visits.bot_report(db,action) if web else manager.menu(a,uid,'m:list' if cb and action=='users' else action,bool(cb))
             if output:
@@ -323,7 +333,7 @@ def dispatch(a,db,uid,action,cb,msg):
             text='Все сеансы на сайте завершены. VPN продолжает работать.' if linked_user else 'Сначала привяжите Telegram в личном кабинете.'
         elif admin and action!='account':
             tab = action if action in ('counts','nodes') else 'live'
-            text, rows = dashboard(a.dashboard(),tab,False)
+            return live_admin.show(sys.modules[__name__],a,db,uid,tab,target)
         else:
             row = db.execute('SELECT name,binding FROM telegram LEFT JOIN users USING(name) WHERE uid=?',(uid,)).fetchone()
             stats = limits(a,row[0],row[1]) if row else ''
@@ -341,13 +351,14 @@ def poll(a):
             if not username:
                 username = call(token,'getMe')['username']
                 print('LASTVN_BOT_READY',flush=True)
-            for update in call(token,'getUpdates',offset=offset,timeout=20,allowed_updates=['message','callback_query']):
+            for update in call(token,'getUpdates',offset=offset,timeout=5 if live_admin.view else 20,allowed_updates=['message','callback_query']):
                 offset = update['update_id']+1
                 try:
                     with closing(a.connect()) as db:
                         handle(a,db,update)
                 except Exception as exc:
                     print('Telegram update failed',type(exc).__name__,flush=True)
+            live_admin.tick(sys.modules[__name__],a)
         except Exception as exc:
             print('Telegram polling',type(exc).__name__,flush=True)
             time.sleep(4)
@@ -358,4 +369,6 @@ def start(a):
     path = Path(os.environ.get('CREDENTIALS_DIRECTORY','/run/credentials/lastvn-portal.service'))/'bot.token'
     if path.is_file():
         token = path.read_text().strip()
+        import domain_stats
+        domain_stats.start(a)
         threading.Thread(target=poll,args=(a,),daemon=True).start()

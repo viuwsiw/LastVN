@@ -96,6 +96,8 @@ def collect(accounts, policy):
     if 'connections' in monitor.qos(text, now):
         stamp = int(re.search(r'^lastvn_sample_timestamp_seconds (\d+)$',text,re.M)[1])
         counts = {int(p): int(n) for p,n in re.findall(r'^lastvn_connections\{port="(\d+)"\} (\d+)$',text,re.M)}
+    rates = {(int(p),d): float(v)/1e6 for p,d,v in re.findall(
+        r'^lastvn_bps\{port="(\d+)",direction="(upload|download)"\} ([\d.]+)$',text,re.M)}
     rows = []
     current = {}
     for key, name in keys.items():
@@ -107,7 +109,9 @@ def collect(accounts, policy):
         if not 0 <= stamp-last <= 20:
             start = stamp
         current[key] = start, stamp
-        rows.append(dict(name=name, start=start, count=count, profile=profiles.get(key)))
+        rows.append(dict(name=name, start=start, count=count,
+                         download=rates.get((port,'download')), upload=rates.get((port,'upload')),
+                         profile=profiles.get(key)))
     if stamp:
         seen.clear()
         seen.update(current)
@@ -236,6 +240,8 @@ def report(page, mode):
             minutes, sec = divmod(stamp-row['start'],60)
             hours, minutes = divmod(minutes,60)
             lines[-1] += f"  ·  ⏱ {hours:02}:{minutes:02}:{sec:02}"
+            from live_admin import speed
+            lines.append(speed(row))
             lines.append(f"Соединений — {row['count']}")
         info = row['profile']
         if info:
