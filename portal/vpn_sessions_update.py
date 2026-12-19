@@ -12,8 +12,14 @@ APP = Path('/opt/lastvn-portal')
 MODULE = APP/'vpn_sessions.py'
 SUB = Path('/usr/local/sbin/lastos-subscriptions')
 NG = Path('/etc/nginx/conf.d')
-URL = 'https://raw.githubusercontent.com/viuwsiw/LastVN/d14d4e8d254b99c6790670806ba980fc63fe3fb6/portal/vpn_sessions.py'
-SHA = 'e6148e1b5cc7c3456751fea7ab38bb4873bf29cd01d501613d5537accbaa956e'
+BASE = 'https://raw.githubusercontent.com/viuwsiw/LastVN/570e83d2320b65af724bab3baccfb4d8048f6359/portal/'
+HASHES = {
+    'vpn_sessions.py':'e10aa7f5963e530b5d17ac615a94aeaee7abebe69221fe6689746b92c3149e47',
+    'policy_ui.py':'5c31de4bb64de2d329fcec5a6f3f914c046ce44a5aca005b756224d387efee18',
+    'policy.html':'59c65e1136c3cabd269ea604e1aa21d7657db8f8c9f9fe54ef85b6203d747e00',
+}
+OLD = 'e6148e1b5cc7c3456751fea7ab38bb4873bf29cd01d501613d5537accbaa956e'
+DROP = Path('/etc/systemd/system/lastvn-data.service.d/70-lastvn-history.conf')
 HOOK = '''        if CENTRAL_DE and self.command == "GET":
             # Never wait for the optional local observer or send the bearer token.
             try:
@@ -44,20 +50,34 @@ def replace(text, old, new):
     return text.replace(old,new)
 
 
-def prepare():
+def fetch(name):
     data = sp.check_output(['curl','-q','-fsSL','--proto','=https','--proto-redir','=https',
-                            '--max-time','60',URL])
-    if hashlib.sha256(data).hexdigest()!=SHA:
-        raise ValueError('MODULE_CHECKSUM')
-    if MODULE.exists() and MODULE.read_bytes()!=data:
+                            '--max-time','60',BASE+name])
+    if hashlib.sha256(data).hexdigest()!=HASHES[name]:
+        raise ValueError('CHECKSUM '+name)
+    return data.decode()
+
+
+def prepare():
+    from types import ModuleType
+    ui = ModuleType('policy_ui')
+    exec(compile(fetch('policy_ui.py'),'policy_ui.py','exec'),ui.__dict__)
+    if MODULE.exists() and hashlib.sha256(MODULE.read_bytes()).hexdigest() not in (OLD,HASHES[MODULE.name]):
         raise ValueError('CUSTOM_MODULE')
-    out = {MODULE:data.decode()}
+    page, server, policy = APP/'index.html', APP/'portal.py', APP/'policy.html'
+    out = {MODULE:fetch(MODULE.name), policy:fetch(policy.name),
+           page:ui.page(page.read_text()), server:ui.backend(server.read_text()),
+           DROP:'[Service]\nStateDirectory=lastvn-sessions\nStateDirectoryMode=0750\n'}
+    for path in (DROP,policy):
+        if path.exists() and path.read_text()!=out[path]:
+            raise ValueError('CUSTOM_FILE '+str(path))
     bot = APP/'telegram_bot.py'
     anchor = "    rows += [[('Серверы','nodes')"
     out[bot] = replace(bot.read_text(),anchor,
         "    rows += [[('📶 Сессии VPN','m:sessions:0')], [('Серверы','nodes')")
     manager = APP/'manager.py'
-    out[manager] = replace(manager.read_text(),'    data = a.catalog()',"""    if op in ('sessions','devices') and callback and re.fullmatch(r'[0-9]{1,6}',key):
+    before = manager.read_text().replace("op in ('sessions','devices')", "op in ('sessions','devices','history')")
+    out[manager] = replace(before,'    data = a.catalog()',"""    if op in ('sessions','devices','history') and callback and re.fullmatch(r'[0-9]{1,6}',key):
         import vpn_sessions
         return vpn_sessions.report(int(key), op)
     data = a.catalog()""")
@@ -89,14 +109,14 @@ def prepare():
         headers = ''.join(f'\n        proxy_set_header X-LastVN-{k} {v};' for k,v in fields)
         if 'X-LastVN-' in block and headers not in block:
             raise ValueError('CUSTOM_HEADERS')
-        out[site] = head+sep+replace(block,anchor,anchor+headers)+end+tail
+        out[site] = ui.routes(head+sep+replace(block,anchor,anchor+headers)+end+tail)
         sites += 1
     if not sites or not (APP/'city.mmdb').is_file():
         raise ValueError('MISSING_SUB_SITE_OR_CITY_DB')
     for path,text in out.items():
         if path.is_symlink() or (path.exists() and path.stat().st_uid):
             raise ValueError('UNSAFE_FILE '+str(path))
-        if path.parent != NG:
+        if path == SUB or path.suffix=='.py':
             compile(text,str(path),'exec')
     return {p:s for p,s in out.items() if not p.exists() or p.read_text()!=s}
 
@@ -118,6 +138,7 @@ def write(path,text):
 
 
 def reload_services():
+    sp.run(['systemctl','daemon-reload'],check=True)
     sp.run(['systemctl','restart',*SERVICES],check=True)
     sp.run(['systemctl','reload','nginx'],check=True)
 
@@ -134,6 +155,7 @@ def apply():
     for p in files:
         if p.exists():
             shutil.copy2(p,backup/p.name)
+    DROP.parent.mkdir(mode=0o755,exist_ok=True)
     changed = []
     started = False
     try:
@@ -146,10 +168,11 @@ def apply():
         reload_services()
         snap = Path('/run/lastvn-data/vpn-sessions.json')
         for _ in range(40):
-            if (snap.exists() and snap.stat().st_mtime_ns>=stamp and
+            if (Path('/var/lib/lastvn-sessions/history.sqlite').is_file() and
+                    snap.exists() and snap.stat().st_mtime_ns>=stamp and
                     Path('/run/lastvn-subscription/http.sock').is_socket() and
                     Path('/run/lastvn-portal/http.sock').is_socket()):
-                print('VPN_SESSIONS_INSTALLED')
+                print('VPN_HISTORY_POLICY_INSTALLED')
                 return
             time.sleep(.5)
         raise RuntimeError('SERVICES_NOT_READY')
