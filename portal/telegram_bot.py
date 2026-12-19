@@ -1,6 +1,6 @@
 """Private Telegram conversations only. No incoming network listener."""
 import delivery
-import invitations
+import bot_approval
 import manager
 import visits
 import hashlib
@@ -104,21 +104,6 @@ def issue(a,db,uid,purpose=""):
     return code
 
 
-def login(a,db,form,ip):
-    a.check(token and username and not a.PUBLIC_ONLY)
-    a.throttle(db,'tg-login:'+ip,8,300)
-    a.throttle(db,'tg-login-global',100,300)
-    code=form.get('code','').strip().upper()
-    a.check(re.fullmatch('[0-9A-F]{12}',code),a.EXPIRED)
-    with db:
-        db.execute('BEGIN IMMEDIATE')
-        row=db.execute('SELECT name,uid FROM tg_codes JOIN telegram USING(uid) JOIN users USING(name) '
-                       'WHERE secret=? AND expires>?',(secret('login:'+code),time.time())).fetchone()
-        a.check(row,a.EXPIRED)
-        db.execute('DELETE FROM tg_codes WHERE uid=?',(row['uid'],))
-        return a.session(db,row['name'])
-
-
 def linked(db,name):
     row = db.execute('SELECT uid FROM telegram WHERE name=?',(name,)).fetchone()
     return row and row[0]
@@ -134,19 +119,15 @@ def authorized(a,db,uid):
 
 def verify(a,db,form,me,sid,ip):
     op = form['op']
-    signup = op=='tgregister'
-    a.check(token and username and (signup or me),'Войдите заново или проверьте доступность бота.')
-    name = form.get('login','').strip() if signup else me['name']
+    a.check(op in ('tgbind','tgunlock') and me)
+    a.check(token and username and me,'Войдите заново или проверьте доступность бота.')
+    name = me['name']
     a.check(a.LOGIN.fullmatch(name))
     a.throttle(db,'tg-ip:'+ip,10,300)
     a.throttle(db,'tg-name:'+name,8,300)
     a.throttle(db,'tg-verify',100,300)
     pw = form.get('password','')
-    if signup:
-        a.check(name.lower()!=ADMIN and name not in a.catalog() and not db.execute(
-            'SELECT 1 FROM users WHERE name=?',(name,)).fetchone(),'Логин занят. Выберите «Войти».')
-        salt,hashed = a.new_password(pw)
-    elif op=='tgbind':
+    if op=='tgbind':
         a.check(hmac.compare_digest(a.password(pw,me['salt']),me['pw']))
     with db:
         db.execute('BEGIN IMMEDIATE')
@@ -154,23 +135,20 @@ def verify(a,db,form,me,sid,ip):
                          (secret(form.get('code','').strip().upper()),time.time())).fetchone()
         a.check(row,a.EXPIRED)
         uid = row[0]
-        if not signup:
-            a.check(db.execute('SELECT 1 FROM sessions JOIN users USING(name) WHERE id=? AND name=? AND pw=? AND expires>?',
+        a.check(db.execute('SELECT 1 FROM sessions JOIN users USING(name) WHERE id=? AND name=? AND pw=? AND expires>?',
                               (sid,name,me['pw'],time.time())).fetchone())
         if op!='tgunlock':
             a.check(owner(),'Администратор ещё настраивает Telegram. Попробуйте позже.')
             a.check((name==ADMIN)==(uid==owner()),'Проверьте Telegram ID администратора на сервере.')
             a.check(not db.execute('SELECT 1 FROM telegram WHERE uid=? OR name=?',(uid,name)).fetchone(),
                     'Telegram уже привязан.')
-            if signup:
-                db.execute('INSERT INTO users VALUES(?,?,?,NULL,NULL)',(name,salt,hashed))
             db.execute('INSERT INTO telegram VALUES(?,?)',(name,uid))
         if name==ADMIN or op=='tgunlock':
             a.check(name==ADMIN and authorized(a,db,uid))
             db.execute('DELETE FROM tg_admin WHERE expires<=?',(time.time(),))
             db.execute('INSERT OR REPLACE INTO tg_admin SELECT id,?,expires FROM sessions WHERE id=?',(uid,sid))
         db.execute('DELETE FROM tg_codes WHERE uid=?',(uid,))
-        return a.session(db,name) if signup else ({'screen':'profile'},None)
+        return ({'screen':'profile'},None)
 
 
 def summary(d,tab):
@@ -300,18 +278,14 @@ def dispatch(a,db,uid,action,cb,msg):
     back = [[('‹ Мой аккаунт','account')]]
     if cb and action in ('incy','incy_qr'):
         return incy(a,db,uid,action,target,back)
-    if (not cb and action in ('/start login','/login')) or (cb and action=='login_code'):
-        if not db.execute('SELECT 1 FROM telegram JOIN users USING(name) WHERE uid=?',(uid,)).fetchone():
-            text='Telegram не привязан. Войдите по паролю на lastvn.ru и привяжите Telegram в кабинете.'
-        else:
-            try:
-                code=issue(a,db,uid,'login:')
-                text=f'Код входа в LastVN: {code}\nДействует 5 минут. Введите только на https://lastvn.ru. Никому не передавайте код.'
-            except a.Problem:
-                text='Слишком много попыток. Попробуйте через 5 минут.'
-        return screen(uid,target,text,back)
-    if invitations.handle(a,db,uid,action,cb,target):
-        return
+    if cb and action.startswith('auth:'):
+        reply = bot_approval.decide(db,uid,action)
+        return call(token,'editMessageText',chat_id=uid,message_id=msg['message_id'],text=reply,
+                    reply_markup={'inline_keyboard':[]})
+    if action in ('/start login','/login','login_code'):
+        return screen(uid,target,'Откройте lastvn.ru, введите логин и нажмите «Войти через Telegram». Запрос придёт сюда, если Telegram уже привязан.',back)
+    if action.startswith(('/invite','/requests','/start invite')):
+        return screen(uid,target,'Регистрация закрыта.',back)
     admin = False
     try:
         try:
@@ -335,8 +309,8 @@ def dispatch(a,db,uid,action,cb,msg):
         elif action in ('code','/code','/start verify'):
             text = 'Код привязки LastVN на 5 минут\n'+issue(a,db,uid)+'\nНикому не сообщайте код. Вводите его только на сайте LastVN.'
         elif action=='security':
-            text = 'Вход и безопасность\n\nДля входа на сайт выберите «Код входа». Для подтверждения аккаунта в кабинете — «Код привязки». Коды действуют 5 минут.'
-            rows = [[('Код входа','login_code'),('Код привязки','code')],[('Мой ID','/id')],[('Выйти на всех устройствах','logout_all')]]+back
+            text = 'Вход и безопасность\n\nЗапрос на вход приходит с lastvn.ru. Подтверждайте только свои запросы. Код привязки нужен в кабинете после входа по паролю.'
+            rows = [[('Код привязки','code')],[('Мой ID','/id')],[('Выйти на всех устройствах','logout_all')]]+back
         elif action in ('logout_all','/logout_all'):
             text = 'Завершить все сеансы на сайте?\n\nНа каждом устройстве придётся войти заново. VPN продолжит работать.'
             rows = [[('Завершить сеансы','logout_confirm')],[('Отмена','account')]]
@@ -349,11 +323,11 @@ def dispatch(a,db,uid,action,cb,msg):
             text='Все сеансы на сайте завершены. VPN продолжает работать.' if linked_user else 'Сначала привяжите Telegram в личном кабинете.'
         elif admin and action!='account':
             tab = action if action in ('counts','nodes') else 'live'
-            text, rows = dashboard(a.dashboard(),tab,a.OIDC)
+            text, rows = dashboard(a.dashboard(),tab,False)
         else:
             row = db.execute('SELECT name,binding FROM telegram LEFT JOIN users USING(name) WHERE uid=?',(uid,)).fetchone()
             stats = limits(a,row[0],row[1]) if row else ''
-            text, rows = account(row and row[0],admin,a.OIDC,stats)
+            text, rows = account(row and row[0],admin,False,stats)
     except a.Problem as exc:
         text, rows = str(exc), back
     screen(uid,target,text,rows)

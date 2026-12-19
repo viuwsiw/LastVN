@@ -42,13 +42,8 @@ def once(text,old,new):
 
 def script(js):
     anchor = ' modal.dataset.screen=s;'
-    js = once(js,anchor, """ if(['login','tglogin'].includes(s)||(s==='register'&&invitation))fields='""" + ACK + """'+fields;
+    js = once(js,anchor, """ if(s==='login')fields='""" + ACK + """'+fields;
 """ + anchor)
-    anchor = "  if(dest==='telegramLogin'){"
-    js = once(js,anchor,anchor+"""
-   const policy=box.querySelector('input[name=policy]');
-   if(!policy||!policy.reportValidity())return;""")
-    js = once(js,"op:'telegram_begin',origin:location.origin","op:'telegram_begin',policy:policy.value,origin:location.origin")
     anchor = "function telegramLink(action='verify'){"
     return once(js,anchor,"""const privacyNotice=document.getElementById('policyNotice');
 if(privacyNotice){
@@ -59,14 +54,6 @@ if(privacyNotice){
  }
 }
 """+anchor)
-
-
-def backend(code):
-    ack = """check(data.pop('policy',None)=='read-v1','Отметьте ознакомление с политикой обработки данных.')"""
-    anchor = "            if data.get('op')=='telegram_begin':"
-    code=once(code,anchor,anchor+'\n                '+ack)
-    anchor = "            op=data.get('op')\n            check(op!='register'"
-    return once(code,anchor,"            op=data.get('op')\n            if op in ('login','tglogin'):\n                "+ack+"\n            check(op!='register'")
 
 
 def page(text):

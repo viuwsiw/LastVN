@@ -2,6 +2,7 @@
 import sys
 import invitations
 import session_risk as risk
+import bot_approval
 import monitor
 import visits
 import auth_box
@@ -81,7 +82,7 @@ def init():
         CREATE TABLE IF NOT EXISTS challenges(id TEXT PRIMARY KEY, purpose TEXT, name TEXT,
           mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
         CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
-        '''+tg.schema+visits.SCHEMA+oidc_login.SCHEMA+invitations.SCHEMA+risk.SCHEMA+'''
+        '''+tg.schema+bot_approval.SCHEMA+visits.SCHEMA+oidc_login.SCHEMA+invitations.SCHEMA+risk.SCHEMA+'''
         CREATE TRIGGER IF NOT EXISTS session_cleanup AFTER DELETE ON sessions
         BEGIN
           DELETE FROM tg_admin WHERE sid=OLD.id;
@@ -138,6 +139,7 @@ def session(db, name):
 
 def revoke_sessions(db,name):
     # Caller holds the transaction that verified ownership.
+    db.execute('DELETE FROM bot_approval WHERE name=?',(name,))
     db.execute('DELETE FROM sessions WHERE name=?',(name,))
     db.execute('DELETE FROM tg_codes WHERE uid IN (SELECT uid FROM telegram WHERE name=?)',(name,))
 
@@ -172,6 +174,7 @@ def deliver_limited(fn, *args):
 
 def run(db, form, cookie, ip, ua=''):
     op = form.get('op','')
+    check(op not in ('register','tgregister','activate','tglogin','telegram_begin'),'Регистрация закрыта. Обновите страницу для входа.')
     if PUBLIC_ONLY:
         check(op in ('status','question','presence','connection','share_connection'))
         cookie = ''
@@ -220,7 +223,7 @@ def run(db, form, cookie, ip, ua=''):
         return {'screen':'login'},''
     if op=='me':
         if not me:
-            return {'screen':'login','bot':tg.username,'telegram_login':bool(OIDC)},None
+            return {'screen':'login','bot':tg.username,'telegram_login':bool(tg.username)},None
         out = dict(screen='profile',generation=digest('view:'+cookie),remaining=max(0,me['expires']-time.time()),login=me['name'],email=me['mail'],bot=tg.username,
                    telegram=bool(tg.linked(db,me['name'])))
         # Authentication and session revocation remain available during a data outage.
@@ -237,10 +240,7 @@ def run(db, form, cookie, ip, ua=''):
             out['subscription_unavailable']=True
         return out,None
     throttle(db,'ip:'+ip,100,300)
-    if op=='tglogin':
-        check(not me)
-        return tg.login(sys.modules[__name__],db,form,ip)
-    if op in ('tgregister','tgbind','tgunlock'):
+    if op in ('tgbind','tgunlock'):
         return tg.verify(sys.modules[__name__],db,form,me,sid,ip)
     if op=='question':
         reply = form.get('reply','').strip().lower()
@@ -276,11 +276,9 @@ def run(db, form, cookie, ip, ua=''):
             name=user['name']
     else:
         user = db.execute('SELECT * FROM users WHERE name=?',(name,)).fetchone()
-    if op in ('login','activate','change'):
+    if op in ('login','change'):
         throttle(db,'password:'+name,10,300)
         if op=='login':
-            if pw=='1111' and not user and not by_email:
-                return {'screen':'activate'},None
             actual = password(pw,user['salt'] if user else b'A2ID'+bytes(16))
             check(user and hmac.compare_digest(actual,user['pw']))
             with db:
@@ -288,35 +286,21 @@ def run(db, form, cookie, ip, ua=''):
                 check(db.execute('SELECT 1 FROM users WHERE name=? AND pw=?',(name,actual)).fetchone())
                 db.execute("DELETE FROM sessions WHERE id=?",(sid,))
                 return session(db,name)
-        if op=='activate':
-            item = catalog().get(name)
-            proof = form.get('link','').strip()
-            check(not user and pw=='1111' and item and item['active']
-                  and any(hmac.compare_digest(proof.encode(),(base+item['token']).encode())
-                          for base in (SUB,LEGACY_SUB)))
-        else:
-            check(hmac.compare_digest(password(pw,user['salt']),user['pw']))
+        check(hmac.compare_digest(password(pw,user['salt']),user['pw']))
         salt, hashed = new_password(form.get('next',''))
         with db:
-            if op=='activate':
-                db.execute('INSERT INTO users VALUES(?,?,?,NULL,?)',(name,salt,hashed,digest(item['token'])))
-            else:
-                db.execute('BEGIN IMMEDIATE')
-                check(db.execute('SELECT 1 FROM sessions WHERE id=? AND name=? AND expires>?',(sid,name,time.time())).fetchone())
-                check(db.execute('UPDATE users SET salt=?,pw=? WHERE name=? AND pw=?',
-                                 (salt,hashed,name,user['pw'])).rowcount)
+            db.execute('BEGIN IMMEDIATE')
+            check(db.execute('SELECT 1 FROM sessions WHERE id=? AND name=? AND expires>?',(sid,name,time.time())).fetchone())
+            check(db.execute('UPDATE users SET salt=?,pw=? WHERE name=? AND pw=?',
+                             (salt,hashed,name,user['pw'])).rowcount)
             revoke_sessions(db,name)
             db.execute('DELETE FROM challenges WHERE name=?',(name,))
-            result,key = session(db,name)
-            return ({'screen':'offer'} if op=='activate' else result),key
+            return session(db,name)
 
-    check(op in ('bind','register','reset'))
+    check(op in ('bind','reset'))
     if op=='bind':
         throttle(db,'password:'+name,10,300)
         check(not user['mail'] and hmac.compare_digest(password(pw,user['salt']),user['pw']))
-    if op=='register':
-        check(name.lower()!=tg.ADMIN and not user and name not in catalog(),'Логин занят. Для действующей подписки выберите «Войти».')
-        check(10<=len(pw)<=128,'Пароль должен содержать от 10 до 128 символов.')
     if op=='reset':
         mail = user['mail'] if user and user['mail'] else ''
     else:
@@ -351,12 +335,10 @@ def run(db, form, cookie, ip, ua=''):
         check(db.execute('UPDATE challenges SET tries=tries-1 WHERE id=? AND tries>0',(row['id'],)).rowcount,EXPIRED)
     check(hmac.compare_digest(digest(challenge+form.get('code','')),row['secret']),EXPIRED)
     if op!='bind':
-        salt,hashed = new_password(pw if op=='register' else form.get('next',''))
+        salt,hashed = new_password(form.get('next',''))
     with db:
         check(db.execute('DELETE FROM challenges WHERE id=? AND expires>?',(row['id'],time.time())).rowcount,EXPIRED)
-        if op=='register':
-            db.execute('INSERT INTO users VALUES(?,?,?,?,NULL)',(name,salt,hashed,mail))
-        elif op=='bind':
+        if op=='bind':
             check(db.execute('SELECT 1 FROM sessions WHERE id=? AND name=? AND expires>?',(sid,name,time.time())).fetchone())
             check(db.execute('UPDATE users SET mail=? WHERE name=? AND mail IS NULL AND pw=?',
                              (mail,name,user['pw'])).rowcount)
@@ -366,7 +348,6 @@ def run(db, form, cookie, ip, ua=''):
             revoke_sessions(db,name)
             db.execute('DELETE FROM challenges WHERE name=?',(name,))
             return {'screen':'login','message':'Пароль изменён. Войдите заново.'},''
-        return session(db,name)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -387,15 +368,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
             ip=self.headers.get('X-Real-IP','local')
             op=data.get('op')
-            if op in ('login','tglogin'):
+            if op=='login':
                 check(data.pop('policy',None)=='read-v1','Отметьте ознакомление с политикой обработки данных.')
-            check(op!='register','Регистрация доступна только по приглашению.')
-            if op=='tgregister':
-                check(OIDC and not PUBLIC_ONLY and oidc_login.BROWSER in cookies and not cookie)
-                throttle(db,'invite-register:'+ip,10,300)
-                result,key=invitations.register(sys.modules[__name__],db,cookies[oidc_login.BROWSER].value,data)
-            else:
-                result,key=run(db,data,cookie,ip,self.headers.get('User-Agent',''))
+            result,key=run(db,data,cookie,ip,self.headers.get('User-Agent',''))
             if key:
                 self.proof=risk.bind(db,key,self.headers)
             return result,key
@@ -406,35 +381,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie',f'{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={age}')
 
     def do_GET(self):
-        path,_,query=self.path.partition('?')
-        if path!=oidc_login.CALLBACK_PATH or PUBLIC_ONLY or not OIDC:
-            self.send_error(404)
-            return
-        dest='https://lastvn.ru/#telegram-error'
-        key=None
-        if oidc_login.SLOTS.acquire(blocking=False):
-            try:
-                cookies=SimpleCookie(self.headers.get('Cookie',''))
-                previous=cookies[COOKIE].value if COOKIE in cookies else ''
-                with closing(connect()) as db:
-                    origin,key=oidc_login.finish(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),
-                                                query,cookies[oidc_login.BROWSER].value,previous)
-                    if key:
-                        self.proof=risk.bind(db,key,self.headers)
-                    dest=origin+('/#account' if key else '/#join')
-            except Exception:
-                key=None
-            finally:
-                oidc_login.SLOTS.release()
-        self.send_response(303)
-        self.send_header('Location',dest)
-        self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Cache-Control','no-store')
-        if key:
-            self.session_headers(key)
-            self.send_header('Set-Cookie',f'{oidc_login.BROWSER}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0')
-        self.send_header('Content-Length','0')
-        self.end_headers()
+        self.send_error(404)
 
     def do_POST(self):
         key = browser = None
@@ -451,11 +398,18 @@ class Handler(BaseHTTPRequestHandler):
             check(isinstance(data,dict) and all(isinstance(v,str) for v in data.values()))
             cookies = SimpleCookie(self.headers.get('Cookie',''))
             cookie = cookies[COOKIE].value if COOKIE in cookies else ''
-            if data.get('op')=='telegram_begin':
-                check(data.pop('policy',None)=='read-v1','Отметьте ознакомление с политикой обработки данных.')
+            if data.get('op') in ('approval_begin','approval_poll','approval_cancel'):
+                check(not PUBLIC_ONLY and self.headers.get('Origin')=='https://lastvn.ru')
+                previous = cookies[bot_approval.COOKIE].value if bot_approval.COOKIE in cookies else ''
                 with closing(connect()) as db:
-                    url,browser=oidc_login.begin(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),data.get('origin'),data.get('invite'))
-                    result={'url':url}
+                    check(not db.execute('SELECT 1 FROM sessions WHERE id=? AND expires>?',
+                                         (digest(cookie),time.time())).fetchone(),'Вы уже вошли. Обновите страницу.')
+                    if data['op']=='approval_begin':
+                        result,browser=bot_approval.begin(sys.modules[__name__],db,data,self.headers.get('X-Real-IP','local'),previous)
+                    else:
+                        result,key=bot_approval.poll(sys.modules[__name__],db,data,previous)
+                        if key:
+                            self.proof=risk.bind(db,key,self.headers)
             elif data.get('op')=='status':
                 result = public_status(data)
             else:
@@ -473,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Strict-Transport-Security','max-age=86400')
         self.send_header('X-Content-Type-Options','nosniff')
         if browser:
-            self.send_header('Set-Cookie',f'{oidc_login.BROWSER}={browser}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300')
+            self.send_header('Set-Cookie',f'{bot_approval.COOKIE}={browser}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=120')
         if key is not None:
             self.session_headers(key)
         self.send_header('Content-Length',str(len(body)))
@@ -514,7 +468,7 @@ class Server(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):
 
 
 if __name__=='__main__':
-    OIDC=oidc_login.configured()
+    OIDC=None
     init()
     threading.Thread(target=risk.cleanup,args=(connect,),daemon=True).start()
     visits.start_cleanup(connect)

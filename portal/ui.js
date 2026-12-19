@@ -70,17 +70,13 @@ async function requestForm(form){
  }finally{clearTimeout(timeout)}
 }
 const labels={
- login:['Личный кабинет',''],
- register:['Регистрация по приглашению','Попросите подписчика LastVN отправить заявку через Telegram. После одобрения откройте полученную ссылку.'],
+ login:['Личный кабинет','Введите логин или почту. Для входа через Telegram нужна привязка к этому аккаунту.'],
  invitations:['Заявки на подключение','Для управления откройте раздел «Заявки» в Telegram.'],
- activate:['Смените пароль','Подтвердите действующую подписку и придумайте новый пароль. Почта пока не нужна.'],
  offer:['Привязать почту?','Она пригодится для восстановления пароля. Этот шаг можно пропустить.'],
  bind:['Привязать почту','Введите действующий пароль и адрес для получения кода.'],
  reset:['Восстановить доступ','Введите логин или подтверждённый адрес почты. На привязанную почту придёт код.'],
  verify:['Проверьте почту','Код действует 10 минут. Проверьте также папку «Спам».'],
  change:['Смена пароля','Используйте не менее 10 символов.'],
- tgregister:['Создать аккаунт','Telegram подтверждён. Подписку подключит администратор.'],
- tglogin:['Вход через Telegram','Откройте бота с привязанного аккаунта и нажмите «Запустить» или отправьте /login. Вернитесь сюда и введите код.'],
  tgbind:['Привязать Telegram','Получите код в личном чате с ботом и подтвердите привязку паролем кабинета.'],
  tgunlock:['Вход в мониторинг','Получите новый код в Telegram. Доступ действует до конца текущего сеанса.'],
  visits:['Журнал подключений','Данные, которыми поделились посетители. Храним до 7 дней, максимум 1000 записей.'],
@@ -131,17 +127,8 @@ function show(s,msg=''){
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
-  const primary=telegramLogin||!bot?'telegramLogin':'tglogin';
-  fields=jump(primary,'Войти через Telegram')+'<div class="divider">или</div>'+field('login','Логин или почта','text','username','maxlength="254"')+passwordField;ok='Войти по паролю';links=jump('reset','Забыли пароль?')+jump('register','Создать аккаунт')
-  if(telegramLogin&&bot)links+=jump('tglogin','Ввести код от бота')
- }else if(s==='register'){
-  if(invitation)intro='Подтвердите приглашение через свой аккаунт Telegram.';
-  links=(invitation?jump('telegramLogin','Подтвердить через Telegram'):'')+jump('login','Войти')
- }else if(s==='tgregister'){
-  fields=loginField+'<label>Почта для восстановления · необязательно<input name="recovery" type="email" autocomplete="email" maxlength="254"></label>'+field('password','Пароль · от 10 символов','password','new-password','minlength="10" maxlength="128"');ok='Создать аккаунт';intro+=' Если укажете почту, отправим код подтверждения.';links=jump('login','Войти')
- }else if(s==='tglogin'){
-  fields=telegramLink('login')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
-  ok='Войти';links=jump('login','Назад')
+  fields=field('login','Логин или почта','text','username','maxlength="254"')+jump('telegramLogin','Войти через Telegram')+'<div class="divider">или</div>'+passwordField;
+  ok='Войти по паролю';links=jump('reset','Забыли пароль?')
  }else if(['tgbind','tgunlock'].includes(s)){
   fields=telegramLink()+(s==='tgbind'?passwordField:'')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
   ok='Подтвердить';links=jump('profile','Назад')
@@ -150,9 +137,7 @@ function show(s,msg=''){
  }else if(s==='visits'){
   fields='<div id="visits"></div>';links=jump('admin','К обзору сервера')
  }else if(s==='admin'){
-  fields='<div id="monitor">Получаем данные…</div>';links=jump('invitations','Заявки на подключение')+jump('visits','Журнал подключений')+jump('profile','Моя подписка')
- }else if(s==='activate'){
-  fields=field('link','Личная ссылка подписки','url')+nextField;ok='Сохранить пароль';links=jump('login','Назад')
+  fields='<div id="monitor">Получаем данные…</div>';links=jump('visits','Журнал подключений')+jump('profile','Моя подписка')
  }else if(s==='offer'){
   links=(bot&&!user?.telegram?jump('tgbind','Привязать Telegram'):'')+jump('bind','Привязать почту')+jump('profile','Позже')
  }else if(s==='verify'){
@@ -223,30 +208,17 @@ function show(s,msg=''){
   box.querySelector('[role=status]').classList.remove('mail-success');
   if(values.next&&values.next!==values.repeat){box.querySelector('[role=status]').textContent='Пароли не совпадают';return}
   delete values.repeat;button.disabled=true;const original=button.textContent;button.textContent='Подождите…';
-  const recovery=values.recovery?.trim();delete values.recovery;
-  const form=s==='verify'?{...data,...values}:s==='activate'?{...data,...values,op:s}:{op:s,...values};
+
+  const form=s==='verify'?{...data,...values}:{op:s,...values};
   try{
    const r=await api(form);
    if(!button.isConnected)return;
    if(r.screen==='verify')expiresAt=Date.now()+600000;
-   data=r.screen==='verify'?{...form,challenge:r.challenge}:r.screen==='activate'?form:{};
+   data=r.screen==='verify'?{...form,challenge:r.challenge}:{};
    if(r.screen==='profile'||r.screen==='offer'){
     history.replaceState(null,'','#account');
     await refresh();
     if(!button.isConnected)return;
-    if(s==='tgregister'&&user&&recovery){
-     const bind={op:'bind',password:form.password,email:recovery};
-     try{
-      const sent=await api(bind);
-      if(!button.isConnected)return;
-      expiresAt=Date.now()+600000;
-      data={...bind,challenge:sent.challenge};
-      show('verify',sent.message)
-     }catch(err){
-      if(button.isConnected)show('profile','Аккаунт создан. Почта не привязана. '+err.message)
-     }
-     return
-    }
     show(r.screen==='offer'?'offer':user?'profile':'login')
    }
    else show(r.screen,r.message)
@@ -339,24 +311,40 @@ modal.onclick=async e=>{
  try{
 
   if(dest==='telegramLogin'){
-   const button=e.target.closest('button');
-   if(button.disabled)return;
+   const button=e.target.closest('button'),login=box.elements.login,policy=box.elements.policy;
+   if(button.disabled||!login.reportValidity()||!policy?.reportValidity())return;
+   if(location.hostname!=='lastvn.ru')throw Error('Для входа через Telegram откройте lastvn.ru.');
+   const name=login.value.trim();
    button.disabled=true;
    try{
-    if(location.hostname!=='lastvn.ru')throw Error('Для входа через Telegram откройте lastvn.ru.');
-    if(!telegramLogin){
-     const me=await api({op:'me'});
-     telegramLogin=me.telegram_login===true;
-     if(!telegramLogin)throw Error('Вход через Telegram временно недоступен. Войдите по паролю.')
+    const r=await api({op:'approval_begin',login:name,policy:policy.value});
+    if(!button.isConnected)return;
+    const until=Date.now()+120000;
+    box.onsubmit=e=>e.preventDefault();
+    box.innerHTML='<h2>Проверьте Telegram</h2><p>Если аккаунт существует и Telegram привязан, бот пришлёт запрос. Сверьте номер и нажмите «Войти».</p><h2 id="approvalNumber"></h2><p role="status"></p><button class="pill" type="button">Отменить</button>';
+    box.querySelector('#approvalNumber').textContent=r.number;
+    const cancel=box.querySelector('button'),status=box.querySelector('[role=status]');
+    let stopped=false;
+    cancel.onclick=async()=>{
+     stopped=true;cancel.disabled=true;
+     try{await api({op:'approval_cancel',request:r.request})}catch{}
+     if(cancel.isConnected)await openPage('profile')
+    };
+    while(cancel.isConnected&&!stopped){
+     const left=Math.ceil((until-Date.now())/1000);
+     if(left<=0){show('login','Время истекло. Проверьте привязку Telegram в кабинете после входа по паролю.');return}
+     status.textContent='Ожидаем подтверждения · '+left+' с';
+     await new Promise(resolve=>setTimeout(resolve,2000));
+     if(!cancel.isConnected||stopped)return;
+     const state=await api({op:'approval_poll',request:r.request});
+     if(!cancel.isConnected||stopped)return;
+     if(state.screen==='profile'){await openPage('profile');return}
+     if(state.state!=='wait'){show('login',state.state==='denied'?'Вход отклонён.':'Запрос завершён. Начните заново.');return}
     }
-    const r=await api({op:'telegram_begin',origin:location.origin,invite:invitation||undefined});
-    const url=new URL(r.url);
-    if(url.origin!=='https://oauth.telegram.org'||url.pathname!=='/auth'||url.username||url.password)throw Error('Ошибка входа Telegram');
-    const redirects=url.searchParams.getAll('redirect_uri');
-    if(redirects.length!==1||redirects[0]!=='https://lastvn.ru/auth/telegram/callback')
-     throw Error('Не удалось проверить адрес возврата Telegram. Войдите по паролю.');
-    if(button.isConnected)location.assign(url.href)
-   }finally{button.disabled=false}
+   }catch(err){
+    if(button.isConnected)button.disabled=false;
+    if(modal.dataset.screen==='login'&&!document.querySelector('#accountPage').hidden)show('login',err.message)
+   }
    return
   }
   if(dest==='copy'){
@@ -391,7 +379,7 @@ modal.onclick=async e=>{
  box.textContent='Загрузка…';
  try{
   await refresh();
-  if(location.hash===hash)show(user?'profile':hash==='#join'?'tgregister':hash==='#register'?'register':'login',failed?'Не удалось войти через Telegram. Войдите по паролю и проверьте привязку.':'');
+  if(location.hash===hash)show(user?'profile':'login',failed?'Не удалось войти через Telegram. Войдите по паролю и проверьте привязку.':'');
  }catch(e){if(location.hash===hash)show('login',e.message)}
 }
 window.addEventListener('hashchange',route);
