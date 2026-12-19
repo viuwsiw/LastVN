@@ -376,8 +376,6 @@ rebuild_subs() {
   done < "$TOKENS"
   umask "$oldmask"
   chmod 755 "$WEB"
-  chmod 644 "$WEB"/*.html "$WEB"/logo.png
-  if [[ -e $WEB/down.bin ]]; then chmod 644 "$WEB/down.bin"; fi
 }
 
 add_token() { echo "$1 $(openssl rand -hex 16)" >> "$TOKENS"; chmod 600 "$TOKENS"; }

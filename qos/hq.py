@@ -174,6 +174,11 @@ def plan():
     if excluded and tuple(excluded) != getattr(plan, 'reported', ()):
         print('HQ_WARNING legacy XHTTP outside account QoS, ports:', *sorted(excluded), flush=True)
     plan.reported = tuple(excluded)
+    # Divide the directional budget across enabled accounts, in whole Mbps.
+    validate(cfg, [])
+    if ports:
+        budget = cfg['pool'] // (2 if cfg['shared'] else 1)
+        cfg = dict(cfg, cir=min(cfg['cir'], budget // len(ports)))
     validate(cfg, ports)
     capped = sum(bool(s.get('mbps')) for s in limits.values() if not s.get('blocked'))
     return (cfg, ports), capped

@@ -98,6 +98,9 @@ class ManagerTests(unittest.TestCase):
     def test_capacity(self):
         svc.HQ.write_text(json.dumps(dict(pool=24000,cir=1500,shared=True)))
         svc.POLICY.write_text(json.dumps({i:{} for i in range(8)}))
+        self.assertIsNone(svc.process([42,'add','demo']))
+        self.run_cli.assert_not_called()
+        svc.HQ.write_text(json.dumps(dict(pool=16,cir=1,shared=True)))
         self.assertRaises(OverflowError,svc.process,[42,'add','demo'])
 
     def test_menu(self):
