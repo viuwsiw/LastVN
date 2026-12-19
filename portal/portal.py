@@ -387,6 +387,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
             ip=self.headers.get('X-Real-IP','local')
             op=data.get('op')
+            if op in ('login','tglogin'):
+                check(data.pop('policy',None)=='read-v1','Отметьте ознакомление с политикой обработки данных.')
             check(op!='register','Регистрация доступна только по приглашению.')
             if op=='tgregister':
                 check(OIDC and not PUBLIC_ONLY and oidc_login.BROWSER in cookies and not cookie)
@@ -450,6 +452,7 @@ class Handler(BaseHTTPRequestHandler):
             cookies = SimpleCookie(self.headers.get('Cookie',''))
             cookie = cookies[COOKIE].value if COOKIE in cookies else ''
             if data.get('op')=='telegram_begin':
+                check(data.pop('policy',None)=='read-v1','Отметьте ознакомление с политикой обработки данных.')
                 with closing(connect()) as db:
                     url,browser=oidc_login.begin(sys.modules[__name__],db,OIDC,self.headers.get('X-Real-IP','local'),data.get('origin'),data.get('invite'))
                     result={'url':url}

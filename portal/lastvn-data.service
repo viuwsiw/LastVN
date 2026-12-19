@@ -3,6 +3,8 @@ Description=LastVN account snapshot
 After=lastvn-subscription.service
 [Service]
 Group=lastvn-portal
+StateDirectory=lastvn-sessions
+StateDirectoryMode=0750
 RuntimeDirectory=lastvn-data
 RuntimeDirectoryMode=0750
 UMask=0027

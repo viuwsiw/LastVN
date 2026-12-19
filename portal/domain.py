@@ -53,6 +53,17 @@ server {
         proxy_read_timeout 35s;
         proxy_pass http://unix:/run/lastvn-portal/http.sock:;
     }
+    location = /politics { return 308 https://lastvn.ru/policy; }
+    location = /policy/ { return 308 https://lastvn.ru/policy; }
+    location = /policy {
+        root /opt/lastvn-portal;
+        try_files /policy.html =404;
+        default_type text/html;
+        charset utf-8;
+        add_header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy no-referrer always;
+    }
     location = / {
         root /opt/lastvn-portal;
         try_files /index.html =404;

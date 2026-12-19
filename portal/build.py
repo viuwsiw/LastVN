@@ -32,4 +32,7 @@ policy = (f"default-src 'none'; script-src {source_hash(app)} {source_hash(visua
           "font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'")
 meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}"><meta name="referrer" content="no-referrer">'
 s = s.replace('<!--styles-->', meta + '<style>' + styles + '</style>')
+if not control:
+    import policy_ui
+    s=policy_ui.page(s)
 (root/('control.html' if control else 'index.html')).write_text(s)

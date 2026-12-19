@@ -115,6 +115,11 @@ def collect(accounts, policy):
     tmp.write_text(json.dumps(dict(updated=now, devices=devices, stamp=stamp, rows=sorted(rows,key=lambda r:r['name'].casefold()))))
     tmp.chmod(0o640)
     tmp.replace(SNAP)
+    if stamp or saved is None or now//60 != saved[0]:
+        archive(rows, stamp, now)
+        if stamp:
+            latest.clear()
+            latest.update({(r['name'],r['start']):stamp for r in rows})
 
 
 def publish(accounts, policy):
@@ -124,9 +129,93 @@ def publish(accounts, policy):
         print('VPN activity unavailable', type(exc).__name__, flush=True)
 
 
+# The service owns this directory. The portal group has read-only access.
+HISTORY = Path('/var/lib/lastvn-sessions/history.sqlite')
+saved = None
+
+
+def archive(rows, stamp, now):
+    global saved
+    from contextlib import closing
+    import sqlite3
+    batch = []
+    for row in rows:
+        profile = row['profile']
+        device = profile['model'] if profile else ''
+        batch.append((row['name'], row['start'], device, stamp))
+    signature = (now//60, tuple(x[:3] for x in batch))
+    if signature == saved:
+        return
+    with closing(sqlite3.connect(HISTORY, timeout=.25)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS sessions(
+            name TEXT NOT NULL, start INTEGER NOT NULL, model TEXT NOT NULL,
+            last INTEGER NOT NULL, PRIMARY KEY(name,start))""")
+        db.execute('CREATE INDEX IF NOT EXISTS by_end ON sessions(last DESC)')
+        # Flush final samples even for a session lasting less than one minute.
+        if saved:
+            db.executemany('UPDATE sessions SET last=max(last,?) WHERE name=? AND start=?',
+                           [(last,name,start) for (name,start),last in latest.items()])
+        db.executemany("""INSERT INTO sessions VALUES(?,?,?,?)
+            ON CONFLICT(name,start) DO UPDATE SET last=max(last,excluded.last),
+            model=CASE WHEN excluded.model='' THEN model ELSE excluded.model END""", batch)
+        db.execute('DELETE FROM sessions WHERE last<=?', (now-86400,))
+    saved = signature
+
+
+latest = {}
+
+
+def history(page):
+    import sqlite3
+    from contextlib import closing
+    now = int(time.time())
+    cutoff = now-86400
+    nav = [[('↻ Обновить', f'm:history:{page}')],
+           [('‹ Сессии VPN','m:sessions:0'), ('Админ-панель','live')]]
+    live = set()
+    try:
+        snap = json.loads(SNAP.read_text())
+        if 0 <= now-snap['stamp'] <= 20:
+            live = {(r['name'],r['start']) for r in snap['rows']}
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    try:
+        with closing(sqlite3.connect(HISTORY.as_uri()+'?mode=ro', uri=True, timeout=.35)) as db:
+            rows = db.execute("""SELECT name,start,model,last FROM sessions WHERE last>?
+                ORDER BY last DESC,start DESC,name LIMIT 9 OFFSET ?""", (cutoff, page*8)).fetchall()
+    except sqlite3.Error:
+        return 'История VPN временно недоступна.', nav
+    def clock(t):
+        return time.strftime('%d.%m %H:%M:%S', time.gmtime(t+10800))
+    lines = ['История VPN · 24 часа · МСК', '№ · Логин · Модель · Длительность · Период']
+    for number,(name,start,device,last) in enumerate(rows[:8], page*8+1):
+        active = (name,start) in live
+        end = snap['stamp'] if active else last
+        mins,sec = divmod(max(0,end-start),60)
+        hours,mins = divmod(mins,60)
+        until = 'сейчас' if active else clock(end)
+        lines += ['', f"{number} · {name} · {device or '—'}",
+                  f'{hours:02}:{mins:02}:{sec:02} · {clock(start)} — {until}']
+    if rows:
+        lines += ['', 'По замерам аккаунта. Модель из обновления подписки может отличаться от подключённого устройства.']
+    else:
+        lines.append('На этой странице пока нет сессий.')
+    steps = []
+    if page:
+        steps.append(('← Назад',f'm:history:{page-1}'))
+    if len(rows)>8:
+        steps.append(('Далее →',f'm:history:{page+1}'))
+    if steps:
+        nav.insert(0,steps)
+    return '\n'.join(lines),nav
+
+
 def report(page, mode):
+    if mode == 'history':
+        return history(page)
     devices = mode == 'devices'
     nav = [[('↻ Обновить', f'm:{mode}:{page}')],
+           [('🕘 История за 24 часа','m:history:0')],
            [('📶 Сессии VPN','m:sessions:0') if devices else ('📱 Устройства','m:devices:0')],
            [('‹ Админ-панель','live')]]
     try:

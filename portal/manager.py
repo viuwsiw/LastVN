@@ -45,7 +45,7 @@ def menu(a, uid, action, callback):
     parts = action.split(':')
     op = parts[1]
     key = parts[2] if len(parts)==3 else ''
-    if op in ('sessions','devices') and callback and re.fullmatch(r'[0-9]{1,6}',key):
+    if op in ('sessions','devices','history') and callback and re.fullmatch(r'[0-9]{1,6}',key):
         import vpn_sessions
         return vpn_sessions.report(int(key), op)
     data = a.catalog()
