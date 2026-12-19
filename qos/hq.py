@@ -124,12 +124,10 @@ def leaf(port, down):
 
 
 def account_htb(cfg, parent, minor, rate, ceil, op):
-    # Same HTB priority band, twice the DRR quantum for spare capacity.
-    # Lift only the adaptive part of a ceiling, never the guaranteed rate or PIR.
+    # Demand scheduling by HTB. Only backlogged leaves borrow, with
+    # twice the deficit quantum for the preferred account in both directions.
     port = cfg.get('_preferred_port')
     preferred = port is not None and minor in (leaf(port,0),leaf(port,1))
-    if preferred:
-        ceil = min(cfg['pir'], rate + 2 * (ceil - rate))
     htb(parent, minor, rate, ceil, op, 131072 if preferred else 65536)
 
 
@@ -188,22 +186,20 @@ def plan():
     owner = limits.get('mama_test', {})
     if not owner.get('blocked') and owner.get('port') in ports:
         cfg['_preferred_port'] = owner['port']
-    # Divide the directional budget across enabled accounts, in whole Mbps.
+    # Validate the configured policy before deriving the runtime floor.
+    # HTB needs a positive rate. An empty leaf consumes no service.
     validate(cfg, [])
-    if ports:
-        budget = cfg['pool'] // (2 if cfg['shared'] else 1)
-        cfg = dict(cfg, cir=min(cfg['cir'], budget // len(ports)))
+    cfg = dict(cfg, cir=1)
     validate(cfg, ports)
     capped = sum(bool(s.get('mbps')) for s in limits.values() if not s.get('blocked'))
     return (cfg, ports), capped
 
 
 def serve():
-    from metrics import balance, sample
+    from metrics import sample
     from governor import Worker
     worker = Worker()
     worker.start()
-    ceilings = {}
     prev = {}
     old = None
     while True:
@@ -221,13 +217,7 @@ def serve():
         if old and not owned():
             raise RuntimeError('Lost lo root')
         if new != old:
-            if old:
-                for p in set(old[1]) & set(new[1]):
-                    for d in (0,1):
-                        m = leaf(p,d)
-                        if m in ceilings:
-                            account_htb(old[0],str(2+d),m,old[0]['cir'],old[0]['pir'],'change')
-            prev, ceilings = {}, {}
+            prev = {}
             old = update(old, *new)
             print('HQ_OK accounts', len(old[1]), 'legacy caps', capped, flush=True)
         try:
@@ -237,7 +227,6 @@ def serve():
                 raise RuntimeError('Missing HTB class') from exc
             print('Metrics unavailable', type(exc).__name__, flush=True)
         else:
-            balance(*old, prev, current, leaf, lambda *args: account_htb(old[0], *args), ceilings)
             prev = current
         (STATE/'ready').touch()
         time.sleep(old[0]['interval'])
