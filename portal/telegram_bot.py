@@ -33,10 +33,54 @@ def owner():
         return None
 
 
+def qr_png(url):
+    from io import BytesIO
+    import qrcode
+    stream = BytesIO()
+    qrcode.make(url, box_size=10, border=4).save(stream, format='PNG')
+    return stream.getvalue()
+
+
+def photo_form(fields):
+    boundary = secrets.token_hex(24)
+    parts = []
+    for key,value in fields.items():
+        header = f'Content-Disposition: form-data; name="{key}"'
+        if key == 'photo':
+            header += '; filename="incy.png"\r\nContent-Type: image/png'
+        else:
+            value = (value if isinstance(value,str) else json.dumps(value)).encode()
+        parts.append(f'--{boundary}\r\n{header}\r\n\r\n'.encode()+value+b'\r\n')
+    return b''.join(parts)+f'--{boundary}--\r\n'.encode(), 'multipart/form-data; boundary='+boundary
+
+
+def incy(a,db,uid,action,target,back):
+    row = db.execute('SELECT name,binding FROM telegram JOIN users USING(name) WHERE uid=?',
+                     (uid,)).fetchone()
+    item = row and a.catalog().get(row['name'])
+    key = item and item.get('token')
+    if not (key and item.get('active') and a.digest(key)==row['binding']
+            and re.fullmatch('[a-zA-Z0-9_-]{1,200}',key)):
+        return screen(uid,target,'INCY · Нет действующей подписки. Проверьте привязку в кабинете.',back)
+    url = a.SUB + key
+    rows = [[('Скопировать ссылку', {'copy_text': {'text':url}})],
+            [('Получить QR-код','incy_qr')]] + back
+    if action=='incy_qr':
+        try:
+            return call(token,'sendPhoto',chat_id=uid,protect_content=True,photo=qr_png(url),
+                        caption='Отсканируйте код в INCY на другом устройстве. Никому его не передавайте.')
+        except Exception as exc:
+            print('Telegram QR failed',type(exc).__name__,flush=True)
+            return screen(uid,target,'QR-код недоступен. Скопируйте ссылку и вставьте её в INCY.',rows)
+    return screen(uid,target,'Подписка INCY\n\nСкопируйте ссылку и добавьте её в INCY из буфера обмена. '
+                  'Для другого устройства откройте QR-код.\n\nСсылка и код дают доступ к подписке. Не делитесь ими.',rows)
+
+
 def call(key, method, **body):
     c = http.client.HTTPSConnection('api.telegram.org',source_address=delivery.source(),timeout=30 if method=='getUpdates' else 2 if method=='answerCallbackQuery' else 8)
     try:
-        c.request('POST','/bot'+key+'/'+method,json.dumps(body),{'Content-Type':'application/json'})
+        payload,kind = photo_form(body) if method=='sendPhoto' else (json.dumps(body),'application/json')
+        c.request('POST','/bot'+key+'/'+method,payload,{'Content-Type':kind})
         r = c.getresponse()
         data = json.loads(r.read())
         if not data['ok']:
@@ -167,7 +211,7 @@ def handle(a,db,update):
 
 
 def screen(uid, msg, text, rows):
-    keyboard = [[dict(text=t, url=v) if v.startswith('https://') else
+    keyboard = [[dict(text=t, **v) if isinstance(v,dict) else dict(text=t, url=v) if v.startswith('https://') else
                  dict(text=t, callback_data=v) for t,v in row] for row in rows]
     body = dict(chat_id=uid, text=text, reply_markup=dict(inline_keyboard=keyboard),
                 link_preview_options={'is_disabled': True})
@@ -212,6 +256,7 @@ def account(name, admin, invites, stats):
     rows = [[('Открыть кабинет', 'https://lastvn.ru/')]]
     if name:
         text = f'LastVN · Мой аккаунт\n\n{name}\n{stats}'
+        rows.insert(0,[('Подписка INCY','incy')])
         rows.insert(0,[('↻ Обновить лимиты','account')])
         if invites:
             rows.append([('Пригласить', '/invite'), ('Мои заявки', '/invites')])
@@ -253,6 +298,8 @@ def dispatch(a,db,uid,action,cb,msg):
                 db.execute('DELETE FROM portal_prompt WHERE uid=?',(uid,))
     target = msg if cb and msg.get('has_protected_content') else None
     back = [[('‹ Мой аккаунт','account')]]
+    if cb and action in ('incy','incy_qr'):
+        return incy(a,db,uid,action,target,back)
     if (not cb and action in ('/start login','/login')) or (cb and action=='login_code'):
         if not db.execute('SELECT 1 FROM telegram JOIN users USING(name) WHERE uid=?',(uid,)).fetchone():
             text='Telegram не привязан. Войдите по паролю на lastvn.ru и привяжите Telegram в кабинете.'

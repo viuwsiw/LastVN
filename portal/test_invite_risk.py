@@ -33,6 +33,37 @@ class Policy(unittest.TestCase):
             )
             self.db.execute("INSERT INTO telegram VALUES('host',2)")
 
+    def test_incy(self):
+        def press(action,uid=2,kind='private'):
+            self.call.reset_mock()
+            msg = dict(chat=dict(type=kind,id=uid))
+            cb = {'from':dict(id=uid),'message':msg,'data':action,'id':'test'}
+            a.tg.handle(a,self.db,{'callback_query':cb})
+            return self.call.call_args
+        url = a.SUB+'key'
+        self.assertIn('Подписка INCY',str(press('account')))
+        result = press('incy').kwargs
+        self.assertTrue(result['protect_content'])
+        self.assertNotIn(url,result['text'])
+        self.assertEqual(result['reply_markup']['inline_keyboard'][0][0]['copy_text']['text'],url)
+        with patch.object(a.tg,'qr_png',return_value=b'png') as qr:
+            photo = press('incy_qr')
+            qr.assert_called_once_with(url)
+            self.assertEqual(photo.args[1],'sendPhoto')
+            self.assertTrue(photo.kwargs['protect_content'])
+            data,kind = a.tg.photo_form(photo.kwargs)
+            self.assertIn(b'image/png',data)
+            self.assertIn(b'\r\ntrue\r\n',data)
+            qr.side_effect = ImportError()
+            self.assertIn('Скопируйте',press('incy_qr').kwargs['text'])
+            self.assertIsNone(press('incy',2,'group'))
+            self.assertNotIn(url,str(press('incy',3)))
+            self.catalog['host']['active']=False
+            self.assertNotIn(url,str(press('incy_qr')))
+            self.catalog['host'].update(active=True,token='other')
+            self.assertNotIn('copy_text',str(press('incy_qr')))
+            self.assertEqual(qr.call_count,2)
+
     def send(self, uid, action):
         self.assertTrue(inv.handle(a, self.db, uid, action, action.startswith("iv:")))
         return self.call.call_args.kwargs["text"]
