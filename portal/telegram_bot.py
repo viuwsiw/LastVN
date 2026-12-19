@@ -284,7 +284,7 @@ def dashboard(d, tab, invites):
     rows = [[('Пользователи','m:list')]]
     if invites:
         rows[0].append(('Заявки','/requests'))
-    rows += [[('Серверы','nodes'),('Статистика','counts')],
+    rows += [[('📶 Сессии VPN','m:sessions:0')], [('Серверы','nodes'),('Статистика','counts')],
              [('🌐 Сайт','web'),('↻ Обновить','live')], [('Мой аккаунт','account')]]
     return text, rows
 

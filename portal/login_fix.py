@@ -201,10 +201,22 @@ def subscription_location(text):
     }
 """
     block = block.replace("SUB_CSP", subscription_csp())
+    previous_block = block
+    address = "$proxy_protocol_addr" if proxied else "$remote_addr"
+    block = block.replace("        proxy_hide_header Content-Security-Policy;",
+        f"        proxy_set_header X-LastVN-Address {address};\n"
+        "        proxy_set_header X-LastVN-Model $http_x_device_model;\n"
+        "        proxy_set_header X-LastVN-Hwid $http_x_hwid;\n"
+        "        proxy_set_header X-LastVN-ID $http_x_device_id;\n"
+        "        proxy_set_header X-LastVN-OS $http_x_device_os;\n"
+        "        proxy_set_header X-LastVN-Version $http_x_ver_os;\n"
+        "        proxy_hide_header Content-Security-Policy;")
     if zones in text:
         # Only the script digest may differ on a subsequent bundle update.
         key = subscription_csp().split("sha256-")[1].split("'")[0]
         pattern = re.escape(block).replace(re.escape(key), r"[A-Za-z0-9+/]{43}=")
+        if not re.search(pattern, text):
+            pattern = re.escape(previous_block).replace(re.escape(key), r"[A-Za-z0-9+/]{43}=")
         if text.count("/sub/") != 1 or not re.search(pattern, text):
             raise ValueError("Modified subscription location")
         return re.sub(pattern, lambda _: block, text)

@@ -568,6 +568,24 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.answer(200, profile, "application/json" if split else "text/plain; charset=utf-8", headers)
 
+        if CENTRAL_DE and self.command == "GET":
+            # Never wait for the optional local observer or send the bearer token.
+            try:
+                import hashlib, socket
+                hwid = (self.headers.get("X-LastVN-Hwid") or self.headers.get("X-LastVN-ID", ""))[:256]
+                device_key = hashlib.sha256((token + ":" + hwid).encode()).hexdigest() if hwid else ""
+                event = [hashlib.sha256(token.encode()).hexdigest(), int(time.time()),
+                         self.headers.get("X-LastVN-Address", "")[:64],
+                         self.headers.get("X-LastVN-Model", "")[:100],
+                         self.headers.get("User-Agent", "")[:512], device_key,
+                         self.headers.get("X-LastVN-OS", "")[:48],
+                         self.headers.get("X-LastVN-Version", "")[:48]]
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+                    sock.setblocking(False)
+                    sock.sendto(json.dumps(event).encode(), "/run/lastvn-data/profile-event.sock")
+            except OSError:
+                pass
+
     do_HEAD = do_GET
 
 

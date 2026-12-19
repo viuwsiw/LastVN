@@ -28,6 +28,8 @@ def export():
     tmp.write_text(json.dumps(result))
     tmp.chmod(0o640)
     tmp.replace(SNAP)
+    import vpn_sessions
+    vpn_sessions.publish(result, policy)
     return result
 
 if __name__=='__main__':
