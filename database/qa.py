@@ -93,6 +93,8 @@ def qa(project,p):
         else:
             assert query(stmt)==query(stmt,'restored')
     print('DUMP RESTORE ALL TABLES OK')
+    from portal_rehearsal import rehearse
+    rehearse(lambda statement: query(statement,'restored'))
 
 
 if __name__=='__main__':
