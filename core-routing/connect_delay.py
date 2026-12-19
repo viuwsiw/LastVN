@@ -14,18 +14,32 @@ MAIN = Path('/usr/local/etc/xray/config.json')
 GW = Path('/etc/lastos-limits-egress.json')
 XRAY = '/usr/local/bin/xray'
 BACK = Path('/root/lastvn-connect-100')
-RACE = dict(prioritizeIPv6=True, interleave=1, tryDelayMs=200, maxConcurrentTry=2)
 UNITS = {GW:'lastos-limits', MAIN:'xray'}
 
 
-def configure(cfg,mode):
-    direct, = [o for o in cfg['outbounds'] if o.get('tag')=='direct']
+def configure(cfg,mode,label):
+    matches=[o for o in cfg.get('outbounds',[]) if o.get('tag')=='direct']
+    if len(matches)!=1 or matches[0].get('protocol')!='freedom':
+        print(label,'SKIP_DIRECT')
+        return False
+    direct=matches[0]
     sock=direct.get('streamSettings',{}).get('sockopt',{})
     race=sock.get('happyEyeballs')
-    if (direct['protocol']!='freedom' or sock.get('domainStrategy')!='ForceIP'
-        or race!=dict(RACE,tryDelayMs=200 if mode=='apply' else 100)):
-        raise SystemExit('CUSTOM_OR_MISSING_POLICY_PRESERVED')
+    strategy=str(sock.get('domainStrategy','')).lower()
+    if not isinstance(race,dict):
+        print(label,'SKIP_NO_HAPPY_EYEBALLS')
+        return False
+    delay=race.get('tryDelayMs')
+    print(label,'delay_ms',delay if type(delay) is int else 'unset',
+          'ipv6_first',race.get('prioritizeIPv6') is True)
+    if strategy not in ('forceip','useip') or sock.get('dialerProxy') or direct.get('proxySettings'):
+        print(label,'SKIP_OTHER_ROUTE')
+        return False
+    if type(delay) is not int or delay!=(200 if mode=='apply' else 100):
+        print(label,'KEEP_DELAY')
+        return False
     race['tryDelayMs']=100 if mode=='apply' else 200
+    return True
 
 
 def atomic(path,body):
@@ -64,14 +78,20 @@ def restart(paths):
 def install(mode):
     old={}
     new={}
-    for path in UNITS:
+    paths=list(UNITS)
+    if mode=='rollback':
+        paths=[p for p in paths if (BACK/p.name).is_file() and (BACK/(p.name+'.applied')).is_file()]
+        if not paths:
+            raise SystemExit('NO_BACKUP')
+    for path in paths:
         if path.is_symlink() or path.stat().st_uid or not ready(path):
             raise SystemExit('Check service '+UNITS[path])
         body=path.read_bytes()
         cfg=json.loads(body)
-        if mode=='rollback' and not (BACK/path.name).is_file():
-            raise SystemExit('NO_BACKUP')
-        configure(cfg,mode)
+        if not configure(cfg,mode,UNITS[path]):
+            if mode=='rollback':
+                raise SystemExit('LATER_POLICY_PRESERVED')
+            continue
         candidate=json.dumps(cfg,ensure_ascii=False,indent=2).encode()
         if mode=='rollback':
             original=(BACK/path.name).read_bytes()
@@ -82,10 +102,10 @@ def install(mode):
         with tempfile.NamedTemporaryFile(suffix='.json') as f:
             f.write(candidate)
             f.flush()
-            sp.run([XRAY,'run','-test','-c',f.name],stdout=sp.DEVNULL,check=True)
+            sp.run([XRAY,'run','-test','-c',f.name],stdout=sp.DEVNULL,check=True,timeout=30)
     changed=[p for p in old if old[p]!=new[p]]
     if not changed:
-        print('DE_CONNECT_ALREADY_SET')
+        print('NO_CHANGE_NO_RESTART')
         return
     if mode=='apply':
         if BACK.exists():
