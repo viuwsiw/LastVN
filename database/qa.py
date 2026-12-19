@@ -8,6 +8,7 @@ import subprocess as sp
 import tempfile
 from contextlib import closing
 import migrate as m
+import checkpoint
 
 
 def fixture(p):
@@ -42,6 +43,16 @@ def qa(project,p):
     assert query("SELECT revoked FROM lastvn.subscriptions WHERE name='former'")=='t'
     salt,pw=query("SELECT encode(salt,'hex'),encode(pw,'hex') FROM lastvn.accounts WHERE name='demo'").split('|')
     assert hashlib.scrypt(b'test only',salt=bytes.fromhex(salt),n=32768,r=8,p=2,maxmem=80<<20).hex()==pw
+    with closing(sqlite3.connect(p/checkpoint.SQLITE[0])) as db:
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('CREATE TABLE sessions (id TEXT)')
+        db.execute("INSERT INTO sessions VALUES('fixture')")
+        db.commit()
+        folder,drift=checkpoint.capture(p,p,project)
+        assert not drift
+        with closing(sqlite3.connect(folder/checkpoint.SQLITE[0])) as copy:
+            assert copy.execute('SELECT id FROM sessions').fetchone()==('fixture',)
+    sp.run(['sha256sum','-c','SHA256SUMS'],cwd=folder,check=True)
     print('IMPORT REPEAT LOGIN LIMITS REVOKED OK')
     changed=m.snapshot(p)
     changed['limits'][0][2]=1000
@@ -55,12 +66,14 @@ def qa(project,p):
     print('DRIFT ROLLBACK OK')
     grown=m.snapshot(p)
     grown['traffic'][0][1]+=100
+    assert checkpoint.compare(grown,project)=={'traffic'}
     assert not query(m.refresh_sql(grown))
     assert not query(m.refresh_sql(grown))
     assert not m.changes(data,grown)
     assert 'traffic_reset_or_missing' in m.changes(grown,data)
     assert 'traffic_reset_or_missing' in query(m.refresh_sql(data))
     changed['traffic'][0][1]+=200
+    assert checkpoint.compare(changed,project)=={'limits','traffic'}
     assert query(m.refresh_sql(changed))=='limits'
     assert query('SELECT downloaded FROM lastvn.traffic')==str((4<<30)+100)
     print('TRAFFIC ADVANCE REPEAT RESET STATIC DRIFT OK')
@@ -71,11 +84,14 @@ def qa(project,p):
                               input=b'SELECT remaining_bytes FROM lastvn.personal_limits WHERE uid=5500000000;\n').decode()
         assert 'number of failed transactions: 0' in stats
         print(n, 'clients',next(line for line in stats.splitlines() if 'latency average' in line))
-    dump=sp.check_output(cmd+['pg_dump','-Fc','lastvn'])
+    dump=(folder/'lastvn.dump').read_bytes()
     sp.run(cmd+['pg_restore','-e','-d','restored'],input=dump,check=True)
     for t in m.TABLES:
         stmt=f"SELECT json_agg(r ORDER BY name) FROM lastvn.{t} r"
-        assert query(stmt)==query(stmt,'restored')
+        if t=='traffic':
+            assert query('SELECT downloaded FROM lastvn.traffic','restored')==str(4<<30)
+        else:
+            assert query(stmt)==query(stmt,'restored')
     print('DUMP RESTORE ALL TABLES OK')
 
 
