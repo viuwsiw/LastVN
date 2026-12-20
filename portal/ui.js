@@ -70,6 +70,7 @@ async function requestForm(form){
  }finally{clearTimeout(timeout)}
 }
 const labels={
+ activate:['Первый вход','Вставьте личную ссылку подписки LastVN и задайте пароль от 10 символов. Ссылку никому не отправляйте.'],
  login:['Личный кабинет','Введите логин или почту. Для входа через Telegram нужна привязка к этому аккаунту.'],
  invitations:['Заявки на подключение','Для управления откройте раздел «Заявки» в Telegram.'],
  offer:['Привязать почту?','Она пригодится для восстановления пароля. Этот шаг можно пропустить.'],
@@ -129,6 +130,9 @@ function show(s,msg=''){
  if(s==='login'){
   fields=field('login','Логин или почта','text','username','maxlength="254"')+jump('telegramLogin','Войти через Telegram')+'<div class="divider">или</div>'+passwordField;
   ok='Войти по паролю';links=jump('reset','Забыли пароль?')
+ }else if(s==='activate'){
+  fields=field('link','Ссылка подписки','password','off','maxlength="256"')+nextField;
+  ok='Установить пароль и войти';links=jump('login','Назад')
  }else if(['tgbind','tgunlock'].includes(s)){
   fields=telegramLink()+(s==='tgbind'?passwordField:'')+field('code','Код из Telegram · 5 минут','text','one-time-code','maxlength="12" minlength="12" autocapitalize="characters"');
   ok='Подтвердить';links=jump('profile','Назад')
@@ -209,12 +213,12 @@ function show(s,msg=''){
   if(values.next&&values.next!==values.repeat){box.querySelector('[role=status]').textContent='Пароли не совпадают';return}
   delete values.repeat;button.disabled=true;const original=button.textContent;button.textContent='Подождите…';
 
-  const form=s==='verify'?{...data,...values}:{op:s,...values};
+  const form=s==='activate'?{...data,...values,op:s}:s==='verify'?{...data,...values}:{op:s,...values};
   try{
    const r=await api(form);
    if(!button.isConnected)return;
    if(r.screen==='verify')expiresAt=Date.now()+600000;
-   data=r.screen==='verify'?{...form,challenge:r.challenge}:{};
+   data=r.screen==='activate'?{login:form.login,password:form.password,policy:form.policy}:r.screen==='verify'?{...form,challenge:r.challenge}:{};
    if(r.screen==='profile'||r.screen==='offer'){
     history.replaceState(null,'','#account');
     await refresh();

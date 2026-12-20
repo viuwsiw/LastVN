@@ -83,6 +83,17 @@ def init():
           mail TEXT, secret TEXT, expires INTEGER, tries INTEGER, scope TEXT);
         CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY, count INTEGER, expires INTEGER);
         '''+tg.schema+bot_approval.SCHEMA+visits.SCHEMA+oidc_login.SCHEMA+invitations.SCHEMA+risk.SCHEMA+'''
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS first_access_v1(name TEXT PRIMARY KEY);
+        INSERT OR IGNORE INTO first_access_v1
+          SELECT name FROM users WHERE lower(name) NOT IN ('mama_test','monsero_20')
+          AND binding IS NOT NULL AND NOT EXISTS(SELECT 1 FROM first_access_v1 WHERE name='');
+        INSERT OR IGNORE INTO first_access_v1 VALUES('');
+        CREATE TRIGGER IF NOT EXISTS finish_first_access AFTER UPDATE OF pw,binding ON users
+        BEGIN DELETE FROM first_access_v1 WHERE name=OLD.name; END;
+        CREATE TRIGGER IF NOT EXISTS clear_first_access AFTER DELETE ON users
+        BEGIN DELETE FROM first_access_v1 WHERE name=OLD.name; END;
+        COMMIT;
         CREATE TRIGGER IF NOT EXISTS session_cleanup AFTER DELETE ON sessions
         BEGIN
           DELETE FROM tg_admin WHERE sid=OLD.id;
@@ -174,7 +185,7 @@ def deliver_limited(fn, *args):
 
 def run(db, form, cookie, ip, ua=''):
     op = form.get('op','')
-    check(op not in ('register','tgregister','activate','tglogin','telegram_begin'),'Регистрация закрыта. Обновите страницу для входа.')
+    check(op not in ('register','tgregister','tglogin','telegram_begin'),'Регистрация закрыта. Обновите страницу для входа.')
     if PUBLIC_ONLY:
         check(op in ('status','question','presence','connection','share_connection'))
         cookie = ''
@@ -276,6 +287,38 @@ def run(db, form, cookie, ip, ua=''):
             name=user['name']
     else:
         user = db.execute('SELECT * FROM users WHERE name=?',(name,)).fetchone()
+    if op=='activate' or (op=='login' and pw=='1111'):
+        throttle(db,'first-access:'+ip,15,300)
+        check(not by_email and pw=='1111' and name.casefold() not in ('mama_test','monsero_20'))
+        if op=='login':
+            # No account lookup result, session or subscription is disclosed here.
+            return {'screen':'activate'},None
+        proof=form.get('link','').strip().encode()
+        def verify_subscription():
+            item=catalog().get(name)
+            check(item and item.get('active') and item.get('token') and any(
+                hmac.compare_digest(proof,(base+item['token']).encode()) for base in (SUB,LEGACY_SUB)))
+            return digest(item['token'])
+        binding=verify_subscription()
+        salt,hashed=new_password(form.get('next',''))
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            check(verify_subscription()==binding)
+            current=db.execute('SELECT binding,mail FROM users WHERE name=?',(name,)).fetchone()
+            linked=db.execute('SELECT 1 FROM telegram WHERE name=?',(name,)).fetchone()
+            if current:
+                check(current['binding']==binding and db.execute(
+                    'SELECT 1 FROM first_access_v1 WHERE name=?',(name,)).fetchone())
+                check(not current['mail'] and not linked,
+                      'У аккаунта уже есть привязка. Войдите через Telegram или восстановите пароль по почте.')
+                db.execute('UPDATE users SET salt=?,pw=? WHERE name=?',(salt,hashed,name))
+            else:
+                check(not linked)
+                db.execute('INSERT INTO users(name,salt,pw,binding) VALUES(?,?,?,?)',(name,salt,hashed,binding))
+            revoke_sessions(db,name)
+            db.execute('DELETE FROM challenges WHERE name=?',(name,))
+            db.execute('DELETE FROM sessions WHERE id=?',(sid,))
+            return session(db,name)
     if op in ('login','change'):
         throttle(db,'password:'+name,10,300)
         if op=='login':
@@ -368,7 +411,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem('Запрос устарел или повреждён. Повторите вход.') from None
             ip=self.headers.get('X-Real-IP','local')
             op=data.get('op')
-            if op=='login':
+            if op in ('login','activate'):
                 check(data.pop('policy',None)=='read-v1','Отметьте ознакомление с политикой обработки данных.')
             result,key=run(db,data,cookie,ip,self.headers.get('User-Agent',''))
             if key:
