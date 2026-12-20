@@ -584,6 +584,26 @@ class Handler(BaseHTTPRequestHandler):
                             profile = base64.b64encode('\n'.join(gaming_lines).encode())
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
+        # LastVN Gaming extra v1
+        if CENTRAL_DE and not split:
+            try:
+                import hashlib as extra_hash
+                import time as extra_time
+                extra_path = Path('/run/lastvn-gaming-extra/links.json')
+                if 0 <= extra_time.time() - extra_path.stat().st_mtime < 30:
+                    extra_key = extra_hash.sha256((nick+'\0'+token).encode()).hexdigest()
+                    pair = json.loads(extra_path.read_bytes()).get(extra_key)
+                    if (isinstance(pair, list) and len(pair) == 2 and
+                            pair[0].startswith('hysteria2://') and pair[1].startswith('tuic://')):
+                        lines_extra = decoded_profiles(profile.strip())
+                        if lines_extra:
+                            pos = 1
+                            while pos < len(lines_extra) and lines_extra[pos].startswith('hysteria2://'):
+                                pos += 1
+                            lines_extra[pos:pos] = [x for x in pair if x not in lines_extra]
+                            profile = base64.b64encode('\n'.join(lines_extra).encode())
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
         metadata = app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split="LastVN | 🇳🇱 XHTTP Split" if split else None)
         if not manually and not split:
             try:
