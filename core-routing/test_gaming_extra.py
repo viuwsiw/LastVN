@@ -26,22 +26,27 @@ class GamingExtra(unittest.TestCase):
 
     def build(self):
         cfg, links = self.g.build(self.accounts,self.limits,self.exits,b'local','cert','key')
-        return ex.build(self.g,cfg,links,b'local')
+        server,links=ex.build(self.g,cfg,links,b'local')
+        self.wg=ex.awg(self.g,server,links,b'local')
+        return server,links
 
     def test_links_match_accounts(self):
         cfg, links = self.build()
-        hy, tu = cfg['inbounds']
+        hy, = cfg['inbounds']
         self.assertEqual(cfg['route']['rules'][-1]['action'],'reject')
         self.assertEqual(len(links),2)
         for name,account in self.accounts.items():
             ident = hashlib.sha256((name+'\0'+account['token']).encode()).hexdigest()
             a,b = map(urlsplit,links[ident])
-            self.assertEqual((unquote(a.fragment),unquote(b.fragment)),ex.TITLES)
-            self.assertEqual((a.scheme,b.scheme),('hysteria2','tuic'))
-            self.assertEqual((a.port,b.port),(hy['listen_port'],tu['listen_port']))
+            self.assertEqual((unquote(a.fragment),unquote(b.fragment)),(ex.TITLE,ex.WG_TITLE))
+            self.assertEqual((a.scheme,b.scheme),('hysteria2','amneziawg'))
+            self.assertEqual(a.port,hy['listen_port'])
             self.assertEqual(parse_qs(a.query)['obfs-password'],[hy['obfs']['password']])
             self.assertIn(dict(name=name,password=a.username),hy['users'])
-            self.assertIn(dict(name=name,uuid=b.username,password=b.password),tu['users'])
+            conf=base64.urlsafe_b64decode(b.netloc+'===').decode()
+            self.assertIn('Endpoint = '+self.g.IP+':19463',conf)
+            ip=conf.split('Address = ')[1].split('/')[0]
+            self.assertEqual(self.wg['Routes'][ip]['Port'],str(self.limits[name]['port']))
             tag = next(r['outbound'] for r in cfg['route']['rules'] if r.get('auth_user')==[name])
             peer = next(o for o in cfg['outbounds'] if o['tag']==tag)
             self.assertEqual(peer['server_port'],self.limits[name]['port'])
@@ -61,8 +66,8 @@ class GamingExtra(unittest.TestCase):
 
     def test_subscription(self):
         source=Path(__file__).resolve().parents[1].joinpath('lastos-subscriptions.py').read_text()
-        for text in (source,source.replace(gaming443.hook(self.g),'')):
-            original=text.replace(ex.HOOK,'')
+        for text in (source,):
+            original=text.replace(ex.HOOK,self.g.HOOK+gaming443.hook(self.g))
             self.assertEqual(ex.patch(self.g,original),text)
             self.assertEqual(ex.patch(self.g,text),text)
             compile(text,'subscription','exec')
@@ -77,9 +82,10 @@ class GamingExtra(unittest.TestCase):
             exec(code,env)
             exec(code,env)
             lines=env['decoded_profiles'](env['profile'])
-            self.assertEqual(lines[:2],['first','hysteria2://original'])
+            self.assertEqual(lines[0],'first')
+            self.assertEqual(lines[3],'hysteria2://original')
             self.assertEqual(lines[-1],'last')
-            self.assertEqual(tuple(unquote(urlsplit(u).fragment) for u in lines[2:4]),ex.TITLES)
+            self.assertEqual(tuple(unquote(urlsplit(u).fragment) for u in lines[1:3]),(ex.TITLE,ex.WG_TITLE))
             env['profile']=base64.b64encode(b'first\nlast')
             env['token']='b'*32
             exec(code,env)

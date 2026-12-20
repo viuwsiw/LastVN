@@ -552,56 +552,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # Keep nonstandard legacy profiles importable.
             pass
-        # LastVN gaming v1
+        # LastVN Salamander v1
         if CENTRAL_DE and not split:
             try:
                 import hashlib as gaming_hash
                 import time as gaming_clock
-                gaming_path = Path('/run/lastvn-gaming/links.json')
+                gaming_path = Path('/run/lastvn-salamander/links.json')
                 if 0 <= gaming_clock.time()-gaming_path.stat().st_mtime < 30:
                     gaming_key = gaming_hash.sha256((nick+'\0'+token).encode()).hexdigest()
                     gaming_link = json.loads(gaming_path.read_bytes()).get(gaming_key)
-                    if gaming_link and gaming_link.startswith('hysteria2://'):
+                    if (isinstance(gaming_link,list) and len(gaming_link)==2 and
+                            gaming_link[0].startswith('hysteria2://') and gaming_link[1].startswith('amneziawg://')):
                         gaming_lines = decoded_profiles(profile.strip())
-                        if gaming_lines and gaming_link not in gaming_lines:
-                            gaming_lines.insert(1, gaming_link)
+                        if gaming_lines:
+                            gaming_lines[1:1]=[v for v in gaming_link if v not in gaming_lines]
                             profile = base64.b64encode('\n'.join(gaming_lines).encode())
-            except (OSError, ValueError, TypeError, AttributeError):
-                pass
-        # LastVN gaming443 v1
-        if CENTRAL_DE and not split:
-            try:
-                import hashlib as gaming_hash
-                import time as gaming_clock
-                gaming_path = Path('/run/lastvn-gaming443/links.json')
-                if 0 <= gaming_clock.time()-gaming_path.stat().st_mtime < 30:
-                    gaming_key = gaming_hash.sha256((nick+'\0'+token).encode()).hexdigest()
-                    gaming_link = json.loads(gaming_path.read_bytes()).get(gaming_key)
-                    if gaming_link and gaming_link.startswith('hysteria2://'):
-                        gaming_lines = decoded_profiles(profile.strip())
-                        if gaming_lines and gaming_link not in gaming_lines:
-                            gaming_lines.insert(2, gaming_link)
-                            profile = base64.b64encode('\n'.join(gaming_lines).encode())
-            except (OSError, ValueError, TypeError, AttributeError):
-                pass
-        # LastVN Gaming extra v1
-        if CENTRAL_DE and not split:
-            try:
-                import hashlib as extra_hash
-                import time as extra_time
-                extra_path = Path('/run/lastvn-gaming-extra/links.json')
-                if 0 <= extra_time.time() - extra_path.stat().st_mtime < 30:
-                    extra_key = extra_hash.sha256((nick+'\0'+token).encode()).hexdigest()
-                    pair = json.loads(extra_path.read_bytes()).get(extra_key)
-                    if (isinstance(pair, list) and len(pair) == 2 and
-                            pair[0].startswith('hysteria2://') and pair[1].startswith('tuic://')):
-                        lines_extra = decoded_profiles(profile.strip())
-                        if lines_extra:
-                            pos = 1
-                            while pos < len(lines_extra) and lines_extra[pos].startswith('hysteria2://'):
-                                pos += 1
-                            lines_extra[pos:pos] = [x for x in pair if x not in lines_extra]
-                            profile = base64.b64encode('\n'.join(lines_extra).encode())
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
         metadata = app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split="LastVN | 🇳🇱 XHTTP Split" if split else None)

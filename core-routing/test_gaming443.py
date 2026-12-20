@@ -39,6 +39,7 @@ class AlternateTest(unittest.TestCase):
     def test_subscription(self):
         extra=gaming443.hook(self.alt)
         source=Path(gaming.__file__).resolve().parents[1].joinpath('lastos-subscriptions.py').read_text()
+        source=source.replace(self.alt.ANCHOR,self.alt.HOOK+extra+self.alt.ANCHOR)
         self.assertEqual(gaming443.patch(self.alt,source.replace(extra,'')),source)
         self.assertEqual(gaming443.patch(self.alt,source),source)
         with tempfile.TemporaryDirectory() as d:

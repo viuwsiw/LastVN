@@ -1,5 +1,5 @@
-"""LastVN DE optional Hysteria 2 Salamander and TUIC v5 listeners."""
-import fcntl
+"""Deploy Salamander and AmneziaWG 2.0 and retire older Gaming services."""
+import fcntl, base64, functools
 import hashlib
 import hmac
 import json
@@ -17,26 +17,22 @@ import uuid
 
 BASE = Path('/opt/lastvn-gaming/gaming.py')
 DIGEST = 'af895484a20c797d667f970bead991e3380550dc9691ddab4068bacdff430003'
-SCRIPT = BASE.with_name('gaming_extra.py')
-PRIMARY = 'lastvn-gaming-sync.service'
-HY, TUIC = 19461, 19462
-TITLES = ('🇩🇪 LastVN |  Gaming №1 🎮 - TRUE 1,5 Gbit/s',
-          '🇩🇪 LastVN |  Gaming №2 🎮 - TRUE 1,5 Gbit/s')
+SCRIPT = BASE.with_name('salamander.py')
+HY = 19461
+TITLE = '🇩🇪 LastVN |  Gaming SALAMANDER 🎮 - TRUE 1,5 Gbit/s'
 PACKAGE = 'sing-box-1.14.10-linux-amd64'
 URL = f'https://github.com/SagerNet/sing-box/releases/download/v1.14.10/{PACKAGE}.tar.gz'
 ARCHIVE_HASH = '735c69efe07748af75f29ab5cb6c75b233980cc8591cb8439b037e2d1d1d00ef'
 BINARY_HASH = 'ad30edb02d7341fdadc7ec9d84e4a31206a001c6a6f99347bac3c3d1a18de39a'
 BIN = Path('/usr/local/lib/lastvn-gaming')/PACKAGE
-RUN = Path('/run/lastvn-gaming-extra')
-SYNC = 'lastvn-gaming-extra-sync.service'
-EDGE = 'hysteria-lastvn-extra.service'
+RUN = Path('/run/lastvn-salamander')
+SYNC = 'lastvn-salamander-sync.service'
+EDGE = 'hysteria-lastvn-salamander.service'
 UNITS = {SYNC: f"""[Unit]
-Description=LastVN Gaming extra account sync
-After={PRIMARY}
-BindsTo={PRIMARY}
-PartOf={PRIMARY}
+Description=LastVN Gaming Salamander account sync
+After=network-online.target lastos-limits.service
 [Service]
-RuntimeDirectory=lastvn-gaming-extra
+RuntimeDirectory=lastvn-salamander
 RuntimeDirectoryMode=0700
 ExecStart=/usr/bin/python3 -IB {SCRIPT} sync
 ExecStopPost=/usr/bin/systemctl --no-block stop {EDGE}
@@ -47,9 +43,9 @@ ProtectSystem=strict
 ProtectHome=true
 NoNewPrivileges=true
 [Install]
-WantedBy={PRIMARY}
+WantedBy=multi-user.target
 """, EDGE: f"""[Unit]
-Description=LastVN Gaming Salamander and TUIC v5
+Description=LastVN Gaming Salamander
 After=network.target
 [Service]
 DynamicUser=yes
@@ -63,24 +59,21 @@ PrivateTmp=true
 NoNewPrivileges=true
 LimitNOFILE=65536
 """}
-HOOK = r'''        # LastVN Gaming extra v1
+HOOK = r'''        # LastVN Salamander v1
         if CENTRAL_DE and not split:
             try:
-                import hashlib as extra_hash
-                import time as extra_time
-                extra_path = Path('/run/lastvn-gaming-extra/links.json')
-                if 0 <= extra_time.time() - extra_path.stat().st_mtime < 30:
-                    extra_key = extra_hash.sha256((nick+'\0'+token).encode()).hexdigest()
-                    pair = json.loads(extra_path.read_bytes()).get(extra_key)
-                    if (isinstance(pair, list) and len(pair) == 2 and
-                            pair[0].startswith('hysteria2://') and pair[1].startswith('tuic://')):
-                        lines_extra = decoded_profiles(profile.strip())
-                        if lines_extra:
-                            pos = 1
-                            while pos < len(lines_extra) and lines_extra[pos].startswith('hysteria2://'):
-                                pos += 1
-                            lines_extra[pos:pos] = [x for x in pair if x not in lines_extra]
-                            profile = base64.b64encode('\n'.join(lines_extra).encode())
+                import hashlib as gaming_hash
+                import time as gaming_clock
+                gaming_path = Path('/run/lastvn-salamander/links.json')
+                if 0 <= gaming_clock.time()-gaming_path.stat().st_mtime < 30:
+                    gaming_key = gaming_hash.sha256((nick+'\0'+token).encode()).hexdigest()
+                    gaming_link = json.loads(gaming_path.read_bytes()).get(gaming_key)
+                    if (isinstance(gaming_link,list) and len(gaming_link)==2 and
+                            gaming_link[0].startswith('hysteria2://') and gaming_link[1].startswith('amneziawg://')):
+                        gaming_lines = decoded_profiles(profile.strip())
+                        if gaming_lines:
+                            gaming_lines[1:1]=[v for v in gaming_link if v not in gaming_lines]
+                            profile = base64.b64encode('\n'.join(gaming_lines).encode())
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
 '''
@@ -114,8 +107,6 @@ def build(g, base, original, secret):
     obfs = derive(secret, 'salamander')
     hy = dict(type='hysteria2',tag='hy',listen=g.IP,listen_port=HY,tls=tls,
               obfs=dict(type='salamander',password=obfs),users=[],ignore_client_bandwidth=True)
-    tu = dict(type='tuic',tag='tuic',listen=g.IP,listen_port=TUIC,tls=tls,
-              congestion_control='bbr',users=[])
     meters = {item['tag']:item for item in base['outbounds']}
     identities = {c['auth']:c['email'] for c in primary['settings']['clients']}
     links, rules, outs = {}, [], []
@@ -131,32 +122,100 @@ def build(g, base, original, secret):
         outs.append(dict(type='vless',tag=tag,server='127.0.0.1',server_port=peer['port'],
                          uuid=str(uuid.UUID(client['id'])),packet_encoding='xudp'))
         rules.append(dict(auth_user=[name], action='route',outbound=tag))
-        # Bind both credentials to this user and token, independent of the primary password.
+        # Preserve the original Salamander credential and obfuscation password.
         root = bytes.fromhex(derive(secret,key))
-        hpass, tpass = derive(root,'hy'),derive(root,'tuic')
-        uid = str(uuid.UUID(hex=derive(root,'uuid')[:32],version=4))
+        hpass = derive(root,'hy')
         hy['users'].append(dict(name=name,password=hpass))
-        tu['users'].append(dict(name=name,uuid=uid,password=tpass))
         common=f'sni={g.HOST}&alpn=h3'
-        links[key]=[
-            f'hysteria2://{hpass}@{g.IP}:{HY}/?{common}&insecure=0&obfs=salamander&obfs-password={obfs}#'+quote(TITLES[0],safe=''),
-            f'tuic://{uid}:{tpass}@{g.IP}:{TUIC}?{common}&congestion_control=bbr&udp_relay_mode=native&allow_insecure=0#'+quote(TITLES[1],safe='')]
+        links[key]=(f'hysteria2://{hpass}@{g.IP}:{HY}/?{common}&insecure=0'
+                    f'&obfs=salamander&obfs-password={obfs}#'+quote(TITLE,safe=''))
     require(links, 'NO_ELIGIBLE_ACCOUNTS')
     rules.append(dict(action='reject',method='drop'))
-    return dict(log=dict(disabled=True),inbounds=[hy,tu],outbounds=outs,route=dict(rules=rules)),links
+    return dict(log=dict(disabled=True),inbounds=[hy],outbounds=outs,route=dict(rules=rules)),links
+
+
+WG_TITLE = '🇩🇪 LastVN |  Gaming WG 2.0 🎮 - TRUE 1,5 Gbit/s'
+WG_PORT = 19463
+WG = 'hysteria-lastvn-awg.service'
+WG_BIN = BIN.with_name('lastvn-awg-v2')
+UNITS[WG] = f"""[Unit]
+Description=LastVN AmneziaWG 2.0 metered gateway
+After=network.target
+PartOf={SYNC}
+[Service]
+DynamicUser=yes
+LoadCredential=awg.json:{RUN}/awg.json
+ExecStart={WG_BIN} %d/awg.json
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+LimitNOFILE=65536
+"""
+UNITS[SYNC]=UNITS[SYNC].replace('stop '+EDGE,'stop '+EDGE+' '+WG)
+
+
+@functools.lru_cache(maxsize=2048)
+def public(key):
+    der=bytes.fromhex('302e020100300506032b656e04220420')+key
+    result=sp.check_output(['openssl','pkey','-inform','DER','-pubout','-outform','DER'],input=der,timeout=4)
+    require(len(result)==44,'PUBLIC_KEY_FAILED')
+    return result[-32:]
+
+
+def b64(key):
+    return base64.b64encode(key).decode()
+
+
+def awg(g, cfg, links, secret):
+    server=bytes.fromhex(derive(secret,'awg-server'))
+    params=dict(Jc=4,Jmin=40,Jmax=120,S1=35,S2=53,S3=19,S4=7,
+                H1='10000-999999',H2='1000000-1999999',H3='2000000-2999999',H4='3000000-3999999')
+    lines=['private_key='+server.hex(),f'listen_port={WG_PORT}']
+    lines.extend(f'{k.lower()}={v}' for k,v in params.items())
+    settings=''.join(f'{k} = {v}\n' for k,v in params.items())
+    routes={}
+    require(len(links)==len(cfg['outbounds']),'ACCOUNT_MISMATCH')
+    for key,peer in zip(links,cfg['outbounds']):
+        private=bytes.fromhex(derive(secret,'awg-peer/'+key))
+        ip='10.'+'.'.join(str(i) for i in bytes.fromhex(key[:6]))
+        ip6=f'fd76:{key[:4]}:{key[4:8]}::2'
+        require(ip not in routes and ip6 not in routes,'ADDRESS_COLLISION')
+        routes[ip]=routes[ip6]=dict(Port=str(peer['server_port']),UUID=peer['uuid'])
+        lines.extend(['public_key='+public(private).hex(),'allowed_ip='+ip+'/32','allowed_ip='+ip6+'/128'])
+        conf=(f'[Interface]\nPrivateKey = {b64(private)}\nAddress = {ip}/32, {ip6}/128\n'
+              f'DNS = 1.1.1.1, 9.9.9.9\nMTU = 1280\n{settings}\n[Peer]\n'
+              f'PublicKey = {b64(public(server))}\nEndpoint = {g.IP}:{WG_PORT}\n'
+              'AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n')
+        uri=base64.urlsafe_b64encode(conf.encode()).decode().rstrip('=')
+        links[key]=[links[key],f'amneziawg://{uri}#'+quote(WG_TITLE,safe='')]
+    return dict(UAPI='\n'.join(lines)+'\n',Routes=routes)
 
 
 def current(g):
     cfg,links=g.current()
-    return build(g,cfg,links,(g.APP/'secret').read_bytes())
+    secret=(g.APP/'secret').read_bytes()
+    sal,pairs=build(g,cfg,links,secret)
+    return sal,awg(g,sal,pairs,secret),pairs
 
 
 def patch(g, text):
-    require(g.HOOK in text and text.count(g.ANCHOR)==1, 'PRIMARY_SUBSCRIPTION_HOOK_REQUIRED')
-    if HOOK in text:
-        require(text.count(HOOK)==1,'DUPLICATE_EXTRA')
-        return text
-    require('# LastVN Gaming extra' not in text,'CUSTOM_SUBSCRIPTION_HOOK')
+    require(text.count(g.ANCHOR)==1, 'UNKNOWN_SUBSCRIPTION')
+    alt = (g.HOOK.replace('LastVN gaming v1','LastVN gaming443 v1')
+           .replace('/run/lastvn-gaming/', '/run/lastvn-gaming443/')
+           .replace('gaming_lines.insert(1,','gaming_lines.insert(2,'))
+    for block in (g.HOOK,alt,HOOK):
+        text=text.replace(block,'')
+    start=text.find('        # LastVN Gaming extra v1')
+    if start>=0:
+        end=text.index('                pass\n',start)+len('                pass\n')
+        old=text[start:end]
+        require(hashlib.sha256(old.encode()).hexdigest()==
+                '46676099cfd9d985bb6275428ba58cce5cef6cd41fe7c69bc976d55cae152b2b',
+                'CUSTOM_EXTRA_HOOK')
+        text=text[:start]+text[end:]
+    require('/run/lastvn-gaming' not in text and '/run/lastvn-salamander' not in text,
+            'CUSTOM_GAMING_HOOK')
     return text.replace(g.ANCHOR,HOOK+g.ANCHOR)
 
 
@@ -178,6 +237,38 @@ def replace_sub(g, before, after):
 def digest(path):
     with path.open('rb') as src:
         return hashlib.file_digest(src,'sha256').hexdigest()
+
+
+def build_wg(g):
+    import shutil
+    sources={
+        'go.mod':'ebd00128203831c738e199034a1d7375955176157c80c017ac9ca8c3c85ffd20',
+        'go.sum':'c60cfde128c2f6561329f2e4ba4e130b91c71b635a00e41e3b2cfd812deb1644',
+        'main.go':'537d33a94a0c6a28460a6478a663e267615a669d1e8dc6ffe2abce90e83354d2'}
+    src='https://raw.githubusercontent.com/viuwsiw/LastVN/1b6837e2313a91b3df12126a212c6a50a381a15b/core-routing/awg/'
+    marker=g.APP/'awg-v2.sha256'
+    if WG_BIN.exists():
+        require(not WG_BIN.is_symlink() and marker.is_file() and digest(WG_BIN)==marker.read_text(),'AWG_BINARY_CONFLICT')
+        return
+    require(shutil.disk_usage(g.APP).free>1800000000,'NEED_1.8GB_BUILD_SPACE')
+    print('BUILDING_AWG_2',flush=True)
+    with tempfile.TemporaryDirectory(dir=g.APP) as temp:
+        d=Path(temp)
+        def download(url,name,sha):
+            sp.run(['curl','-fsSL','--proto','=https','--proto-redir','=https','--retry','2',
+                    '--max-time','180',url,'-o',str(d/name)],check=True)
+            require(digest(d/name)==sha,'HASH_MISMATCH '+name)
+        for k,v in sources.items():
+            download(src+k,k,v)
+        download('https://go.dev/dl/go1.26.12.linux-amd64.tar.gz','go.tgz',
+                 '625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f')
+        sp.run(['tar','-xzf','go.tgz'],cwd=d,check=True)
+        env=dict(PATH='/usr/bin:/bin',HOME=temp,GOMODCACHE=str(d/'mods'),GOCACHE=str(d/'cache'),
+                 GOTOOLCHAIN='local',CGO_ENABLED='0',GOPROXY='https://proxy.golang.org',GOMAXPROCS='2')
+        sp.run([str(d/'go/bin/go'),'build','-mod=readonly','-trimpath','-buildvcs=false','-o','awg','.'],
+               cwd=d,env=env,timeout=600,check=True)
+        g.save(marker,digest(d/'awg').encode())
+        g.save(WG_BIN,(d/'awg').read_bytes(),0o755)
 
 
 def binary(g):
@@ -209,11 +300,12 @@ def listener(g):
     pid=sp.check_output(['systemctl','show','-p','MainPID','--value',EDGE],text=True,timeout=4).strip()
     if not pid.isdigit() or pid=='0':
         return False
-    for port in (HY,TUIC):
-        rows=sp.check_output(['ss','-Hlunp',f'sport = :{port}'],text=True,timeout=4)
-        if not any(f'pid={pid},' in r and f'{g.IP}:{port}' in r for r in rows.splitlines()):
-            return False
-    return True
+    rows=sp.check_output(['ss','-Hlunp',f'sport = :{HY}'],text=True,timeout=4)
+    wpid=sp.check_output(['systemctl','show','-p','MainPID','--value',WG],text=True,timeout=4).strip()
+    wrows=sp.check_output(['ss','-Hlunp',f'sport = :{WG_PORT}'],text=True,timeout=4)
+    if wpid=='0' or f'pid={wpid},' not in wrows:
+        return False
+    return any(f'pid={pid},' in r and f'{g.IP}:{HY}' in r for r in rows.splitlines())
 
 
 def validate(path):
@@ -226,13 +318,15 @@ def sync(g):
     previous=None
     while True:
         try:
-            cfg,links=current(g)
+            cfg,wg,links=current(g)
             payload=json.dumps(cfg,sort_keys=True).encode()
-            if payload!=previous or not g.active(EDGE) or not g.LINKS.exists():
+            wbody=json.dumps(wg,sort_keys=True).encode()
+            if (payload,wbody)!=previous or not g.active(EDGE) or not g.active(WG) or not g.LINKS.exists():
                 g.LINKS.unlink(missing_ok=True)
                 g.save(g.CONFIG,payload)
                 validate(g.CONFIG)
-                g.system('restart',EDGE)
+                g.save(RUN/'awg.json',wbody)
+                g.system('restart',EDGE,WG)
                 for _ in range(24):
                     time.sleep(.25)
                     if listener(g):
@@ -240,16 +334,16 @@ def sync(g):
                 else:
                     raise RuntimeError('LISTEN_FAILED')
                 g.save(g.LINKS,json.dumps(links).encode())
-                previous=payload
-                print('GAMING_EXTRA_READY',len(links),flush=True)
+                previous=(payload,wbody)
+                print('SALAMANDER_READY',len(links),flush=True)
             else:
                 os.utime(g.LINKS,None)
         except Exception as exc:
             g.LINKS.unlink(missing_ok=True)
-            if previous is not None or g.active(EDGE):
-                g.system('stop',EDGE)
+            if previous is not None or g.active(EDGE) or g.active(WG):
+                g.system('stop',EDGE,WG)
             previous=None
-            print('GAMING_EXTRA_PAUSED',str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__,flush=True)
+            print('SALAMANDER_PAUSED',str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__,flush=True)
         time.sleep(5)
 
 
@@ -258,72 +352,137 @@ def ready(g):
             and 0 <= time.time()-g.LINKS.stat().st_mtime < 30 and listener(g))
 
 
+# Pinned unit contents from the three previous releases. Never stop a foreign
+# listener just because it happens to use one of the same ports.
+OLD = {
+    'lastvn-gaming-extra-sync.service':'3d5d67ca4476c921319acea74c42740055b79f30d6267a9f364c3d46237a1417',
+    'hysteria-lastvn-extra.service':'da61ff5d3b2e4ce178f6ce15f5de522bbc5bcf8286cd36574d18fd0480f25885',
+    'lastvn-gaming443-sync.service':'89b1a4e31b1621804c3605e81f4f608a8ddadf3731a52aa9f7e13875c502997c',
+    'xray-lastvn-gaming443.service':'cf61e7272b2e55800ce743c6815716d6c1e7c77f4beae2f73d025e179c09fbbe',
+    'lastvn-gaming-sync.service':'6cb767108e728869200259a9590d4f55cdf3a9f3f6c1bbc03501a62f938e9620',
+    'xray-lastvn-gaming.service':'61f3386cc801356b58fecfe85bd9c503e98ca19025914f22aeaf3aed3a20c09d',
+}
+STATE=BASE.with_name('salamander-state.json')
+
+
+def inspect_units(g):
+    old=[]
+    for name in (*OLD,*UNITS):
+        path=g.UNIT/name
+        require(not path.is_symlink(),'UNIT_SYMLINK '+name)
+        if path.exists():
+            if name in OLD:
+                require(digest(path)==OLD[name],'CUSTOM_UNIT '+name)
+                old.append(name)
+            else:
+                require(path.read_text()==UNITS[name],'CUSTOM_UNIT '+name)
+            require(not sp.check_output(['systemctl','show','-p','DropInPaths','--value',name]).strip(),
+                    'CUSTOM_DROPIN '+name)
+        else:
+            state=sp.run(['systemctl','show','-p','LoadState','--value',name],
+                         text=True,stdout=sp.PIPE,timeout=5).stdout.strip()
+            require(state=='not-found','FOREIGN_UNIT '+name)
+    return old
+
+
+def retire(g, names):
+    for name in names:
+        if name.endswith('-sync.service'):
+            g.system('disable','--now',name)
+        else:
+            g.system('stop',name)
+    for name in names:
+        require(not g.active(name),'STILL_RUNNING '+name)
+        require(digest(g.UNIT/name)==OLD[name],'UNIT_CHANGED '+name)
+    for name in names:
+        (g.UNIT/name).unlink()
+    g.system('daemon-reload')
+
+
+def restore(g,state):
+    backup=Path(state['backup'])
+    before=(backup/g.SUB.name).read_text()
+    actual=g.SUB.read_text()
+    require(actual in (before,patch(g,before)),'SUB_CHANGED_SINCE_MIGRATION')
+    for name in state['units']:
+        require(digest(backup/name)==OLD[name],'DAMAGED_BACKUP')
+    if any((g.UNIT/u).exists() for u in UNITS):
+        if (g.UNIT/WG).exists():
+            g.system('stop',WG)
+        g.remove_units()
+    for name in state['units']:
+        g.save(g.UNIT/name,(backup/name).read_bytes(),0o644)
+    g.system('daemon-reload')
+    for name in reversed(state['enabled']):
+        g.system('enable',name)
+    for name in reversed(state['running']):
+        if name.endswith('-sync.service'):
+            g.system('start',name)
+    replace_sub(g,actual,before)
+    STATE.unlink(missing_ok=True)
+    print('PREVIOUS_GAMING_RESTORED')
+
+
 def install(g,undo):
     require(Path('/etc/lastvn-central-de').is_file(),'DE_ONLY')
     require(g.SUB.is_file() and not g.SUB.is_symlink() and g.SUB.stat().st_uid==0,'UNKNOWN_SUB')
-    before=g.SUB.read_text()
-    for name,body in UNITS.items():
-        path=g.UNIT/name
-        require(not path.is_symlink() and (not path.exists() or path.read_text()==body),'UNIT_CONFLICT')
-        if not path.exists():
-            state=sp.run(['systemctl','show','-p','LoadState','--value',name],
-                         text=True,stdout=sp.PIPE,timeout=5).stdout.strip()
-            require(state=='not-found','FOREIGN_UNIT')
+    old=inspect_units(g)
     if undo:
-        require(SCRIPT.is_file() and SCRIPT.read_bytes()==Path(__file__).read_bytes(),'UNKNOWN_INSTALL')
-        replace_sub(g,before,before.replace(HOOK,''))
-        g.remove_units()
-        marker=g.APP/'extra-binary.sha256'
-        if (BIN.is_file() and not BIN.is_symlink() and marker.is_file()
-                and marker.read_text()==BINARY_HASH and digest(BIN)==BINARY_HASH):
-            BIN.unlink()
-            marker.unlink()
-        print('GAMING_EXTRA_REMOVED')
+        require(STATE.is_file(),'NO_MIGRATION')
+        restore(g,json.loads(STATE.read_bytes()))
         return
+    before=g.SUB.read_text()
     after=patch(g,before)
     compile(after,str(g.SUB),'exec')
-    require(g.active(PRIMARY) and g.active(g.CG) and g.active('lastos-limits'),'PRIMARY_NOT_READY')
-    if all((g.UNIT/u).exists() for u in UNITS) and ready(g):
+    if not old and ready(g):
         replace_sub(g,before,after)
-        print('GAMING_EXTRA_ACTIVE')
+        print('GAMING_PAIR_ACTIVE UDP',HY,WG_PORT)
         return
-    require(not any((g.UNIT/u).exists() for u in UNITS),'ROLLBACK_EXTRA_FIRST')
-    for port in (HY,TUIC):
-        require(not sp.check_output(['ss','-Huan',f'sport = :{port}']).strip(),f'UDP_{port}_BUSY')
-    cfg,links=current(g)
-    created=binary(g)
-    touched=False
-    try:
-        with tempfile.TemporaryDirectory(dir=g.APP) as tmp:
-            test=Path(tmp)/'server.json'
-            g.save(test,json.dumps(cfg).encode())
-            validate(test)
-        backup=Path(tempfile.mkdtemp(prefix='lastvn-gaming-extra-',dir='/root'))
-        g.save(backup/g.SUB.name,before.encode(),g.SUB.stat().st_mode & 0o777)
-        print('BACKUP',backup)
-        g.save(SCRIPT,Path(__file__).read_bytes())
-        touched=True
+    require(not STATE.exists() and not any((g.UNIT/u).exists() for u in UNITS),'CHECK_PREVIOUS_MIGRATION')
+    require(g.active(g.CG) and g.active('lastos-limits'),'DE_SERVICES_NOT_READY')
+    cfg,wg,links=current(g)
+    require(not sp.check_output(['ss','-Huan',f'sport = :{WG_PORT}']).strip(),'AWG_PORT_BUSY')
+    binary(g)
+    build_wg(g)
+    with tempfile.TemporaryDirectory(dir=g.APP) as tmp:
+        test=Path(tmp)/'server.json'
+        g.save(test,json.dumps(cfg).encode())
+        validate(test)
         for unit,body in UNITS.items():
-            g.save(g.UNIT/unit,body.encode(),0o644)
+            (Path(tmp)/unit).write_text(body)
+        sp.run(['systemd-analyze','verify',*(str(Path(tmp)/u) for u in UNITS)],check=True,timeout=30)
+    backup=Path(tempfile.mkdtemp(prefix='lastvn-before-salamander-',dir='/root'))
+    g.save(backup/g.SUB.name,before.encode())
+    for name in old:
+        g.save(backup/name,(g.UNIT/name).read_bytes())
+    state=dict(backup=str(backup),units=old,running=[u for u in old if g.active(u)],
+               enabled=[u for u in old if u.endswith('-sync.service') and
+                        sp.run(['systemctl','is-enabled','--quiet',u],timeout=5).returncode==0])
+    print('BACKUP',backup,flush=True)
+    g.save(SCRIPT,Path(__file__).read_bytes())
+    g.save(STATE,json.dumps(state).encode())
+    try:
+        # Only the previous two-protocol service shares UDP/19461.
+        shared=[u for u in old if '-extra' in u]
+        retire(g,shared)
+        require(not sp.check_output(['ss','-Huan',f'sport = :{HY}']).strip(),'UDP_19461_BUSY')
+        for name,body in UNITS.items():
+            g.save(g.UNIT/name,body.encode(),0o644)
         g.system('daemon-reload')
-        sp.run(['systemd-analyze','verify',*(str(g.UNIT/unit) for unit in UNITS)],check=True,timeout=30)
         g.system('enable','--now',SYNC)
         for _ in range(60):
             time.sleep(.3)
             if ready(g):
                 break
         else:
-            sp.run(['journalctl','-u',SYNC,'-n','6','--no-pager'])
-            raise RuntimeError('GAMING_EXTRA_START_FAILED')
+            raise RuntimeError('SALAMANDER_START_FAILED')
         replace_sub(g,before,after)
+        retire(g,[u for u in old if u not in shared])
+        require(ready(g) and g.active(g.CG) and g.SUB.read_text()==after,'MIGRATION_INCOMPLETE')
     except BaseException:
-        if touched:
-            g.remove_units()
-        if created:
-            BIN.unlink(missing_ok=True)
-            (g.APP/'extra-binary.sha256').unlink(missing_ok=True)
+        restore(g,state)
         raise
-    print('GAMING_EXTRA_ACTIVE UDP',HY,TUIC,'accounts',len(links))
+    print('GAMING_PAIR_ACTIVE UDP',HY,WG_PORT,'accounts',len(links))
 
 
 if __name__=='__main__':
@@ -336,4 +495,4 @@ if __name__=='__main__':
             fcntl.flock(lock,fcntl.LOCK_EX)
             install(gaming,sys.argv[1]=='rollback')
     else:
-        sys.exit('gaming_extra.py apply|rollback')
+        sys.exit('salamander.py apply|rollback')
