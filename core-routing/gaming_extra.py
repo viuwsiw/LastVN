@@ -106,7 +106,7 @@ def build(g, base, original, secret):
     tls = dict(enabled=True, alpn=['h3'], certificate=cert['certificate'],key=cert['key'])
     obfs = derive(secret, 'salamander')
     hy = dict(type='hysteria2',tag='hy',listen=g.IP,listen_port=HY,tls=tls,
-              obfs=dict(type='salamander',password=obfs),users=[],ignore_client_bandwidth=True)
+              obfs=dict(type='salamander',password=obfs),users=[],ignore_client_bandwidth=True,bbr_profile="aggressive")
     meters = {item['tag']:item for item in base['outbounds']}
     identities = {c['auth']:c['email'] for c in primary['settings']['clients']}
     links, rules, outs = {}, [], []
@@ -239,16 +239,16 @@ def digest(path):
         return hashlib.file_digest(src,'sha256').hexdigest()
 
 
-def build_wg(g):
+def build_wg(g,output=WG_BIN):
     import shutil
     sources={
         'go.mod':'ebd00128203831c738e199034a1d7375955176157c80c017ac9ca8c3c85ffd20',
         'go.sum':'c60cfde128c2f6561329f2e4ba4e130b91c71b635a00e41e3b2cfd812deb1644',
-        'main.go':'537d33a94a0c6a28460a6478a663e267615a669d1e8dc6ffe2abce90e83354d2'}
-    src='https://raw.githubusercontent.com/viuwsiw/LastVN/1b6837e2313a91b3df12126a212c6a50a381a15b/core-routing/awg/'
+        'main.go':'5c74f446f1c201508dbbd4f93f451247e25da2b7a59732c1d65c979745025156'}
+    src='https://raw.githubusercontent.com/viuwsiw/LastVN/520605b662365f0f5640d6aa704be6a789236306/core-routing/awg/'
     marker=g.APP/'awg-v2.sha256'
-    if WG_BIN.exists():
-        require(not WG_BIN.is_symlink() and marker.is_file() and digest(WG_BIN)==marker.read_text(),'AWG_BINARY_CONFLICT')
+    if output.exists():
+        require(not output.is_symlink() and marker.is_file() and digest(output)==marker.read_text(),'AWG_BINARY_CONFLICT')
         return
     require(shutil.disk_usage(g.APP).free>1800000000,'NEED_1.8GB_BUILD_SPACE')
     print('BUILDING_AWG_2',flush=True)
@@ -268,7 +268,7 @@ def build_wg(g):
         sp.run([str(d/'go/bin/go'),'build','-mod=readonly','-trimpath','-buildvcs=false','-o','awg','.'],
                cwd=d,env=env,timeout=600,check=True)
         g.save(marker,digest(d/'awg').encode())
-        g.save(WG_BIN,(d/'awg').read_bytes(),0o755)
+        g.save(output,(d/'awg').read_bytes(),0o755)
 
 
 def binary(g):
@@ -485,11 +485,70 @@ def install(g,undo):
     print('GAMING_PAIR_ACTIVE UDP',HY,WG_PORT,'accounts',len(links))
 
 
+def speed(g,undo):
+    from types import SimpleNamespace
+    original='2e56e742608c18d479d0c4225e4d94db43d1e08c0282e1d7ac41cbe0c4968e87'
+    backup=g.APP/'before-speed'
+    marker=g.APP/'awg-v2.sha256'
+    new=Path(__file__).read_bytes()
+    require(not SCRIPT.is_symlink() and not WG_BIN.is_symlink(),'CUSTOM_PATH')
+    require(all((g.UNIT/u).read_text()==body for u,body in UNITS.items()),'CUSTOM_UNITS')
+    if not undo and SCRIPT.read_bytes()==new and ready(g):
+        print('GAMING_SPEED_ACTIVE')
+        return
+    if undo:
+        require(digest(backup/'script')==original and digest(backup/'awg')==(backup/'hash').read_text(),'BAD_BACKUP')
+        require(SCRIPT.read_bytes()==new or digest(SCRIPT)==original,'CUSTOM_SCRIPT')
+        target=(backup/'script').read_bytes()
+        executable=(backup/'awg').read_bytes()
+    else:
+        require(digest(SCRIPT)==original and digest(WG_BIN)==marker.read_text(),'CUSTOM_BUILD')
+        require(ready(g),'GAMING_NOT_ACTIVE')
+        with tempfile.TemporaryDirectory(dir=g.APP) as temp:
+            d=Path(temp)
+            cfg,_,_=current(g)
+            g.save(d/'server.json',json.dumps(cfg).encode())
+            validate(d/'server.json')
+            build_wg(SimpleNamespace(APP=d,save=g.save),d/'awg-fast')
+            executable=(d/'awg-fast').read_bytes()
+        target=new
+    with open('/run/lock/lastos-admin.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        old=SCRIPT.read_bytes()
+        prior=WG_BIN.read_bytes()
+        if not undo:
+            require(hashlib.sha256(old).hexdigest()==original and digest(WG_BIN)==marker.read_text() and ready(g),'STATE_CHANGED')
+            backup.mkdir(exist_ok=True,mode=0o700)
+            g.save(backup/'script',old)
+            g.save(backup/'awg',prior)
+            g.save(backup/'hash',marker.read_bytes())
+        def activate(script,binary):
+            g.system('stop',SYNC)
+            g.system('stop',EDGE,WG)
+            g.save(WG_BIN,binary,0o755)
+            g.save(marker,hashlib.sha256(binary).hexdigest().encode())
+            g.save(SCRIPT,script)
+            g.system('start',SYNC)
+            for _ in range(60):
+                time.sleep(.3)
+                if ready(g):
+                    return
+            raise RuntimeError('START_FAILED')
+        try:
+            activate(target,executable)
+        except BaseException:
+            activate(old,prior)
+            raise
+        print('GAMING_SPEED_RESTORED' if undo else 'GAMING_SPEED_ACTIVE')
+
+
 if __name__=='__main__':
     require(os.geteuid()==0,'ROOT_REQUIRED')
     gaming=variant()
     if sys.argv[1:]==['sync']:
         sync(gaming)
+    elif sys.argv[1:] in (['speed'],['restore-speed']):
+        speed(gaming,sys.argv[1]=='restore-speed')
     elif sys.argv[1:] in (['apply'],['rollback']):
         with open('/run/lock/lastos-admin.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
