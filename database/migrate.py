@@ -188,7 +188,7 @@ def refresh():
     print('PG_SHADOW_VERIFIED' if data==latest else 'PG_STATIC_VERIFIED TRAFFIC_ADVANCED')
 
 
-def pg_read():
+def pg_read(candidate=False):
     docker = ['docker','--host','unix:///var/run/docker.sock']
     def cmd(*opts, query=None):
         return sp.run(docker+list(opts), input=query, text=True, capture_output=True,
@@ -197,13 +197,25 @@ def pg_read():
                      '--filter','label=com.docker.compose.service=db','-q').split()
     if not re.fullmatch('[a-f0-9]{12,64}', container):
         raise ValueError()
+    psql=('exec','-i','-u','postgres',container,'psql','-XqAt','-v','ON_ERROR_STOP=1','-U','postgres','-d')
+    db='lastvn'
+    if candidate:
+        info=json.loads(cmd('inspect','--format','{{json .Mounts}}',container))
+        print('PG_NETWORK',cmd('inspect','--format','{{.HostConfig.NetworkMode}}',container).strip(),'socket_mount',
+              any(m['Destination'] in ('/run/postgresql','/var/run/postgresql') for m in info))
+        names=cmd(*psql,'lastvn',query="""BEGIN READ ONLY;
+            SELECT datname FROM pg_database WHERE datname ~ '^lastvn_stage_[0-9a-f]{12}$';
+            ROLLBACK;""").splitlines()
+        if len(names)!=1 or not re.fullmatch('lastvn_stage_[0-9a-f]{12}',names[0]):
+            sys.exit('STOP_STAGE_COUNT '+str(len(names)))
+        db=names[0]
+        print('CANDIDATE',db)
     statements = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
                   "SET LOCAL statement_timeout = '4s'", "SET LOCAL lock_timeout = '1s'"]
     for table, fields in TABLES.items():
         fields = fields.replace('salt,pw',"encode(salt,'hex'),encode(pw,'hex')")
         statements.append(f"SELECT json_build_array('{table}',{fields}) FROM lastvn.{table}")
-    result = cmd('exec','-i','-u','postgres',container,'psql','-XqAt','-v','ON_ERROR_STOP=1',
-                 '-U','postgres','-d','lastvn',query=';\n'.join(statements)+';\nROLLBACK;\n')
+    result = cmd(*psql,db,query=';\n'.join(statements)+';\nROLLBACK;\n')
     rows = {k:[] for k in TABLES}
     for line in result.splitlines():
         table,*values=json.loads(line)
@@ -295,13 +307,48 @@ def audit():
         print(name,port,p.get('mbps','?'),quantum,*('/'.join(map(str,pair)) for pair in zip(*stats)))
 
 
+def preflight():
+    """Only inspect the unique staging database. Never fall back to lastvn."""
+    import hashlib
+    import importlib.util
+    import sqlite3 as sqlite
+    print('HOST',sys.version.split()[0], 'SQLite',sqlite.sqlite_version,
+          'drivers',','.join(n for n in ('psycopg','psycopg2','pg8000')
+                             if importlib.util.find_spec(n)) or 'none')
+    for unit in ('lastvn-portal','lastvn-data','lastvn-manager','lastos-limits','lastvn-subscription'):
+        result=sp.run(['systemctl','show',unit,'-p','ActiveState,User,DynamicUser,PrivateNetwork'],
+                      capture_output=True,text=True,timeout=5)
+        info=dict(row.split('=',1) for row in result.stdout.splitlines() if '=' in row)
+        print(unit,info.get('ActiveState','unknown'),info.get('User') or 'default',
+              'dynamic',info.get('DynamicUser','?'),'private_net',info.get('PrivateNetwork','?'))
+    scripts=[Path('/usr/local/sbin')/n for n in ('lastos-limits','lastos-subscriptions')]
+    scripts.extend(Path('/opt/lastvn-portal')/n for n in (
+        'portal.py','sync.py','telegram_bot.py','vpn_sessions.py','manager_service.py'))
+    for path in scripts:
+        if path.is_file():
+            body=path.read_bytes()
+            print(path.name,hashlib.sha256(body).hexdigest()[:16],
+                  'sqlite_refs',body.count(b'sqlite3'),'pg_refs',body.count(b'psycopg'))
+        else:
+            print(path.name,'missing')
+    before=snapshot(Path('/'))
+    pg=pg_read(candidate=True)
+    after=snapshot(Path('/'))
+    print('STAGE_CHECK',compare_pg(before,pg,after))
+    print('STAGE_ROWS',*(k+'='+str(len(v)) for k,v in pg.items()))
+    print('LIVE_ROWS',*(k+'='+str(len(v)) for k,v in after.items()))
+    print('READ_ONLY_DONE')
+
+
 def main():
     if os.geteuid() or not Path('/etc/lastvn-central-de').is_file():
         sys.exit('DE_ROOT_REQUIRED')
-    if sys.argv[1:] not in (['check'],['import'],['refresh'],['audit']):
-        sys.exit('check | import | refresh | audit')
+    if sys.argv[1:] not in (['check'],['import'],['refresh'],['audit'],['preflight']):
+        sys.exit('check | import | refresh | audit | preflight')
     if sp.run(['systemctl','is-active','--quiet','lastvn-poll.service']).returncode==0:
         sys.exit('SEPARATE_AUTH_SCHEMA')
+    if sys.argv[1]=='preflight':
+        return preflight()
     if sys.argv[1]=='audit':
         return audit()
     if sys.argv[1] in ('import','refresh'):

@@ -29,6 +29,9 @@ def run():
             sp.run(m.compose('up','-d','--wait',project=project),check=True)
             m.sql(m.transaction(m.snapshot(folder)),project)
             candidate=s.stage(folder,project)
+            m.PROJECT=project
+            assert m.pg_read(candidate=True)==m.snapshot(folder)
+            assert m.pg_read()==m.snapshot(folder)
             def q(sql):
                 return m.sql(sql,project,candidate)
             assert q('INSERT INTO portal.portal_visits(ts) VALUES(33) RETURNING id')=='15'
