@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 try:
     from lastvn_aeza_split import split_profile
@@ -144,7 +144,7 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
 <a href="{escape(route, quote=True)}?format=hysteria">Скачать Hysteria для Xray</a></section>"""
     if CENTRAL_DE and EXTERNAL.is_file():
         transports += '<section class="profiles"><h2>Дополнительные профили</h2><ul>' + "".join(
-            f"<li>{label}</li>" for label in EXTERNAL_LABELS) + "</ul></section>"
+            f"<li>{escape(unquote(line.partition('#')[2]))}</li>" for line in EXTERNAL.read_text().splitlines() if "#" in line) + "</ul></section>"
     content = f"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -873,13 +873,16 @@ def external_link(raw, index):
 def install_external(*, rename=False):
     if not CENTRAL_DE or not Path("/root/lastvn-de.done").exists():
         raise ValueError("Run on central DE only")
+    existing = EXTERNAL.read_text().splitlines() if EXTERNAL.is_file() else []
+    if existing and (len(existing)<2 or not existing[0].startswith("vless://") or not existing[1].startswith("trojan://")):
+        raise ValueError("Unexpected external profile order")
     if rename:
-        raw = EXTERNAL.read_text().splitlines()
+        raw = existing[:2]
         if len(raw) != len(EXTERNAL_LABELS):
             raise ValueError("Expected two external profiles")
     else:
         raw = [getpass.getpass(prompt) for prompt in ("VLESS: ", "Trojan: ")]
-    links = [external_link(value, i) for i, value in enumerate(raw)]
+    links = [external_link(value, i) for i, value in enumerate(raw)] + existing[2:]
     target = Path("/usr/local/sbin/lastos-subscriptions")
     old = target.read_text()
     previous = EXTERNAL.read_text() if EXTERNAL.exists() else None
@@ -897,7 +900,7 @@ def install_external(*, rename=False):
                 conn.request("GET", "/sub/" + token, headers={"Accept": "text/plain"})
                 response = conn.getresponse()
                 rows = [s for s in response.read().decode().splitlines() if s and not s.startswith("#")]
-                if response.status != 200 or rows[-2:] != links or (DE_ONLY and len(rows) != 7):
+                if response.status != 200 or rows[-len(links):] != links or (DE_ONLY and len(rows) != 5 + len(links)):
                     raise ValueError("DE profile verification failed")
             finally:
                 conn.close()

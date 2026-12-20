@@ -1,4 +1,4 @@
-"""Rotate only the two shared DE subscription entries, without restarting services."""
+"""Manage shared DE subscription entries, without restarting services."""
 
 import fcntl
 import getpass
@@ -9,7 +9,8 @@ import re
 import socket
 import sys
 import tempfile
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+from ipaddress import IPv4Address
 import uuid
 import warnings
 
@@ -57,6 +58,66 @@ def profile(raw, idx):
     return value + "#" + quote(f"LastVN | 🏳️ RU обход {idx + 1}", safe="")
 
 
+LABELS = ("LastVN | Польша обход 1", "LastVN | Нидерланды обход", "LastVN | Польша обход 2")
+
+
+def europe(raw):
+    links = []
+    identities = set()
+    hosts = set()
+    values = raw.strip().replace(r"\://", "://").split()
+    if len(values) != 3:
+        raise ValueError
+    for value, label, port in zip(values, LABELS, (6443, 8443, 8443)):
+        body = value.partition("#")[0]
+        if not re.fullmatch(r"[!-~]{1,2048}", body):
+            raise ValueError
+        url = urlsplit(body)
+        if (url.scheme != "vless" or url.path or not url.username
+                or str(uuid.UUID(url.username)) != url.username
+                or not IPv4Address(url.hostname).is_global
+                or url.netloc != f"{url.username}@{url.hostname}:{port}"):
+            raise ValueError
+        query = parse_qs(url.query, strict_parsing=True, keep_blank_values=True)
+        if any(len(v) != 1 for v in query.values()):
+            raise ValueError
+        for key, pattern in (("sni", r"[a-z0-9.-]{1,253}"), ("pbk", r"[a-zA-Z0-9_-]{43}"), ("sid", r"[a-f0-9]{16}")):
+            if not re.fullmatch(pattern, query.pop(key, [""])[0]):
+                raise ValueError
+        expected = dict(flow=["xtls-rprx-vision"], type=["tcp"], security=["reality"], fp=["firefox"])
+        if label == LABELS[1]:
+            expected["spx"] = ["/"]
+        if query != expected:
+            raise ValueError
+        hosts.add(url.hostname)
+        identities.add(url.username)
+        links.append(body + "#" + quote(label, safe=""))
+    if len(identities) != 1 or len(hosts) != 3:
+        raise ValueError
+    return links
+
+
+def merge(prior, links):
+    if len(links) == 2:
+        if len(prior) < 2:
+            raise ValueError
+        if len(prior) > 2:
+            for i, line in enumerate(prior[:2]):
+                if urlsplit(line).hostname != EXPECTED[i][1]:
+                    raise ValueError
+        return links + prior[2:]
+    if len(links) != 3:
+        raise ValueError
+    keep = []
+    for line in prior:
+        if unquote(line.partition("#")[2]) in LABELS:
+            continue
+        if any(line.partition("#")[0] == new.partition("#")[0] for new in links):
+            continue
+        keep.append(line)
+    return keep + links
+
+
 def fetch(token):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(6)
@@ -88,9 +149,11 @@ def replace(data):
 
 
 def rotate(links, tokens):
-    old = TARGET.read_bytes()
+    existed = TARGET.exists()
+    old = TARGET.read_bytes() if existed else b""
     prior = old.decode().splitlines()
-    if len(prior) != 2 or not tokens:
+    links = merge(prior, links)
+    if not tokens:
         raise ValueError
     active = []
     for token in tokens:
@@ -99,7 +162,7 @@ def rotate(links, tokens):
         rows = fetch(token)
         if rows is None:
             continue
-        if rows[-2:] != prior:
+        if prior and rows[-len(prior):] != prior:
             raise ValueError
         active.append(token)
     if not active:
@@ -114,11 +177,14 @@ def rotate(links, tokens):
     try:
         replace(("\n".join(links) + "\n").encode())
         for token in active:
-            if fetch(token)[-2:] != links:
+            if fetch(token)[-len(links):] != links:
                 raise RuntimeError
         return len(active)
     except BaseException:
-        replace(old)
+        if existed:
+            replace(old)
+        else:
+            TARGET.unlink(missing_ok=True)
         print("ROLLBACK_FILE_OK")
         raise
 
@@ -130,16 +196,18 @@ def main():
         os.geteuid()
         or not Path("/etc/lastvn-central-de").is_file()
         or TARGET.is_symlink()
-        or not TARGET.is_file()
-        or TARGET.stat().st_uid
+        or (TARGET.exists() and (not TARGET.is_file() or TARGET.stat().st_uid))
     ):
         raise ValueError
     with open("/run/lock/lastos-admin.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        links = [
-            profile(getpass.getpass(prompt), i)
-            for i, prompt in enumerate(("VLESS: ", "Trojan: "))
-        ]
+        if sys.argv[1:] == ["--eu"]:
+            links = europe(getpass.getpass("PL1 NL PL2 (hidden): "))
+        elif not sys.argv[1:]:
+            links = [profile(getpass.getpass(prompt), i)
+                     for i, prompt in enumerate(("VLESS: ", "Trojan: "))]
+        else:
+            raise ValueError
         tokens = [
             row.split()[1] for row in TOKENS.read_text().splitlines() if row.strip()
         ]
