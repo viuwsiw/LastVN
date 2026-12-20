@@ -188,13 +188,122 @@ def refresh():
     print('PG_SHADOW_VERIFIED' if data==latest else 'PG_STATIC_VERIFIED TRAFFIC_ADVANCED')
 
 
+def pg_read():
+    docker = ['docker','--host','unix:///var/run/docker.sock']
+    def cmd(*opts, query=None):
+        return sp.run(docker+list(opts), input=query, text=True, capture_output=True,
+                      check=True, timeout=12).stdout
+    container, = cmd('ps','--filter','label=com.docker.compose.project='+PROJECT,
+                     '--filter','label=com.docker.compose.service=db','-q').split()
+    if not re.fullmatch('[a-f0-9]{12,64}', container):
+        raise ValueError()
+    statements = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+                  "SET LOCAL statement_timeout = '4s'", "SET LOCAL lock_timeout = '1s'"]
+    for table, fields in TABLES.items():
+        fields = fields.replace('salt,pw',"encode(salt,'hex'),encode(pw,'hex')")
+        statements.append(f"SELECT json_build_array('{table}',{fields}) FROM lastvn.{table}")
+    result = cmd('exec','-i','-u','postgres',container,'psql','-XqAt','-v','ON_ERROR_STOP=1',
+                 '-U','postgres','-d','lastvn',query=';\n'.join(statements)+';\nROLLBACK;\n')
+    rows = {k:[] for k in TABLES}
+    for line in result.splitlines():
+        table,*values=json.loads(line)
+        rows[table].append(values)
+    for values in rows.values():
+        values.sort(key=lambda r:r[0])
+    return rows
+
+
+def compare_pg(before, pg, after):
+    if changes(before,after):
+        return 'PG_SOURCE_CHANGED_RETRY'
+    mismatch=[k for k in TABLES if k!='traffic' and pg[k]!=after[k]]
+    if mismatch:
+        return 'PG_STATIC_DIFF '+','.join(mismatch)
+    if pg['traffic']==after['traffic']:
+        return 'PG_SHADOW_MATCH'
+    return ('PG_STATIC_MATCH TRAFFIC_DIVERGED' if changes(pg,after)
+            else 'PG_STATIC_MATCH TRAFFIC_BEHIND')
+
+
+def classes():
+    rows=json.loads(sp.check_output(['tc','-s','-d','-j','class','show','dev','lo'],
+                                    timeout=4,stderr=sp.DEVNULL))
+    return {r['handle']:{**r,**r.get('options',{}),**r.get('stats',{})}
+            for r in rows if r.get('handle','').startswith('ab00:')}
+
+
+def direction(a,b,seconds):
+    if not a or not b or 'bytes' not in a or 'bytes' not in b or b['bytes']<a['bytes']:
+        return '?','?','?'
+    rate=round((b['bytes']-a['bytes'])/seconds/125000,1)
+    ceil=round(b['ceil']/125000,1) if isinstance(b.get('ceil'),(int,float)) else '?'
+    drops=b['drops']-a['drops'] if 'drops' in a and 'drops' in b else '?'
+    return rate,ceil,drops
+
+
+def audit():
+    import time
+    for unit in ('lastvn-hq','lastos-limits','lastvn-data','lastvn-portal','lastvn-subscription'):
+        status=sp.run(['systemctl','is-active',unit],capture_output=True,text=True,timeout=4)
+        files=set()
+        try:
+            pid=int(sp.check_output(['systemctl','show','-p','MainPID','--value',unit],timeout=3))
+            for fd in Path(f'/proc/{pid}/fd').iterdir():
+                try:
+                    path=os.readlink(fd)
+                    if path in ('/var/lib/lastvn-portal/accounts.db','/var/lib/lastos-limits/usage.db'):
+                        files.add(Path(path).name)
+                except OSError:
+                    pass
+        except (ValueError,OSError,sp.SubprocessError):
+            pass
+        print(unit,status.stdout.strip() or 'unknown',*('SQLITE_OPEN='+name for name in sorted(files)))
+    try:
+        before=snapshot(Path('/'))
+        pg=pg_read()
+        after=snapshot(Path('/'))
+        print(compare_pg(before,pg,after),'accounts',len(pg['accounts']),'limits',len(pg['limits']))
+    except Exception as e:
+        print('PG_UNVERIFIED',type(e).__name__)
+    path=Path('/etc/lastos-limits.json')
+    limits=json.loads(path.read_bytes(),object_pairs_hook=unique)
+    try:
+        policy=json.loads(Path('/etc/lastvn-hq.json').read_bytes())
+        print('HQ pool/PIR Mbps',policy['pool'],policy['pir'])
+    except Exception:
+        print('HQ_POLICY_UNKNOWN')
+    print('QOS 10s ...',flush=True)
+    first=classes()
+    start=time.monotonic()
+    time.sleep(10)
+    last=classes()
+    elapsed=time.monotonic()-start
+    if limits!=json.loads(path.read_bytes()):
+        print('LIMITS_CHANGED_RETRY')
+        return
+    print('user port cap_Mbps quantum_D/U avg_D/U_Mbps ceil_D/U_Mbps drops_D/U')
+    for name,p in sorted(limits.items()):
+        if not re.fullmatch('[A-Za-z0-9_.-]{1,64}',name):
+            continue
+        port=p.get('port')
+        if p.get('blocked') or type(port)!=int or not 16100<=port<17100:
+            print(name,'BLOCKED' if p.get('blocked') else 'UNKNOWN_PORT')
+            continue
+        keys=[f'ab00:{0x100+2*(port-16100)+d:x}' for d in (1,0)]
+        stats=[direction(first.get(k),last.get(k),elapsed) for k in keys]
+        quantum='/'.join(str(last.get(k,{}).get('quantum','?')) for k in keys)
+        print(name,port,p.get('mbps','?'),quantum,*('/'.join(map(str,pair)) for pair in zip(*stats)))
+
+
 def main():
     if os.geteuid() or not Path('/etc/lastvn-central-de').is_file():
         sys.exit('DE_ROOT_REQUIRED')
-    if sys.argv[1:] not in (['check'],['import'],['refresh']):
-        sys.exit('check | import | refresh')
+    if sys.argv[1:] not in (['check'],['import'],['refresh'],['audit']):
+        sys.exit('check | import | refresh | audit')
     if sp.run(['systemctl','is-active','--quiet','lastvn-poll.service']).returncode==0:
         sys.exit('SEPARATE_AUTH_SCHEMA')
+    if sys.argv[1]=='audit':
+        return audit()
     if sys.argv[1] in ('import','refresh'):
         if not Path('/var/run/docker.sock').is_socket():
             sys.exit('LOCAL_DOCKER_REQUIRED')
