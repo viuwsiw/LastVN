@@ -126,8 +126,7 @@ def leaf(port, down):
 def account_htb(cfg, parent, minor, rate, ceil, op):
     # Demand scheduling by HTB. Only backlogged leaves borrow, with
     # twice the deficit quantum for the preferred account in both directions.
-    port = cfg.get('_preferred_port')
-    preferred = port is not None and minor in (leaf(port,0),leaf(port,1))
+    preferred = any(minor in (leaf(p, 0), leaf(p, 1)) for p in cfg.get('_preferred_ports', ()))
     htb(parent, minor, rate, ceil, op, 131072 if preferred else 65536)
 
 
@@ -182,10 +181,11 @@ def plan():
     if excluded and tuple(excluded) != getattr(plan, 'reported', ()):
         print('HQ_WARNING legacy XHTTP outside account QoS, ports:', *sorted(excluded), flush=True)
     plan.reported = tuple(excluded)
-    cfg.pop('_preferred_port',None)
-    owner = limits.get('mama_test', {})
-    if not owner.get('blocked') and owner.get('port') in ports:
-        cfg['_preferred_port'] = owner['port']
+    cfg.pop('_preferred_port', None)
+    cfg['_preferred_ports'] = tuple(
+        limits[name]['port'] for name in ('mama_test', 'notebook_anton')
+        if name in limits and not limits[name].get('blocked') and limits[name].get('port') in ports
+    )
     # Validate the configured policy before deriving the runtime floor.
     # HTB needs a positive rate. An empty leaf consumes no service.
     validate(cfg, [])
