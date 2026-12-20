@@ -87,6 +87,45 @@ def push(limits):
     runpy.run_path(METER)['push_settings'](limits)
 
 
+def network_groups():
+    # Resolve actual service cgroups, including units placed in nested slices.
+    root=CG.parent
+    units=sp.check_output(['systemctl','list-units','--type=service','--state=running',
+                           '--no-legend','--plain','--no-pager','xray-*.service'],text=True,timeout=5)
+    names={n+'.service' for n in NET}
+    names.update(line.split()[0] for line in units.splitlines() if line.strip())
+    groups={}
+    for name in sorted(names):
+        call=sp.run(['systemctl','show','-p','ControlGroup','--value',name],
+                    capture_output=True,text=True,timeout=4)
+        rel=Path(call.stdout.strip().lstrip('/'))
+        if call.returncode or rel.name!=name or '..' in rel.parts:
+            require(name not in ('xray.service','lastos-limits.service'),'NO_CGROUP '+name)
+            continue
+        folder=root/rel
+        path=folder/'cpuset.cpus'
+        require(path.is_file(),'CPUSET_MISSING '+name)
+        original=path.read_text().strip()
+        effective=(folder/'cpuset.cpus.effective').read_text().strip()
+        parent=(folder.parent/'cpuset.cpus.effective').read_text().strip()
+        print('CPU',name,'configured',original or 'inherit','effective',effective,'parent',parent,flush=True)
+        require(parent=='0-4','PARENT_CPU_LIMIT '+str(rel)+' '+parent)
+        if effective=='0-4':
+            continue
+        require(original and effective==original,'CPUSET_CONFLICT '+str(rel))
+        groups[str(rel)]=[folder.stat().st_ino,original]
+    return groups
+
+
+def expand(groups):
+    for name,(ino,original) in groups.items():
+        folder=CG.parent/name
+        path=folder/'cpuset.cpus'
+        require(folder.stat().st_ino==ino and path.read_text().strip()==original,'SERVICE_CHANGED '+name)
+        path.write_text('0-4\n')
+        require((folder/'cpuset.cpus.effective').read_text().strip()=='0-4','CPUSET_FAILED '+name)
+
+
 def begin():
     require(not STATE.exists(),'RESTORE_PENDING')
     require(Path('/sys/devices/system/cpu/online').read_text().strip()=='0-4','FIVE_VCPU_REQUIRED')
@@ -104,25 +143,14 @@ def begin():
     changes=layout(cfg,ports,h['leaf'])
     before=classes()
     require(all(matches(before.get(m,{}),old) for _,m,old,_,_ in changes),'CUSTOM_HTB')
-    groups={}
-    for folder in CG.glob('*.service'):
-        if folder.stem not in NET and not folder.stem.startswith('xray-'):
-            continue
-        path=folder/'cpuset.cpus'
-        if path.exists() and path.read_text().strip()=='0-2,4':
-            groups[folder.name]=folder.stat().st_ino
-    require('lastos-limits.service' in groups and 'xray.service' in groups,'CUSTOM_CPUSET')
+    groups=network_groups()
     require(data(LIMITS)==limits and data(POLICY)==policy,'CONFIG_CHANGED')
     state=dict(groups=groups,changes=changes,port=owner['port'],cap=owner.get('mbps',0))
     tmp=STATE.with_suffix('.tmp')
     tmp.write_text(json.dumps(state))
     tmp.replace(STATE)
     system('freeze',SPLIT)
-    for name,ino in groups.items():
-        folder=CG/name
-        require(folder.stat().st_ino==ino,'SERVICE_CHANGED')
-        (folder/'cpuset.cpus').write_text('0-4\n')
-        require((folder/'cpuset.cpus.effective').read_text().strip()=='0-4','CPUSET_FAILED')
+    expand(groups)
     for parent,m,_,new,q in changes:
         h['htb'](parent,m,*new,'change',q)
     after=classes()
@@ -143,12 +171,17 @@ def restore():
             fn(*args)
         except Exception as exc:
             errors.append(type(exc).__name__)
-    for name,ino in state['groups'].items():
+    for name,previous in state['groups'].items():
         def reset():
-            folder=CG/name
+            if isinstance(previous,int):
+                folder,ino,original=CG/name,previous,'0-2,4'
+            else:
+                folder=CG.parent/name
+                ino,original=previous
             path=folder/'cpuset.cpus'
             if path.exists() and folder.stat().st_ino==ino and path.read_text().strip()=='0-4':
-                path.write_text('0-2,4\n')
+                path.write_text(original+'\n')
+                require(path.read_text().strip()==original,'CPU_RESTORE_FAILED '+name)
         attempt(reset)
     attempt(system,'thaw',SPLIT)
     if state['cap']:
@@ -225,8 +258,8 @@ def main():
             try:
                 system('start',UNIT.name)
             except sp.CalledProcessError:
-                sp.run(['journalctl','-u',UNIT.name,'-n','16','--no-pager'])
-                raise
+                sp.run(['journalctl','-u',UNIT.name,'-n','38','--no-pager','-o','cat'])
+                sys.exit('TRIAL_START_FAILED')
             print('MAMA_TRIAL_ACTIVE 900s 15000Mbps NET_CPU_0-4')
     else:
         sys.exit('Use start')
