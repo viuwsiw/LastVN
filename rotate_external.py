@@ -55,28 +55,29 @@ def profile(raw, idx):
         2 if idx == 0 else 0
     ):
         raise ValueError
-    return value + "#" + quote(f"LastVN | 🏳️ RU обход {idx + 1}", safe="")
+    return value + "#" + quote(RU_LABELS[idx], safe="")
 
 
-OLD_LABELS = ("LastVN | Польша обход 1", "LastVN | Нидерланды обход", "LastVN | Польша обход 2")
-
-
-LABELS = ("LastVN | 🇵🇱 Польша обход 1", "LastVN | 🇳🇱 Нидерланды обход", "LastVN | 🇵🇱 Польша обход 2")
+EU_NAMES = ("Польша обход 1", "Нидерланды обход", "Польша обход 2")
+RU_NAMES = ("RU обход 1", "RU обход 2")
+EU_FLAGS = ("🇵🇱", "🇳🇱", "🇵🇱")
+LABELS = tuple(f"{flag} LastVN | 🏳️ {name}" for flag, name in zip(EU_FLAGS, EU_NAMES))
+RU_LABELS = tuple(f"🇷🇺 LastVN | 🏳️ {name}" for name in RU_NAMES)
+ALIASES = {}
+for flag, name, label in zip(EU_FLAGS + ("🇷🇺", "🇷🇺"), EU_NAMES + RU_NAMES, LABELS + RU_LABELS):
+    for prefix in ("", "🏳️ ", "🏳 ", flag + " "):
+        ALIASES[f"LastVN | {prefix}{name}"] = label
+    ALIASES[label] = label
 
 
 def with_flags(prior):
-    names = dict(zip(OLD_LABELS + LABELS, LABELS + LABELS))
     result = []
-    found = set()
     for line in prior:
         body, _, fragment = line.partition("#")
-        label = names.get(unquote(fragment))
-        if label and body.startswith("vless://"):
-            found.add(label)
+        label = ALIASES.get(unquote(fragment))
+        if label and body.startswith(("vless://", "trojan://")):
             line = body + "#" + quote(label, safe="")
         result.append(line)
-    if len(found) != len(LABELS):
-        raise SystemExit("EU_PROFILES_MISSING: use --eu")
     return result
 
 
@@ -129,7 +130,7 @@ def merge(prior, links):
         raise ValueError
     keep = []
     for line in prior:
-        if unquote(line.partition("#")[2]) in OLD_LABELS + LABELS:
+        if ALIASES.get(unquote(line.partition("#")[2])) in LABELS:
             continue
         if any(line.partition("#")[0] == new.partition("#")[0] for new in links):
             continue
@@ -171,7 +172,12 @@ def rotate(links, tokens):
     existed = TARGET.exists()
     old = TARGET.read_bytes() if existed else b""
     prior = old.decode().splitlines()
-    links = with_flags(prior) if links is None else merge(prior, links)
+    if links is None:
+        if not any(unquote(line.partition("#")[2]) in ALIASES for line in prior):
+            raise SystemExit("NO_MATCHING_PROFILES")
+        links = with_flags(prior)
+    else:
+        links = with_flags(merge(prior, links))
     if not tokens:
         raise ValueError
     active = []
