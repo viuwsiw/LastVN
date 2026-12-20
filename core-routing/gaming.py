@@ -143,7 +143,7 @@ def build(accounts,limits,exits,key,cert,private):
             f'hysteria2://{auth}@{IP}:{PORT}/?sni={HOST}&alpn=h3&insecure=0#'+quote(TITLE,safe=''))
     stream=dict(network='hysteria',security='tls',hysteriaSettings=dict(version=2),
                 tlsSettings=dict(alpn=['h3'],certificates=[dict(certificate=cert.splitlines(),key=private.splitlines())]),
-                finalmask=dict(quicParams=dict(congestion='brutal',brutalUp='1500 mbps',brutalDown='1500 mbps')))
+                finalmask=dict(quicParams=dict(congestion='bbr',bbrProfile='standard',brutalDown='1500 mbps')))
     inbound=dict(tag='gaming',listen=IP,port=PORT,protocol='hysteria',
                  settings=dict(version=2,clients=users),streamSettings=stream)
     return dict(log=dict(loglevel='warning',access='none'),inbounds=[inbound],outbounds=outs,
@@ -233,6 +233,59 @@ def remove_units():
     system('daemon-reload')
 
 
+V1='73f04e06d4dad5986c53e8896fe69557271e4de0eaeabe03f6c2bfa10ba28ec9'
+
+
+def speed_update(undo):
+    script=APP/'gaming.py'
+    backup=APP/'gaming-v1.py'
+    check(script.is_file() and not script.is_symlink() and script.stat().st_uid==0,'INSTALL_GAMING_FIRST')
+    check(all((UNIT/name).read_text()==body for name,body in UNITS.items()),'CUSTOM_UNITS')
+    old=script.read_bytes()
+    new=Path(__file__).read_bytes()
+    v1=hashlib.sha256(old).hexdigest()==V1
+    check(v1 or old==new,'CUSTOM_GAMING')
+    if undo:
+        if v1:
+            return
+        new=backup.read_bytes()
+        check(hashlib.sha256(new).hexdigest()==V1,'INVALID_BACKUP')
+    elif v1:
+        check(active(SYNC) and listening(),'GAMING_NOT_RUNNING')
+        cfg,links=current()
+        check(links,'NO_ACCOUNTS')
+        with tempfile.TemporaryDirectory(dir=APP) as tmp:
+            test=Path(tmp)/'server.json'
+            save(test,json.dumps(cfg).encode())
+            sp.run([XRAY,'run','-test','-c',str(test)],check=True,timeout=10,
+                   stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+        save(backup,old)
+    if new!=old:
+        try:
+            save(script,new)
+            system('restart',SYNC)
+            for _ in range(60):
+                time.sleep(.3)
+                if active(SYNC) and LINKS.exists() and listening():
+                    params=json.loads(CONFIG.read_bytes())['inbounds'][0]['streamSettings']['finalmask']['quicParams']
+                    if params['congestion']==('brutal' if undo else 'bbr'):
+                        break
+            else:
+                raise RuntimeError('GAMING_UPDATE_FAILED')
+        except BaseException:
+            save(script,old)
+            system('restart',SYNC)
+            raise
+    check(active(SYNC) and listening(),'GAMING_NOT_RUNNING')
+    print('GAMING_RESTORED' if undo else 'GAMING_BBR_ACTIVE')
+    try:
+        cap=json.loads(Path('/etc/lastos-limits.json').read_bytes())['mama_test']['mbps']
+        hq=json.loads(Path('/etc/lastvn-hq.json').read_bytes())
+        print('mama_test Mbps',cap or 'uncapped','HQ PIR',hq['pir'],'pool',hq['pool'])
+    except (OSError,ValueError,TypeError,KeyError):
+        print('QOS_LIMIT_UNKNOWN')
+
+
 def install(action):
     check(Path('/etc/lastvn-central-de').is_file(),'DE_ONLY')
     check(SUB.is_file() and not SUB.is_symlink() and SUB.stat().st_uid==0,'UNKNOWN_SUB')
@@ -241,6 +294,8 @@ def install(action):
     for name,body in UNITS.items():
         path=UNIT/name
         check(not path.is_symlink() and (not path.exists() or path.read_text()==body),'UNIT_CONFLICT')
+    if action in ('speed','restore-speed'):
+        return speed_update(action=='restore-speed')
     if action=='rollback':
         check((APP/'gaming.py').exists(),'NOT_INSTALLED')
         if HOOK in source:
@@ -308,9 +363,9 @@ if __name__=='__main__':
     check(os.geteuid()==0,'ROOT_REQUIRED')
     if sys.argv[1:]==['sync']:
         sync()
-    elif sys.argv[1:] in (['apply'],['rollback']):
+    elif sys.argv[1:] in (['apply'],['rollback'],['speed'],['restore-speed']):
         with open('/run/lock/lastos-admin.lock','a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
             install(sys.argv[1])
     else:
-        sys.exit('gaming.py apply|rollback')
+        sys.exit('gaming.py apply|rollback|speed|restore-speed')
