@@ -58,7 +58,26 @@ def profile(raw, idx):
     return value + "#" + quote(f"LastVN | 🏳️ RU обход {idx + 1}", safe="")
 
 
-LABELS = ("LastVN | Польша обход 1", "LastVN | Нидерланды обход", "LastVN | Польша обход 2")
+OLD_LABELS = ("LastVN | Польша обход 1", "LastVN | Нидерланды обход", "LastVN | Польша обход 2")
+
+
+LABELS = ("LastVN | 🇵🇱 Польша обход 1", "LastVN | 🇳🇱 Нидерланды обход", "LastVN | 🇵🇱 Польша обход 2")
+
+
+def with_flags(prior):
+    names = dict(zip(OLD_LABELS + LABELS, LABELS + LABELS))
+    result = []
+    found = set()
+    for line in prior:
+        body, _, fragment = line.partition("#")
+        label = names.get(unquote(fragment))
+        if label and body.startswith("vless://"):
+            found.add(label)
+            line = body + "#" + quote(label, safe="")
+        result.append(line)
+    if len(found) != len(LABELS):
+        raise SystemExit("EU_PROFILES_MISSING: use --eu")
+    return result
 
 
 def europe(raw):
@@ -110,7 +129,7 @@ def merge(prior, links):
         raise ValueError
     keep = []
     for line in prior:
-        if unquote(line.partition("#")[2]) in LABELS:
+        if unquote(line.partition("#")[2]) in OLD_LABELS + LABELS:
             continue
         if any(line.partition("#")[0] == new.partition("#")[0] for new in links):
             continue
@@ -152,7 +171,7 @@ def rotate(links, tokens):
     existed = TARGET.exists()
     old = TARGET.read_bytes() if existed else b""
     prior = old.decode().splitlines()
-    links = merge(prior, links)
+    links = with_flags(prior) if links is None else merge(prior, links)
     if not tokens:
         raise ValueError
     active = []
@@ -203,6 +222,8 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if sys.argv[1:] == ["--eu"]:
             links = europe(getpass.getpass("PL1 NL PL2 (hidden): "))
+        elif sys.argv[1:] == ["--flags"]:
+            links = None
         elif not sys.argv[1:]:
             links = [profile(getpass.getpass(prompt), i)
                      for i, prompt in enumerate(("VLESS: ", "Trojan: "))]
