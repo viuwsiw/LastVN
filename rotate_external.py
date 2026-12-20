@@ -58,16 +58,22 @@ def profile(raw, idx):
     return value + "#" + quote(RU_LABELS[idx], safe="")
 
 
-EU_NAMES = ("Польша обход 1", "Нидерланды обход", "Польша обход 2")
+EU_NAMES = ("PL обход 1", "NL обход", "PL обход 2")
+LEGACY_EU_NAMES = ("Польша обход 1", "Нидерланды обход", "Польша обход 2")
 RU_NAMES = ("RU обход 1", "RU обход 2")
 EU_FLAGS = ("🇵🇱", "🇳🇱", "🇵🇱")
 LABELS = tuple(f"{flag} LastVN | 🏳️ {name}" for flag, name in zip(EU_FLAGS, EU_NAMES))
 RU_LABELS = tuple(f"🇷🇺 LastVN | 🏳️ {name}" for name in RU_NAMES)
 ALIASES = {}
-for flag, name, label in zip(EU_FLAGS + ("🇷🇺", "🇷🇺"), EU_NAMES + RU_NAMES, LABELS + RU_LABELS):
-    for prefix in ("", "🏳️ ", "🏳 ", flag + " "):
-        ALIASES[f"LastVN | {prefix}{name}"] = label
-    ALIASES[label] = label
+for flags, names, labels in (
+    (EU_FLAGS, EU_NAMES, LABELS),
+    (EU_FLAGS, LEGACY_EU_NAMES, LABELS),
+    (("🇷🇺", "🇷🇺"), RU_NAMES, RU_LABELS),
+):
+    for flag, name, label in zip(flags, names, labels):
+        for prefix in ("", "🏳️ ", "🏳 ", flag + " "):
+            ALIASES[f"LastVN | {prefix}{name}"] = label
+        ALIASES[f"{flag} LastVN | 🏳️ {name}"] = label
 
 
 def with_flags(prior):
