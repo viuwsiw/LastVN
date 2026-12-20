@@ -32,18 +32,29 @@ func (l *link) Name() (string, error)    { return "lastvn", nil }
 func (l *link) File() *os.File           { return nil }
 func (l *link) MTU() (int, error)        { return 1280, nil }
 func (l *link) Events() <-chan tun.Event { return l.events }
-func (l *link) BatchSize() int           { return 1 }
+func (l *link) BatchSize() int           { return 32 }
 func (l *link) Close() error             { l.ep.Close(); close(l.events); return nil }
 func (l *link) Read(b [][]byte, s []int, o int) (int, error) {
 	p := l.ep.ReadContext(context.Background())
 	if p == nil {
 		return 0, io.EOF
 	}
-	defer p.DecRef()
-	v := p.ToView()
-	defer v.Release()
-	s[0] = copy(b[0][o:], v.AsSlice())
-	return 1, nil
+	// Only block for the first packet. Drain queued packets without a timer.
+	n := 0
+	for p != nil {
+		size := 0
+		for _, part := range p.AsSlices() {
+			size += copy(b[n][o+size:], part)
+		}
+		p.DecRef()
+		s[n] = size
+		n++
+		if n >= len(b) || n >= l.BatchSize() {
+			break
+		}
+		p = l.ep.Read()
+	}
+	return n, nil
 }
 func (l *link) Write(b [][]byte, o int) (int, error) {
 	for _, raw := range b {
