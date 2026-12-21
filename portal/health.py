@@ -39,10 +39,10 @@ def monitor(key):
         time.sleep(max(1,5-(time.monotonic()-started)))
 
 
-def mail_available():
+def mail_available(host='smtp.yandex.ru'):
     for port in (465,587):
         try:
-            with socket.create_connection(('smtp.yandex.ru',port),timeout=3,source_address=delivery.source()):
+            with socket.create_connection((host,port),timeout=3,source_address=delivery.source()):
                 return True
         except OSError:
             continue
@@ -59,7 +59,7 @@ def configured_mail():
             with socket.create_connection((host,443),timeout=3,source_address=delivery.source()) as raw:
                 with ssl.create_default_context().wrap_socket(raw,server_hostname=host):
                     return True
-        return bool(cfg.get('mail') and cfg.get('password') and mail_available())
+        return bool(cfg.get('mail') and cfg.get('password') and mail_available(cfg.get('smtp_host','smtp.yandex.ru')))
     except (OSError,ValueError,TypeError,AttributeError):
         return False
 

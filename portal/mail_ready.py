@@ -22,15 +22,16 @@ def check(cfg):
         return "MAIL_CONFIG_INCOMPLETE"
     ip = os.environ.get("LASTVN_WEB_IPV4")
     src = (ip,0) if ip else None
+    host = cfg.get("smtp_host", HOST)
     ctx = ssl.create_default_context()
     for port in (465, 587):
         server = None
         stage = "CONNECT"
         try:
             if port == 465:
-                server = smtplib.SMTP_SSL(HOST, port, source_address=src, local_hostname="lastvn.ru", timeout=5, context=ctx)
+                server = smtplib.SMTP_SSL(host, port, source_address=src, local_hostname="lastvn.ru", timeout=5, context=ctx)
             else:
-                server = smtplib.SMTP(HOST, port, source_address=src, local_hostname="lastvn.ru", timeout=5)
+                server = smtplib.SMTP(host, port, source_address=src, local_hostname="lastvn.ru", timeout=5)
                 stage = "STARTTLS"
                 server.starttls(context=ctx)
             stage = "AUTH"

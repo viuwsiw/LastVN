@@ -59,25 +59,26 @@ def postbox(cfg, recipient, msg):
 
 @contextmanager
 def authenticated(cfg):
+    host = cfg.get('smtp_host','smtp.yandex.ru')
     context = ssl.create_default_context()
     for port in (465,587):
         server = None
         try:
             if port == 465:
-                server = smtplib.SMTP_SSL('smtp.yandex.ru',port, source_address=source(), local_hostname="lastvn.ru", timeout=5,context=context)
+                server = smtplib.SMTP_SSL(host,port, source_address=source(), local_hostname="lastvn.ru", timeout=5,context=context)
             else:
-                server = smtplib.SMTP('smtp.yandex.ru',port, source_address=source(), local_hostname="lastvn.ru", timeout=5)
+                server = smtplib.SMTP(host,port, source_address=source(), local_hostname="lastvn.ru", timeout=5)
                 server.starttls(context=context)
             server.login(cfg['mail'],cfg['password'])
         except OSError as exc:
             if server:
                 server.close()
-            print('YANDEX_SMTP',port,type(exc).__name__,getattr(exc,'smtp_code',getattr(exc,'errno',None)),flush=True)
+            print('SMTP',port,type(exc).__name__,getattr(exc,'smtp_code',getattr(exc,'errno',None)),flush=True)
             if isinstance(exc,smtplib.SMTPAuthenticationError) or port==587:
                 raise
             continue
         try:
-            print('YANDEX_AUTH_OK',port,flush=True)
+            print('SMTP_AUTH_OK',port,flush=True)
             yield server
         finally:
             server.close()
@@ -93,7 +94,7 @@ def deliver(msg,mail,cfg):
         refused = server.send_message(msg,from_addr=cfg['mail'],to_addrs=[mail])
         if refused:
             raise smtplib.SMTPRecipientsRefused(refused)
-        print('YANDEX_SMTP_ACCEPTED',flush=True)
+        print('SMTP_ACCEPTED',flush=True)
 
 
 if __name__ == '__main__':
@@ -112,4 +113,4 @@ if __name__ == '__main__':
             with authenticated(settings):
                 pass
         except OSError:
-            sys.exit('YANDEX_SMTP_UNAVAILABLE')
+            sys.exit('SMTP_UNAVAILABLE')

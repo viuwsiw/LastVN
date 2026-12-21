@@ -75,7 +75,7 @@ WantedBy=multi-user.target
 
 
 def connect(cfg):
-    smtp = smtplib.SMTP_SSL("smtp.yandex.ru", 465, timeout=15, context=ssl.create_default_context())
+    smtp = smtplib.SMTP_SSL(cfg.get("smtp_host", "smtp.yandex.ru"), 465, timeout=15, context=ssl.create_default_context())
     try:
         smtp.login(cfg["mail"], cfg["password"])
     except BaseException:
@@ -86,7 +86,8 @@ def connect(cfg):
 
 def send(cfg, subject, body, message_id):
     message = EmailMessage()
-    message["From"] = message["To"] = cfg["mail"]
+    message["From"] = cfg["mail"]
+    message["To"] = cfg.get("notify_to", cfg["mail"])
     message["Subject"] = subject
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = message_id
