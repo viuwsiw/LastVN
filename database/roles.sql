@@ -1,0 +1,12 @@
+BEGIN;
+CREATE ROLE lv_store NOLOGIN;
+CREATE ROLE lv_vpn NOLOGIN;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA portal TO lv_store;
+GRANT SELECT, INSERT, UPDATE, DELETE ON portal.shop_orders,portal.shop_reply,portal.shop_queue TO lv_store;
+GRANT SELECT, INSERT ON portal.shop_log,portal.shop_receipts TO lv_store;
+GRANT USAGE ON SEQUENCE portal.shop_log_n_seq,portal.shop_queue_n_seq TO lv_store;
+GRANT USAGE ON SCHEMA lastvn TO lv_vpn;
+GRANT SELECT ON lastvn.limits,lastvn.traffic,lastvn.personal_limits TO lv_vpn;
+GRANT SELECT,INSERT,UPDATE ON lastvn.traffic TO lv_vpn;
+COMMIT;
