@@ -77,7 +77,7 @@ function recovery(){
  screen('Восстановление доступа');
  if(caps.mail){
   input('mail','Подтверждённая почта','email','email');
-  action('Отправить ссылку',async f=>{await api({op:'mail_reset',...f});message('Если почта подтверждена, на неё придёт ссылка на 10 минут.')},true)
+  action('Отправить ссылку',async f=>{await api({op:'mail_reset',...f});message('Если почта подтверждена, на неё придёт ссылка на 10 минут. Проверьте также папку «Спам».')},true)
  }
  if(caps.telegram)action('Через привязанный Telegram',()=>oidc('recover'));
  back()
@@ -111,10 +111,12 @@ async function telegramReturn(){
 }
 function bindMail(){
  screen('Привязка почты');
+  element('p','Нет письма? Проверьте папку «Спам».');
  input('mail','Почта','email','email');passwordInput();
  action('Запросить код',async f=>{
   await api({op:'mail_bind',...f});
   screen('Подтвердите почту');
+  element('p','Нет письма? Проверьте папку «Спам».');
   input('code','Код из письма','text','one-time-code').inputMode='numeric';
   action('Подтвердить',async data=>{await api({op:'mail_verify',...data});await route()},true);
   action('Запросить код заново',async()=>{await api({op:'mail_bind',...f});message('Запрошен новый код.')});back()
