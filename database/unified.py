@@ -101,6 +101,7 @@ def main():
             del os.environ[key]
     os.umask(0o077)
     if sys.argv[1:]==['stop']:
+        if Path('/opt/lastvn-shop-pg/enabled').exists(): sys.exit('LIVE_SHOP_DATABASE')
         sp.run(m.compose('stop',project=PROJECT),check=True)
         return
     if sys.argv[1:]!=['stage']: sys.exit('stage | stop')

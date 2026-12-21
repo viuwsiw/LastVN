@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    network_mode: none
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.75
+    shm_size: 128m
+    environment:
+      POSTGRES_DB: lastvn
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=reject --data-checksums
+      POSTGRES_HOST_AUTH_METHOD: reject
+    entrypoint: ["/bin/sh", "-ec", "export POSTGRES_PASSWORD=$$(head -c 48 /dev/urandom | base64); exec docker-entrypoint.sh postgres -c listen_addresses='' -c unix_socket_directories=/var/run/postgresql,/run/shop -c hba_file=/etc/shop-hba.conf -c shared_buffers=64MB -c max_connections=20 -c work_mem=2MB -c log_min_error_statement=panic -c log_statement=none"]
+    volumes:
+      - ${SHOP_SOCKET:?required}:/run/shop
+      - ./pg_hba.conf:/etc/shop-hba.conf:ro
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "gosu", "postgres", "pg_isready", "-U", "postgres", "-d", "lastvn"]
+      interval: 3s
+      timeout: 3s
+      retries: 12
+volumes:
+  data:

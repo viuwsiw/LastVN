@@ -51,7 +51,7 @@ def export(db, order):
     row = db.execute('SELECT receipt FROM shop_receipts WHERE oid=?',(order['id'],)).fetchone()
     if not row:
         return None
-    data = json.loads(row[0])
+    data = json.loads(row['receipt'])
     labels = {key: item['label'] for key,item in data['checks'].items()}
     if not (version(labels,data['documents']) == data['version'] == order['terms'] == order['consent']):
         raise ValueError('Receipt version mismatch')

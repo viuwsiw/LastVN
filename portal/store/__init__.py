@@ -1,5 +1,5 @@
-"""LastVN storefront. Uses the portal's private SQLite connection and existing bot."""
-from . import records
+"""LastVN storefront with an optional dedicated PostgreSQL database."""
+from . import records, pg
 import os
 import re
 import secrets
@@ -53,7 +53,7 @@ def submit(a,bot,db,data,ip):
     ticket=secrets.token_urlsafe(24)
     oid=secrets.token_hex(5).upper()
     ts=now()
-    with db:
+    with pg.database(db) as db, db:
         db.execute('INSERT INTO shop_orders(id,created,sku,label,amount,account,email,consent,terms,ticket) VALUES(?,?,?,?,?,?,?,?,?,?)',
                    (oid,ts,sku,label,price,account,email,VERSION,VERSION,bot.secret(ticket)))
         records.save(db,oid,ts,data)
@@ -88,6 +88,15 @@ def send(bot,uid,text,rows):
     return bot.call(bot.token,'sendMessage',protect_content=True,**bot.screen_body(uid,text,rows))
 
 def handle(a,bot,db,uid,action,cb,msg):
+    if not (action=='/orders' or (cb and action.startswith('shop:')) or
+            (not cb and (action.startswith('/start shop_') or
+             (msg.get('reply_to_message') and not action.startswith('/'))))):
+        return False
+    with pg.database(db) as shop:
+        return handle_shop(a,bot,db,shop,uid,action,cb,msg)
+
+
+def handle_shop(a,bot,local,db,uid,action,cb,msg):
     reply=msg.get('reply_to_message',{})
     prompt=None
     if not cb and reply and not action.startswith('/'):
@@ -99,17 +108,21 @@ def handle(a,bot,db,uid,action,cb,msg):
         send(bot,uid,text,rows or [[('Заказы','shop:list:0')]])
         return True
     admin=uid==bot.owner()
-    if admin and not bot.authorized(a,db,uid):
+    if admin and not bot.authorized(a,local,uid):
         return say('Доступ администратора не подтверждён.',[])
     try:
-        a.throttle(db,'shopbot:'+str(uid),80 if admin else 25,60)
+        a.throttle(local,'shopbot:'+str(uid),80 if admin else 25,60)
     except a.Problem:
         return say('Попробуйте через минуту.')
     if claim:
         ticket=bot.secret(action[len('/start shop_'):])
         with db:
-            db.execute('BEGIN IMMEDIATE')
-            o=db.execute('SELECT * FROM shop_orders WHERE ticket=?',(ticket,)).fetchone()
+            statement='SELECT * FROM shop_orders WHERE ticket=?'
+            if isinstance(db,pg.StoreDB):
+                statement+=' FOR UPDATE'
+            else:
+                db.execute('BEGIN IMMEDIATE')
+            o=db.execute(statement,(ticket,)).fetchone()
             if o and o['uid'] is None and o['created']>now()-900 and not admin:
                 db.execute('UPDATE shop_orders SET uid=?,claimed=? WHERE id=?',(uid,now(),o['id']))
                 for kind in ('mail','admin'):
@@ -178,7 +191,7 @@ def handle(a,bot,db,uid,action,cb,msg):
         with db:
             changed=db.execute('UPDATE shop_reply SET expires=0 WHERE uid=? AND mid=? AND expires>?',(uid,prompt['mid'],now()))
             if changed.rowcount:
-                db.execute('INSERT INTO shop_log(oid,staff,body,ts) VALUES(?,?,?,?)',(key,admin,action,now()))
+                db.execute('INSERT INTO shop_log(oid,staff,body,ts) VALUES(?,?,?,?)',(key,int(admin),action,now()))
                 enqueue(db,key,'client' if admin else 'admin',action)
         return say('Сообщение в очереди · №'+key,rows)
     allowed=['paid','cancel'] if o['state']=='new' else ['done','cancel']
@@ -191,7 +204,8 @@ def handle(a,bot,db,uid,action,cb,msg):
         return say('№'+key+' · '+STATES[op],[[('К заказу','shop:view:'+key)]])
     return say('Обновите карточку заказа.')
 
-def deliver(a,bot,db,job):
+def deliver(a,bot,db,job,local=None):
+    if local is None: local=db
     o=db.execute('SELECT * FROM shop_orders WHERE id=?',(job['oid'],)).fetchone()
     if not o: return
     if job['kind']=='mail':
@@ -205,7 +219,7 @@ def deliver(a,bot,db,job):
     else:
         admin=job['kind']=='admin'
         uid=bot.owner() if admin else o['uid']
-        if admin and not bot.authorized(a,db,uid):
+        if admin and not bot.authorized(a,local,uid):
             raise PermissionError
         text=summary(o)
         if job['body']:
@@ -213,19 +227,23 @@ def deliver(a,bot,db,job):
         send(bot,uid,text,buttons(o,admin))
 
 def worker(a,bot):
+    ready=False
     cleanup=0
     while True:
         try:
-            with closing(a.connect()) as db:
+            with closing(a.connect()) as local, pg.database(local) as db:
                 if cleanup<now():
                     with db:
                         db.execute('DELETE FROM shop_orders WHERE uid IS NULL AND created<=?',(now()-900,))
                         db.execute('DELETE FROM shop_reply WHERE expires<?',(now()-86400,))
                     cleanup=now()+300
                 job=db.execute('SELECT * FROM shop_queue WHERE due<=? ORDER BY n LIMIT 1',(now(),)).fetchone()
+                if not ready and isinstance(db,pg.StoreDB):
+                    Path('/run/lastvn-portal/shop-ready').write_text(str(os.getpid()))
+                    ready=True
                 if job:
                     try:
-                        deliver(a,bot,db,job)
+                        deliver(a,bot,db,job,local)
                     except Exception as exc:
                         print('shop delivery',job['kind'],type(exc).__name__,flush=True)
                         with db:

@@ -214,7 +214,7 @@ def install():
         geo_data.install(APP)
         (APP/'store').mkdir(mode=0o755)
         (APP/'store').chmod(0o755)
-        for part in ('__init__.py','records.py','offer.txt','consent.txt','shop.nginx'):
+        for part in ('__init__.py','pg.py','records.py','offer.txt','consent.txt','shop.nginx'):
             run('install','-m','644',str(HERE/'store'/part),str(APP/'store'/part))
         run('install','-m','644',str(HERE/'store/shop.html'),str(APP/'shop.html'))
         for file in ('portal.py','invitations.py','session_risk.py','telegram_login.py','visits.py','auth_box.py','postbox.py','delivery.py','health.py','telegram_bot.py','live_admin.py','domain_stats.py','bot_approval.py','manager.py','monitor.py','vpn_sessions.py','sync.py','policy.html','favicon.ico','index.html','install.py'):

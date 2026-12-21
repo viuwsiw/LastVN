@@ -14,7 +14,7 @@ for name in ['portal.py','telegram_bot.py','index.html']:
         after=''.join(new[a[3]:b[4]])
         assert ''.join(old).count(before)==1
         edits[name].append((before,after))
-files=['__init__.py','records.py','consent.txt','offer.txt','shop.html','shop.nginx']
+files=['__init__.py','records.py','pg.py','consent.txt','offer.txt','shop.html','shop.nginx']
 hashes={f:hashlib.sha256((ROOT/f).read_bytes()).hexdigest() for f in files}
 template=(ROOT/'deploy.py').read_text()
 a,b=template.split('APP=Path',1)
