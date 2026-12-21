@@ -19,7 +19,7 @@ NG=Path('/etc/nginx/conf.d')
 UNITS=Path('/etc/systemd/system')
 SERVICES=['lastvn-data.service','lastvn-portal.service']
 HOST='92-243-74-67.sslip.io'
-API="""
+API=(HERE/"store/shop.nginx").read_text()+"""
     location = /account/ {
         access_log off;
         client_max_body_size 4k;
@@ -212,6 +212,11 @@ def install():
         APP.chmod(0o755)
         import geo_data, auth_box
         geo_data.install(APP)
+        (APP/'store').mkdir(mode=0o755)
+        (APP/'store').chmod(0o755)
+        for part in ('__init__.py','records.py','offer.txt','consent.txt','shop.nginx'):
+            run('install','-m','644',str(HERE/'store'/part),str(APP/'store'/part))
+        run('install','-m','644',str(HERE/'store/shop.html'),str(APP/'shop.html'))
         for file in ('portal.py','invitations.py','session_risk.py','telegram_login.py','visits.py','auth_box.py','postbox.py','delivery.py','health.py','telegram_bot.py','live_admin.py','domain_stats.py','bot_approval.py','manager.py','monitor.py','vpn_sessions.py','sync.py','policy.html','favicon.ico','index.html','install.py'):
             run('install','-m','644',str(HERE/file),str(APP/file))
         for unit in SERVICES:

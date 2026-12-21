@@ -1,5 +1,6 @@
 """Private Telegram conversations only. No incoming network listener."""
 import live_admin
+import store
 import sys
 import delivery
 import bot_approval
@@ -20,7 +21,7 @@ from pathlib import Path
 ADMIN = 'mama_test'
 OWNER = Path('/etc/lastvn-telegram/admin')
 token = username = ''
-schema = """
+schema = store.SCHEMA + """
 CREATE TABLE IF NOT EXISTS telegram(name TEXT PRIMARY KEY, uid INTEGER UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS tg_codes(uid INTEGER PRIMARY KEY, secret TEXT UNIQUE, expires INTEGER);
 CREATE TABLE IF NOT EXISTS tg_admin(sid TEXT PRIMARY KEY, uid INTEGER, expires INTEGER);
@@ -48,7 +49,12 @@ def photo_form(fields):
     parts = []
     for key,value in fields.items():
         header = f'Content-Disposition: form-data; name="{key}"'
-        if key == 'photo':
+        if key == 'document':
+            oid, value = value
+            if not re.fullmatch('[A-F0-9]{10}',oid):
+                raise ValueError('Invalid order number')
+            header += f'; filename="LastVN-{oid}.zip"\r\nContent-Type: application/zip'
+        elif key == 'photo':
             header += '; filename="incy.png"\r\nContent-Type: image/png'
         else:
             value = (value if isinstance(value,str) else json.dumps(value)).encode()
@@ -81,7 +87,7 @@ def incy(a,db,uid,action,target,back):
 def call(key, method, **body):
     c = http.client.HTTPSConnection('api.telegram.org',source_address=delivery.source(),timeout=30 if method=='getUpdates' else 2 if method=='answerCallbackQuery' else 8)
     try:
-        payload,kind = photo_form(body) if method=='sendPhoto' else (json.dumps(body),'application/json')
+        payload,kind = photo_form(body) if method in ('sendPhoto','sendDocument') else (json.dumps(body),'application/json')
         c.request('POST','/bot'+key+'/'+method,payload,{'Content-Type':kind})
         r = c.getresponse()
         data = json.loads(r.read())
@@ -254,6 +260,7 @@ def account(name, admin, invites, stats):
         text = ('LastVN · Привязка Telegram\n\n1. Войдите в кабинет по паролю.\n'
                 '2. Откройте привязку Telegram.\n3. Получите код здесь и введите его в кабинете.')
         rows.append([('Код привязки', 'code'), ('Мой ID', '/id')])
+    rows.append([('Мои заказы', 'shop:list:0')])
     if admin:
         rows.append([('‹ Админ-панель', 'live')])
     return text, rows
@@ -263,7 +270,7 @@ def dashboard(d, tab, invites):
     if tab != 'live':
         return summary(d,tab), [[('‹ Админ-панель','live')]]
     text = live_admin.overview(d)
-    rows = [[('👥 Пользователи','m:list')]]
+    rows = [[('👥 Пользователи','m:list')],[('🛍 Заказы','shop:list:0')]]
     if invites:
         rows[0].append(('Заявки','/requests'))
     rows += [[('📶 Сессии VPN','m:sessions:0')], [('🖥 Серверы','nodes'),('📊 Статистика','counts')],
@@ -279,6 +286,8 @@ def dispatch(a,db,uid,action,cb,msg):
         if db is not None:
             with db:
                 db.execute('DELETE FROM portal_prompt WHERE uid=?',(uid,))
+    if store.handle(a,sys.modules[__name__],db,uid,action,cb,msg):
+        return
     target = msg if cb and msg.get('has_protected_content') else None
     back = [[('‹ Мой аккаунт','account')]]
     if cb and action in ('incy','incy_qr'):
@@ -371,4 +380,5 @@ def start(a):
         token = path.read_text().strip()
         import domain_stats
         domain_stats.start(a)
+        threading.Thread(target=store.worker,args=(a,sys.modules[__name__]),daemon=True).start()
         threading.Thread(target=poll,args=(a,),daemon=True).start()

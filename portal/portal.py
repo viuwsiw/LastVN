@@ -441,7 +441,11 @@ class Handler(BaseHTTPRequestHandler):
             check(isinstance(data,dict) and all(isinstance(v,str) for v in data.values()))
             cookies = SimpleCookie(self.headers.get('Cookie',''))
             cookie = cookies[COOKIE].value if COOKIE in cookies else ''
-            if data.get('op') in ('approval_begin','approval_poll','approval_cancel'):
+            if data.get('op')=='shop_order':
+                check(not PUBLIC_ONLY and self.headers.get('Origin')=='https://lastvn.ru')
+                with closing(connect()) as db:
+                    result=tg.store.submit(sys.modules[__name__],tg,db,data,self.headers.get('X-Real-IP','local'))
+            elif data.get('op') in ('approval_begin','approval_poll','approval_cancel'):
                 check(not PUBLIC_ONLY and self.headers.get('Origin')=='https://lastvn.ru')
                 previous = cookies[bot_approval.COOKIE].value if bot_approval.COOKIE in cookies else ''
                 with closing(connect()) as db:
