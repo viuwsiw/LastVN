@@ -2,7 +2,7 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-cd "/tmp/tmp.2PJkmor1UN"
+cd "$(mktemp -d)"
 mkdir -p database/shop portal/store
 base=https://raw.githubusercontent.com/viuwsiw/LastVN/d17868cfaaba42ffa6b07becc8c986ae7f3832c0
 files='database/shop/compose.yaml database/shop/cutover.py database/shop/driver.py database/shop/pg_hba.conf database/shop/schema.sql database/shop/transfer.py portal/store/__init__.py portal/store/pg.py portal/store/records.py'
