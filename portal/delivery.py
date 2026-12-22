@@ -31,7 +31,7 @@ def postbox(cfg, recipient, msg):
         'Destination':{'ToAddresses':[recipient]},
         **({'ReplyToAddresses':[str(msg['Reply-To'])]} if msg['Reply-To'] else {}),
         'Content':{'Simple':{'Subject':{'Data':str(msg['Subject']),'Charset':'UTF-8'},
-                             'Body':{'Text':{'Data':msg.get_content(),'Charset':'UTF-8'}}}}
+                             'Body':{'Text':{'Data':msg.get_body(preferencelist=('plain',)).get_content(),'Charset':'UTF-8'}, **({'Html':{'Data':msg.get_body(preferencelist=('html',)).get_content(),'Charset':'UTF-8'}} if msg.is_multipart() else {})}}}
     }).encode()
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     headers = {'content-type':'application/json','host':host,'x-amz-date':stamp}
@@ -86,6 +86,8 @@ def authenticated(cfg):
 
 
 def deliver(msg,mail,cfg):
+    from mail_layout import decorate
+    decorate(msg)
     if 'postbox' in cfg:
         return postbox(cfg['postbox'],mail,msg)
     msg['Date'] = formatdate(localtime=True)

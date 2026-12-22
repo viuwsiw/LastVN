@@ -35,20 +35,21 @@ def sqlite(path):
     return conn
 
 
-def snapshot(root):
+def snapshot(root, *, vpn_only=False):
     data = {k:[] for k in TABLES}
-    with closing(sqlite(root/'var/lib/lastvn-portal/accounts.db')) as db:
-        for name,salt,pw,mail,binding in db.execute('SELECT name,salt,pw,mail,binding FROM users'):
-            if (salt is None)!=(pw is None):
-                raise ValueError('incomplete password')
-            if salt is not None:
-                if not isinstance(pw,bytes) or not isinstance(salt,bytes) or not pw or not salt:
-                    raise ValueError('unsupported hash')
-                salt,pw = salt.hex(),pw.hex()
-            data['accounts'].append([name,salt,pw,mail,binding])
-        data['telegram'] = [list(r) for r in db.execute('SELECT name,uid FROM telegram')]
-    if not data['accounts']:
-        raise ValueError('empty accounts')
+    if not vpn_only:
+        with closing(sqlite(root/'var/lib/lastvn-portal/accounts.db')) as db:
+            for name,salt,pw,mail,binding in db.execute('SELECT name,salt,pw,mail,binding FROM users'):
+                if (salt is None)!=(pw is None):
+                    raise ValueError('incomplete password')
+                if salt is not None:
+                    if not isinstance(pw,bytes) or not isinstance(salt,bytes) or not pw or not salt:
+                        raise ValueError('unsupported hash')
+                    salt,pw = salt.hex(),pw.hex()
+                data['accounts'].append([name,salt,pw,mail,binding])
+            data['telegram'] = [list(r) for r in db.execute('SELECT name,uid FROM telegram')]
+        if not data['accounts']:
+            raise ValueError('empty accounts')
     policy = json.loads((root/'etc/lastos-limits.json').read_text(),object_pairs_hook=unique)
     for name,p in policy.items():
         quota,rate,port,blocked,reset = [p.pop(k,v) for k,v in (

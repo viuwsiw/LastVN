@@ -399,6 +399,41 @@ def flush_usage(db, meters):
         meter.saved, meter.saved_uploaded = meter.used, meter.uploaded
 
 
+class UsageWriter:
+    def __init__(self, path, lock):
+        self.path, self.lock = path, lock
+
+    def commit(self, frozen):
+        from contextlib import closing
+        with closing(open_db(self.path)) as db:
+            db.execute("PRAGMA busy_timeout=250")
+            db.execute("PRAGMA synchronous=NORMAL")
+            flush_usage(db, frozen)
+
+    async def save(self, meters):
+        from types import SimpleNamespace
+        async with self.lock:
+            pending = [(m, SimpleNamespace(name=m.name, used=m.used, uploaded=m.uploaded,
+                                           saved=m.saved, saved_uploaded=m.saved_uploaded))
+                       for m in meters if (m.used,m.uploaded)!=(m.saved,m.saved_uploaded)]
+            if not pending:
+                return
+            work = asyncio.create_task(asyncio.to_thread(self.commit, [r for _,r in pending]))
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                # A worker thread cannot be interrupted. Join before a reset or final flush.
+                await work
+                raise
+            except sqlite3.OperationalError as exc:
+                if getattr(exc,'sqlite_errorcode',0) & 255 not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
+                    raise
+                print("USAGE_BUSY retry next snapshot", flush=True)
+                return
+            for meter, snapshot in pending:
+                meter.saved, meter.saved_uploaded = snapshot.used, snapshot.uploaded
+
+
 class Meter:
     def __init__(self, name, settings, db):
         self.name = name
@@ -411,6 +446,7 @@ class Meter:
         self.uploaded = row[0] if row else 0
         self.saved, self.saved_uploaded = self.used, self.uploaded
         self.lock = asyncio.Lock()
+        self.background = None
         self.apply(settings)
 
     def apply(self, settings):
@@ -470,7 +506,10 @@ class Meter:
                 pending = pending[len(chunk):]
                 self.used += len(chunk)
                 if self.quota and self.used == self.quota:
-                    flush_usage(self.db, (self,))
+                    if self.background is None:
+                        flush_usage(self.db, (self,))
+                    else:
+                        await self.background.save((self,))
                 writer.write(chunk)
             await writer.drain()
             if self.quota and self.used >= self.quota:
@@ -558,6 +597,7 @@ async def serve():
                             raise ValueError("Нельзя изменить активный внутренний порт")
                         continue
                     meter = Meter(name, settings, db)
+                    meter.background = background
                     listener = await asyncio.start_server(meter.connection, "127.0.0.1", settings["port"])
                     new[name] = (listener, meter, settings["port"])
             except BaseException:
@@ -585,6 +625,7 @@ async def serve():
                     writer.close()
 
         lock = asyncio.Lock()
+        background = UsageWriter(db_path, lock)
         server = None
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -594,7 +635,7 @@ async def serve():
         async def persist():
             while True:
                 await asyncio.sleep(1)
-                flush_usage(db, (meter for _, meter, _ in listeners.values()))
+                await background.save(meter for _, meter, _ in listeners.values())
 
         try:
             await reconcile(limits)

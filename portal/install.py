@@ -217,7 +217,7 @@ def install():
         for part in ('__init__.py','pg.py','records.py','offer.txt','consent.txt','shop.nginx'):
             run('install','-m','644',str(HERE/'store'/part),str(APP/'store'/part))
         run('install','-m','644',str(HERE/'store/shop.html'),str(APP/'shop.html'))
-        for file in ('portal.py','invitations.py','session_risk.py','telegram_login.py','visits.py','auth_box.py','postbox.py','delivery.py','health.py','telegram_bot.py','live_admin.py','domain_stats.py','bot_approval.py','manager.py','monitor.py','vpn_sessions.py','sync.py','policy.html','favicon.ico','index.html','install.py'):
+        for file in ('portal.py','invitations.py','session_risk.py','telegram_login.py','visits.py','auth_box.py','postbox.py','delivery.py','mail_layout.py','health.py','telegram_bot.py','live_admin.py','domain_stats.py','bot_approval.py','manager.py','monitor.py','vpn_sessions.py','sync.py','policy.html','favicon.ico','index.html','install.py'):
             run('install','-m','644',str(HERE/file),str(APP/file))
         for unit in SERVICES:
             run('install','-m','644',str(HERE/unit),str(UNITS/unit))
