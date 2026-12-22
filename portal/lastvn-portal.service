@@ -1,0 +1,24 @@
+[Unit]
+Description=LastVN accounts
+After=lastvn-data.service
+Requires=lastvn-data.service
+[Service]
+User=lastvn-portal
+Group=www-data
+SupplementaryGroups=lastvn-portal
+StateDirectory=lastvn-portal
+StateDirectoryMode=0700
+RuntimeDirectory=lastvn-portal
+RuntimeDirectoryMode=0750
+UMask=0077
+LoadCredential=smtp.json:/etc/lastvn-mail/smtp.json
+ExecStart=/usr/bin/python3 -B /opt/lastvn-portal/portal.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=384M
+TasksMax=48
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

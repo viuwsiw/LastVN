@@ -1,0 +1,27 @@
+[Unit]
+Description=LastVN Telegram control plane
+After=lastvn-auth.service
+Wants=lastvn-auth.service
+StartLimitIntervalSec=300
+OnFailure=lastvn-alert@%n.service
+StartLimitBurst=3
+
+[Service]
+TasksMax=48
+MemoryMax=512M
+LimitCORE=0
+TimeoutStopSec=10
+User=lastvn-bot
+SupplementaryGroups=lastvn-bot-api
+LoadCredential=bot.token:/etc/lastvn-telegram/bot.token
+ExecStart=/opt/lastvn-auth/venv/bin/python -B /opt/lastvn-auth/poll.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=5

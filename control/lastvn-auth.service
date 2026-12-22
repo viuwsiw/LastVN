@@ -1,0 +1,33 @@
+[Unit]
+Description=LastVN Auth
+StartLimitIntervalSec=300
+OnFailure=lastvn-alert@%n.service
+StartLimitBurst=3
+
+[Service]
+TasksMax=48
+MemoryMax=512M
+LimitCORE=0
+TimeoutStopSec=10
+WatchdogSec=45s
+NotifyAccess=main
+User=lastvn-auth
+StateDirectory=lastvn-auth lastvn-alert
+Environment=LASTVN_ALERT_DIR=/var/lib/lastvn-alert
+RuntimeDirectory=lastvn-auth
+StateDirectoryMode=0700
+RuntimeDirectoryMode=0711
+SupplementaryGroups=lastvn-client-api lastvn-admin-api lastvn-bot-api
+Environment=LASTVN_CLIENT_GROUP=lastvn-client-api LASTVN_ADMIN_GROUP=lastvn-admin-api LASTVN_BOT_GROUP=lastvn-bot-api
+LoadCredential=auth.json:/etc/lastvn-auth/auth.json
+ExecStart=/opt/lastvn-auth/venv/bin/python -B /opt/lastvn-auth/service.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=5

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # LastVN — VPN (VLESS + XHTTP + Reality, Xray-core) и прокси для Telegram (MTProto, mtg).
-# Домен и сертификат не нужны: Reality маскирует трафик под TLS чужого сайта.
+# Для HTTPS-подписок нужны домен и сертификат. У Reality свои настройки.
 #
 # Использование:
 #   sudo bash lastvn.sh install [--port 443] [--sub-port 2096] [--sni www.microsoft.com] [--name user1] [--support-url URL]
@@ -18,7 +18,7 @@
 #   sudo bash lastvn.sh inventory        — read-only инвентаризация ресурсов и сети
 #   sudo bash lastvn.sh backup           — локальная резервная копия конфигурации
 #   sudo bash lastvn.sh validate         — проверка конфигурации и сервисов
-#   sudo bash lastvn.sh patch [ветка]    — получить последнюю версию скрипта из GitHub
+#   sudo bash lastvn.sh patch COMMIT SHA256    — получить последнюю версию скрипта из GitHub
 #   sudo bash lastvn.sh upgrade          — пересобрать конфиг по последней версии скрипта (ключи сохраняются)
 #   sudo bash lastvn.sh mtproto [--port 8443] [--domain IP.sslip.io] — прокси для Telegram
 #   sudo bash lastvn.sh mtproto-remove   — удалить прокси для Telegram
@@ -121,9 +121,8 @@ tls_host() {
 }
 
 # Ускорение сети: BBR + большие TCP-буферы (важны для гигабита и высокого пинга).
-tune_network() {
-  rm -f /etc/sysctl.d/99-lastvn-bbr.conf
-  cat > /etc/sysctl.d/99-lastvn.conf <<'SYSCTL'
+network_profile() {
+  cat <<'SYSCTL'
 # LastVN: ускорение сети
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
@@ -143,6 +142,11 @@ net.ipv4.tcp_notsent_lowat = 131072
 net.ipv4.tcp_max_syn_backlog = 8192
 net.ipv4.ip_local_port_range = 1024 65535
 SYSCTL
+}
+
+tune_network() {
+  rm -f /etc/sysctl.d/99-lastvn-bbr.conf
+  network_profile > /etc/sysctl.d/99-lastvn.conf
   modprobe tcp_bbr 2>/dev/null || true
   sysctl --system >/dev/null 2>&1 || true
   # Лимит открытых файлов для xray (много соединений).
@@ -304,12 +308,12 @@ make_link() {
   source "$STATE"
   # xmux: клиент держит до 8 параллельных TCP-соединений вместо одного — так скорость
   # не упирается в одно соединение (потери/пинг) ни на скачивании, ни на выгрузке.
-  local xhttp_mode=${XHTTP_MODE:-packet-up}
+  local xhttp_mode=${XHTTP_MODE:-stream-up}
   [[ $xhttp_mode == packet-up || $xhttp_mode == stream-up || $xhttp_mode == stream-one || $xhttp_mode == auto ]] \
     || xhttp_mode=packet-up
   local extra='{"xmux":{"maxConnections":8,"cMaxReuseTimes":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000"}}'
   printf 'vless://%s@%s:%s?encryption=none&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=xhttp&path=%s&mode=%s&extra=%s#%s\n' \
-    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$xhttp_mode" "$(urlencode "$extra")" "$(urlencode "$TITLE")"
+    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$xhttp_mode" "$(urlencode "$extra")" "$(urlencode "LastVN | VLESS + Reality ⚡")"
 }
 
 
@@ -341,13 +345,13 @@ make_split_json() {
   source "$STATE"
   jq -n --arg w "$SPLIT_WORKER" --arg id "$uuid" --arg ip "$SERVER_IP" --argjson sp "$SPLIT_PORT" \
         --arg sni "$SNI" --arg pk "$PUBLIC_KEY" --arg sid "$SHORT_ID" --arg path "$XHTTP_PATH" --arg title "$TITLE" '{
-    remarks: ($title + " ⚡ split"),
+    remarks: ("LastVN | Split ⚡"),
     log: {loglevel: "warning"},
     inbounds: [{tag: "socks", listen: "127.0.0.1", port: 10808, protocol: "socks", settings: {udp: true},
                 sniffing: {enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true}}],
     outbounds: [
       {tag: "proxy", protocol: "vless",
-       settings: {vnext: [{address: $w, port: 443, users: [{id: $id, encryption: "none"}]}]},
+       settings: {address: $w, port: 443, id: $id, encryption: "none"},
        streamSettings: {network: "xhttp", security: "tls",
          tlsSettings: {serverName: $w, fingerprint: "chrome", alpn: ["h2", "http/1.1"]},
          xhttpSettings: {host: $w, path: $path, mode: "packet-up",
@@ -377,8 +381,6 @@ rebuild_subs() {
   done < "$TOKENS"
   umask "$oldmask"
   chmod 755 "$WEB"
-  chmod 644 "$WEB"/*.html "$WEB"/logo.png
-  if [[ -e $WEB/down.bin ]]; then chmod 644 "$WEB/down.bin"; fi
 }
 
 add_token() { echo "$1 $(openssl rand -hex 16)" >> "$TOKENS"; chmod 600 "$TOKENS"; }
@@ -407,7 +409,7 @@ EOF
   install -d -m700 "$logdir"
   cat > "$NGINX_CONF" <<EOF
 # LastVN: сервер подписок (Happ, INCY, v2rayNG, Hiddify и др.)
-log_format lastvn_speed '\$time_iso8601 ip=\$remote_addr down=\$arg_d up=\$arg_u note="\$arg_n" ua="\$http_user_agent"';
+log_format lastvn_speed '\$time_iso8601 ip=\$remote_addr down=\$arg_d up=\$arg_u note="\$arg_n"';
 
 limit_req_zone \$binary_remote_addr zone=lv_static:4m rate=5r/s;
 server {
@@ -601,7 +603,8 @@ cmd_add() {
   local uuid; uuid=$("$XRAY_BIN" uuid)
   edit_config --arg n "$name" --arg id "$uuid" '
     .inbounds |= map(
-      if .settings.clients then .settings.clients += [{id:$id, email:$n}]
+      if ((.tag // "") | test("^device-qos-[0-9]+$")) then .
+      elif .settings.clients then .settings.clients += [{id:$id, email:$n}]
       else . end)'
   test_and_restart
   add_token "$name"
@@ -836,10 +839,13 @@ create_backup() {
   install -d -m700 "$dir"
   stamp=$(date '+%Y%m%d-%H%M%S')
   archive="$dir/lastvn-$stamp-$reason.tar.gz"
-  tar -czf "$archive" --ignore-failed-read \
-    --exclude='*.bak' --exclude='down.bin' \
-    "$CONFIG" "$STATE" "$TOKENS" "$NGINX_CONF" "$MTG_CONF" \
-    /etc/nginx/conf.d/lastvn-http.conf "$SELFSTEAL_CONF" 2>/dev/null || {
+  local -a files=("$CONFIG" "$STATE" "$TOKENS" "$NGINX_CONF")
+  local optional
+  for optional in "$MTG_CONF" /etc/nginx/conf.d/lastvn-http.conf "$SELFSTEAL_CONF"; do
+    if [[ -f $optional ]]; then files+=("$optional"); fi
+  done
+  install -d -m700 "$(log_dir)"
+  tar -czf "$archive" -- "${files[@]}" || {
       rm -f -- "$archive"
       die "не удалось создать полную резервную копию"
     }
@@ -1061,7 +1067,7 @@ cmd_selfsteal() {
 SELF="/usr/local/sbin/lastvn"
 MON_UNIT="/etc/systemd/system/lastvn-monitor.service"
 PATCH_REPO="viuwsiw/LastVN"
-PATCH_BRANCH="claude/sleepy-goldberg-sk8s2e"
+
 
 log_dir() { echo /var/log/lastvn; }
 
@@ -1171,13 +1177,14 @@ cmd_logs() {
 # Файл заменяется только после успешной проверки Bash-синтаксиса.
 cmd_patch() {
   need_root
-  local branch=${1:-$PATCH_BRANCH} url tmp old archive
-  [[ $branch =~ ^[A-Za-z0-9._/-]+$ ]] || die "некорректное имя ветки"
-  tmp=$(mktemp)
-  trap 'rm -f "$tmp"' RETURN
-  url="https://raw.githubusercontent.com/$PATCH_REPO/$branch/lastvn.sh"
+  local ref=${1:-} digest=${2:-} url tmp old archive
+  [[ $ref =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || die "укажите полный commit SHA и SHA256 скрипта"
+  tmp=$(mktemp "$SELF.XXXXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  url="https://raw.githubusercontent.com/$PATCH_REPO/$ref/lastvn.sh"
   curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 "$url" -o "$tmp" \
     || die "не удалось скачать патч из GitHub"
+  echo "$digest  $tmp" | sha256sum -c - || die "неверная сумма патча"
   [[ -s $tmp ]] || die "GitHub вернул пустой файл"
   head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash$' || die "полученный файл не похож на lastvn.sh"
   bash -n "$tmp" || die "полученный скрипт не прошёл проверку Bash"
@@ -1187,12 +1194,14 @@ cmd_patch() {
     archive="/var/lib/lastvn/patches/lastvn-$(date '+%Y%m%d-%H%M%S').sh"
     install -m700 "$old" "$archive"
   fi
-  install -m755 "$tmp" "$SELF"
+  chmod 755 "$tmp"
+  mv -fT "$tmp" "$SELF"
+  trap - EXIT
   if [[ -x $MON_UNIT || -f $MON_UNIT ]]; then
     systemctl daemon-reload
     systemctl restart lastvn-monitor 2>/dev/null || true
   fi
-  green "Патч установлен из $PATCH_REPO, ветка $branch"
+  green "Патч установлен из $PATCH_REPO, commit $ref"
 }
 
 # Read-only инвентаризация для 3.11–3.12. Вывод предназначен для локального
@@ -1343,7 +1352,7 @@ cmd_selftest() {
     jq -n --argjson sp "$sp" --arg a "$addr" --argjson p "$port" --arg id "$uuid" --argjson ss "$ss" '
       { log: {loglevel: "debug"},
         inbounds: [{listen: "127.0.0.1", port: $sp, protocol: "socks", settings: {udp: false}}],
-        outbounds: [{protocol: "vless", settings: {vnext: [{address: $a, port: $p, users: [{id: $id, encryption: "none"}]}]},
+        outbounds: [{protocol: "vless", settings: {address: $a, port: $p, id: $id, encryption: "none"},
                      streamSettings: $ss}] }' > "$tmp/$name.json"
     "$XRAY_BIN" run -c "$tmp/$name.json" > "$tmp/$name.log" 2>&1 &
     local pid=$!
@@ -1579,6 +1588,7 @@ case ${1:-} in
   list)      cmd_list ;;
   link)      shift; cmd_link "$@" ;;
   status)    cmd_status ;;
+  network-profile) network_profile ;;
   tune)      cmd_tune ;;
   lab)       shift; cmd_lab "$@" ;;
   lab2)      shift; cmd_lab2 "$@" ;;

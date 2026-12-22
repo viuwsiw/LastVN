@@ -1,0 +1,35 @@
+<style>
+#checkoutForm,#legal{color:var(--ink);background:var(--panel);border:1px solid var(--edge);border-radius:26px;width:min(470px,94vw);max-width:94vw;max-height:91dvh;overflow:auto;padding:25px;box-shadow:0 20px 70px #0005}
+#checkoutForm [hidden]{display:none!important}
+#checkoutForm h2,#legal h2{font-size:25px;margin:0;letter-spacing:-.04em}
+.xbtn{width:34px;min-height:34px;background:var(--edge);border-radius:50%;font-size:22px}
+.bill{margin:17px 0;padding:16px;background:var(--fill);border-radius:17px;display:grid;grid-template-columns:1fr auto;gap:6px;align-items:center;font-size:15px}
+.bill strong{white-space:nowrap;color:var(--accent)}.bill small{grid-column:1/-1;color:var(--muted)}
+#checkoutForm form{display:grid;gap:13px;font-size:14px}
+#checkoutForm input,#checkoutForm select{font:inherit;color:inherit;margin:0}
+#checkoutForm input[type=email],#checkoutForm select{width:100%;margin-top:5px;padding:12px 14px;border:1px solid var(--edge);border-radius:14px;background:var(--fill);font-size:16px}
+#checkoutForm option{background:var(--panel);color:var(--ink)}
+#checkoutForm .tick{display:flex;align-items:flex-start;line-height:1.45;gap:10px;cursor:pointer}
+#checkoutForm input[type=checkbox]{appearance:auto;flex:none;width:18px;height:18px;margin-top:1px;accent-color:var(--accent)}
+#checkoutForm .doc{display:inline;padding:0;min-height:0;border:0;border-radius:0;font:inherit;color:var(--accent);text-decoration:underline;text-underline-offset:3px;background:none;text-align:left}
+#checkoutForm p{font-size:13px;line-height:1.5;margin:0}#checkoutForm .cta{width:100%;font-size:15px;min-height:48px}
+#checkoutForm #warning{color:var(--ink)}#legal{width:min(720px,94vw)}#legal article{white-space:pre-wrap;line-height:1.6;font-size:15px;margin-top:22px}#legal .line{position:sticky;top:-25px;background:var(--panel);padding:10px 0}
+#ready p{margin:14px 0}#ready .line{font-size:14px}#ready a{margin-top:16px}
+@media(max-width:500px){#checkoutForm,#legal{padding:18px}#legal .line{top:-18px}#checkoutForm h2{font-size:22px}}
+#checkoutForm label{margin:0}dialog .xbtn{padding:0;color:var(--ink);height:34px;flex:none}#checkoutForm .doc{display:inline;text-decoration:underline}#checkoutForm .bill small{text-align:left}#details .tick span{min-width:0}#checkoutForm input[type=checkbox]{padding:0;border-radius:4px}#checkoutForm .tick{font-size:13px}</style>
+<dialog id="checkoutForm" aria-labelledby="heading">
+<div class="line"><h2 id="heading">Оформление заказа</h2><button class="xbtn" aria-label="Закрыть">×</button></div>
+<div class="bill"><b id="productName"></b><strong id="price"></strong><small id="detail"></small></div>
+<form method="dialog" id="details">
+<label>Электронная почта<input type="email" placeholder="name@example.com" name="email" autocomplete="email" maxlength="254" required></label>
+<label id="kind">Аккаунт Spotify<select name="account"><option value="">Выберите тип аккаунта</option><option value="existing">У меня есть аккаунт</option><option value="new">Нужен новый аккаунт</option></select></label>
+<label class="tick" id="registration"><input type="checkbox" name="register">Зарегистрировать аккаунт на эту почту</label>
+<p id="info"></p>
+<label class="tick"><input type="checkbox" name="consent" required><span>Даю согласие на обработку персональных данных. <button type="button" class="doc" data-doc="consent">Текст согласия</button></span></label>
+<label class="tick"><input type="checkbox" name="terms" required><span>Принимаю <button type="button" class="doc" data-doc="terms">условия оказания услуг и оферту</button></span></label>
+<p role="alert" id="warning" hidden></p>
+<button type="submit" class="pill cta">Продолжить в Telegram</button>
+</form>
+<div id="ready" hidden><b id="number"></b><p id="next"></p><a id="openBot" rel="noreferrer" target="_blank" class="pill cta">Открыть бот</a></div>
+</dialog>
+<dialog id="legal"><div class="line"><h2>Документы LastVN</h2><button class="xbtn" aria-label="Закрыть документ">×</button></div><article></article></dialog>

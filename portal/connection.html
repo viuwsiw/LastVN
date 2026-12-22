@@ -1,0 +1,19 @@
+<div id="connection" class="glass">
+ <div class="net-head"><strong>Ваше подключение</strong><button type="button" id="netRefresh" title="Обновить данные" aria-label="Обновить данные подключения"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg></button></div>
+ <dl>
+  <div><dt>IP запроса к сайту</dt><dd id="netIp">Проверяем…</dd></div>
+  <div><dt>Местоположение по IP</dt><dd><span id="netFlag" aria-hidden="true"></span><span id="netPlace">—</span></dd></div>
+  <div><dt>Устройство</dt><dd id="netDevice">—</dd></div>
+ </dl>
+ <details><summary>Как определяются данные</summary>
+  <p>При включённом VPN здесь может отображаться адрес сервера. Город определяется приблизительно. Браузер может скрывать модель устройства.</p>
+  <p>Для подсчёта посещений сайт использует случайный идентификатор браузера на день. IP и User-Agent в эти счётчики не входят.</p>
+  <p>Геоданные © <a href="https://db-ip.com/" rel="noreferrer">DB-IP Lite</a> · Флаги <a href="https://github.com/twitter/twemoji" rel="noreferrer">Twemoji</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a></p>
+ </details>
+ <div id="netShare" hidden>
+  <p>Для диагностики можно один раз передать администратору текущие IP, страну, город, User-Agent, тип и доступную модель устройства. Срок хранения — до 7 дней.</p>
+  <button id="sendConnection" type="button" class="pill glass">Поделиться с администратором</button>
+ </div>
+ <p id="netFallback" hidden>По этому маршруту внешний адрес не виден. <a href="https://lastvn.ru:19443/#connection" rel="noreferrer" target="_blank">Проверить через другой вход LastVN</a>. Его адрес может отличаться.</p>
+ <p id="netNote" role="status"></p>
+</div>
