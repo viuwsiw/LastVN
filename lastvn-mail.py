@@ -98,7 +98,17 @@ def send(cfg, subject, body, message_id):
 
 def read_cfg():
     directory = Path(os.environ.get("CREDENTIALS_DIRECTORY", MAIL))
-    return json.loads((directory / "smtp.json").read_bytes())
+    cfg=json.loads((directory/'smtp.json').read_bytes())
+    if os.getenv('LASTVN_MX_ENABLED')=='1':
+        account=json.loads((directory/'support.json').read_bytes())
+        if (account.get('mail')!='support@lastvn.ru' or account.get('smtp_host')!='mail.lastvn.ru'
+                or not account.get('password')):
+            raise ValueError('Invalid support SMTP credential')
+        cfg.setdefault('notify_to',cfg['mail'])
+        cfg.setdefault('support',cfg['mail'])
+        cfg.pop('postbox',None)
+        cfg.update(mail=account['mail'],smtp_host=account['smtp_host'],password=account['password'])
+    return cfg
 
 
 def online(address):

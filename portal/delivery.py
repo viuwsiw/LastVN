@@ -20,7 +20,17 @@ def source():
 
 def config():
     folder = Path(os.environ.get('CREDENTIALS_DIRECTORY', '/etc/lastvn-mail'))
-    return json.loads((folder/'smtp.json').read_bytes())
+    cfg=json.loads((folder/'smtp.json').read_bytes())
+    if os.getenv('LASTVN_MX_ENABLED')=='1':
+        account=json.loads((folder/'support.json').read_bytes())
+        if (account.get('mail')!='support@lastvn.ru' or account.get('smtp_host')!='mail.lastvn.ru'
+                or not account.get('password')):
+            raise ValueError('Invalid support SMTP credential')
+        cfg.setdefault('notify_to',cfg['mail'])
+        cfg.setdefault('support',cfg['mail'])
+        cfg.pop('postbox',None)
+        cfg.update(mail=account['mail'],smtp_host=account['smtp_host'],password=account['password'])
+    return cfg
 
 
 def postbox(cfg, recipient, msg):
@@ -92,6 +102,8 @@ def deliver(msg,mail,cfg):
         return postbox(cfg['postbox'],mail,msg)
     msg['Date'] = formatdate(localtime=True)
     msg['Message-ID'] = make_msgid(domain=cfg['mail'].split('@')[-1])
+    if cfg.get('mail')=='support@lastvn.ru':
+        msg.replace_header('From','LastVN Support <support@lastvn.ru>')
     with authenticated(cfg) as server:
         refused = server.send_message(msg,from_addr=cfg['mail'],to_addrs=[mail])
         if refused:

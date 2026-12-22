@@ -17,6 +17,7 @@ BACK=ROOT/'previous'
 SECRET=ROOT/'support.json'
 APP='lastvn-portal'
 ALERT='lastvn-mail'
+ALERT_FILE=Path('/usr/local/sbin/lastvn-mail')
 
 def run(*cmd,data=None,timeout=120):
     return sp.check_output(cmd,input=data,timeout=timeout).decode().strip()
@@ -210,67 +211,129 @@ def rollback():
     manifest=json.loads((BACK/'manifest').read_text())
     for path,mode in manifest['files'].items():
         write(Path(path),(BACK/Path(path).name).read_bytes(),mode)
-    for unit in manifest['units']: drop(unit).unlink(missing_ok=True)
+    for unit in manifest.get('created',manifest['units']): drop(unit).unlink(missing_ok=True)
     restart(manifest['units'])
     BACK.rename(ROOT/('restored-'+str(time.time_ns())))
     print('PREVIOUS_SENDER_RESTORED')
 
-def activate():
-    require(not BACK.exists() and active(APP),'CHECK_PREVIOUS_DEPLOYMENT')
-    gate()
-    units=[APP]
+def sender_files(units):
     patches={}
     def change(path,old,new):
         text=patches.get(path,path.read_text())
-        require(not path.is_symlink() and text.count(old)==1,'UNKNOWN_VERSION '+str(path))
+        require(not path.is_symlink(),'UNSAFE_FILE '+str(path))
+        if text.count(new)==1 and (old in new or old not in text):
+            return
+        require(text.count(old)==1,'UNKNOWN_VERSION '+str(path))
         patches[path]=text.replace(old,new)
+
     def overlay(path,folder):
         prefix=f"    return json.loads(({folder}/'smtp.json').read_bytes())"
         if folder=='directory': prefix='    return json.loads((directory / "smtp.json").read_bytes())'
-        change(path,prefix,f"""    cfg=json.loads(({folder}/'smtp.json').read_bytes())
+        original=f"""    cfg=json.loads(({folder}/'smtp.json').read_bytes())
     if os.getenv('LASTVN_MX_ENABLED')=='1':
         cfg.setdefault('notify_to',cfg['mail'])
         cfg.setdefault('support',cfg['mail'])
         cfg.pop('postbox',None)
         cfg.update(json.loads(({folder}/'support.json').read_bytes()))
-    return cfg""")
+    return cfg"""
+        updated=f"""    cfg=json.loads(({folder}/'smtp.json').read_bytes())
+    if os.getenv('LASTVN_MX_ENABLED')=='1':
+        account=json.loads(({folder}/'support.json').read_bytes())
+        if (account.get('mail')!='support@lastvn.ru' or account.get('smtp_host')!='mail.lastvn.ru'
+                or not account.get('password')):
+            raise ValueError('Invalid support SMTP credential')
+        cfg.setdefault('notify_to',cfg['mail'])
+        cfg.setdefault('support',cfg['mail'])
+        cfg.pop('postbox',None)
+        cfg.update(mail=account['mail'],smtp_host=account['smtp_host'],password=account['password'])
+    return cfg"""
+        change(path,original if original in path.read_text() else prefix,updated)
+
     delivery=PORTAL/'delivery.py'
     overlay(delivery,'folder')
     change(delivery,'    with authenticated(cfg) as server:',"""    if cfg.get('mail')=='support@lastvn.ru':
         msg.replace_header('From','LastVN Support <support@lastvn.ru>')
     with authenticated(cfg) as server:""")
-    for method in ('SMTP_SSL','SMTP'):
-        change(delivery,method+"('smtp.yandex.ru',port,",method+"(cfg.get('smtp_host','smtp.yandex.ru'),port,")
+    if "host = cfg.get('smtp_host','smtp.yandex.ru')" in delivery.read_text():
+        require(all(method+'(host,port,' in delivery.read_text() for method in ('SMTP_SSL','SMTP')),
+                'UNKNOWN_SMTP_HOST')
+    else:
+        for method in ('SMTP_SSL','SMTP'):
+            change(delivery,method+"('smtp.yandex.ru',port,",method+"(cfg.get('smtp_host','smtp.yandex.ru'),port,")
     health=PORTAL/'health.py'
     change(health,'def mail_available():',"def mail_available(host='smtp.yandex.ru'):")
     change(health,"('smtp.yandex.ru',port)","(host,port)")
     change(health,'and mail_available())',"and mail_available(cfg.get('smtp_host','smtp.yandex.ru')))")
-    if active(ALERT):
-        units.append(ALERT)
-        path=Path('/usr/local/sbin/lastvn-mail')
+    if ALERT in units:
+        path=ALERT_FILE
         overlay(path,'directory')
-        change(path,'SMTP_SSL("smtp.yandex.ru", 465','SMTP_SSL(cfg.get("smtp_host","smtp.yandex.ru"), 465')
-        change(path,'message["From"] = message["To"] = cfg["mail"]',
-               'message["From"] = cfg["mail"]\n    message["To"] = cfg.get("notify_to",cfg["mail"])')
-    for unit in units: require(not drop(unit).exists(),'EXISTING_DROPIN')
+        if 'SMTP_SSL(cfg.get("smtp_host", "smtp.yandex.ru"), 465' not in path.read_text():
+            change(path,'SMTP_SSL("smtp.yandex.ru", 465','SMTP_SSL(cfg.get("smtp_host","smtp.yandex.ru"), 465')
+        if 'message["From"] = message["To"]' in path.read_text():
+            change(path,'message["From"] = message["To"] = cfg["mail"]',
+                   'message["From"] = cfg["mail"]\n    message["To"] = cfg.get("notify_to", cfg["mail"])')
+        require('cfg.get("notify_to",' in patches.get(path,path.read_text()),'CHECK_ALERT_RECIPIENT')
     for path,text in patches.items(): compile(text,str(path),'exec')
+    return patches
+
+
+def verify_sender(units):
+    for unit in units:
+        pid=run('systemctl','show','-p','MainPID','--value',unit)
+        env=Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
+        require(b'LASTVN_MX_ENABLED=1' in env,'CHECK_DROPIN')
+        cred=next(v.split(b'=',1)[1].decode() for v in env if v.startswith(b'CREDENTIALS_DIRECTORY='))
+        folder=Path(f'/proc/{pid}/root')/cred.lstrip('/')
+        require((folder/'support.json').read_bytes()==SECRET.read_bytes(),'CHECK_CREDENTIAL')
+        require(json.loads((folder/'smtp.json').read_bytes()).get('mail'),'CHECK_BASE_MAIL')
+        # Mirror the web service's source binding without sending a message.
+        address=next((v.split(b'=',1)[1].decode() for v in env if v.startswith(b'LASTVN_WEB_IPV4=')),None)
+        src=(address,0) if unit==APP and address else None
+        with smtplib.SMTP_SSL(HOST,465,timeout=6,context=ssl.create_default_context(),source_address=src) as client:
+            client.login(USER,json.loads(SECRET.read_bytes())['password'])
+            try:
+                require(client.mail(USER)[0]==250,'SENDER_REJECTED')
+            finally:
+                client.rset()
+        print('SMTP_SENDER_OK',unit,USER)
+
+
+def activate():
+    require(active(APP),'CHECK_PORTAL')
+    require(SECRET.is_file() and not SECRET.is_symlink() and SECRET.stat().st_uid==0
+            and not SECRET.stat().st_mode & 0o077,'CHECK_SUPPORT_CREDENTIAL')
+    account=json.loads(SECRET.read_bytes())
+    require(account.get('mail')==USER and account.get('smtp_host')==HOST
+            and account.get('password'),'INVALID_SUPPORT_CREDENTIAL')
+    units=[APP]+([ALERT] if active(ALERT) else [])
+    patches=sender_files(units)
+    unit_text=f'[Service]\nEnvironment=LASTVN_MX_ENABLED=1\nLoadCredential=support.json:{SECRET}\n'
+    missing=[]
+    for unit in units:
+        path=drop(unit)
+        require(not path.is_symlink() and not path.parent.is_symlink(),'UNSAFE_DROPIN')
+        if path.exists():
+            require(path.read_text()==unit_text,'EXISTING_DROPIN')
+        else:
+            missing.append(unit)
+    gate()
+    if not patches and not missing:
+        verify_sender(units)
+        print('SUPPORT_SENDER_CONFIGURED',*units)
+        return
+    require(not BACK.exists(),'CHECK_PREVIOUS_DEPLOYMENT')
     BACK.mkdir()
-    manifest={'units':units,'files':{}}
+    manifest={'units':units,'files':{},'created':missing}
     for path in patches:
         manifest['files'][str(path)]=path.stat().st_mode & 0o777
         shutil.copyfile(path,BACK/path.name)
     write(BACK/'manifest',json.dumps(manifest))
     try:
         for path,text in patches.items(): write(path,text,manifest['files'][str(path)])
-        for unit in units:
-            write(drop(unit),f'[Service]\nEnvironment=LASTVN_MX_ENABLED=1\nLoadCredential=support.json:{SECRET}\n')
+        for unit in missing:
+            write(drop(unit),unit_text)
         restart(units)
-        for unit in units:
-            pid=run('systemctl','show','-p','MainPID','--value',unit)
-            env=Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
-            require(b'LASTVN_MX_ENABLED=1' in env,'CHECK_DROPIN')
-            cred=next(v.split(b'=',1)[1].decode() for v in env if v.startswith(b'CREDENTIALS_DIRECTORY='))
-            require((Path(f'/proc/{pid}/root')/cred.lstrip('/')/'support.json').read_bytes()==SECRET.read_bytes(),'CHECK_CREDENTIAL')
+        verify_sender(units)
     except BaseException:
         rollback()
         raise
@@ -279,8 +342,11 @@ def activate():
 if __name__=='__main__':
     os.umask(0o077)
     require(os.geteuid()==0,'ROOT_ONLY')
-    actions=dict(prepare=prepare,serve=serve,check=gate,activate=activate,rollback=rollback,renew=renew)
-    require(len(sys.argv)==2 and sys.argv[1] in actions,'prepare | serve | check | activate | rollback')
+    # A previous installation can still own the old rollback manifest.
+    if sys.argv[1:] in (['sender'],['undo-sender']):
+        BACK=ROOT/'previous-sender-v2'
+    actions=dict(sender=activate,**{'undo-sender':rollback},prepare=prepare,serve=serve,check=gate,activate=activate,rollback=rollback,renew=renew)
+    require(len(sys.argv)==2 and sys.argv[1] in actions,'prepare | serve | check | sender | undo-sender | activate | rollback')
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         actions[sys.argv[1]]()
