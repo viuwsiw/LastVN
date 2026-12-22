@@ -15,6 +15,10 @@
 #   sudo bash lastvn.sh selftest         — самопроверка входов клиентом Xray на сервере
 #   sudo bash lastvn.sh selfsteal [домен] — маскировка под свой сайт (против шейпинга DPI)
 #   sudo bash lastvn.sh speed            — проверить канал сервера и нагрузку CPU
+#   sudo bash lastvn.sh inventory        — read-only инвентаризация ресурсов и сети
+#   sudo bash lastvn.sh backup           — локальная резервная копия конфигурации
+#   sudo bash lastvn.sh validate         — проверка конфигурации и сервисов
+#   sudo bash lastvn.sh patch COMMIT SHA256    — получить последнюю версию скрипта из GitHub
 #   sudo bash lastvn.sh upgrade          — пересобрать конфиг по последней версии скрипта (ключи сохраняются)
 #   sudo bash lastvn.sh mtproto [--port 8443] [--domain IP.sslip.io] — прокси для Telegram
 #   sudo bash lastvn.sh mtproto-remove   — удалить прокси для Telegram
@@ -35,6 +39,7 @@ NGINX_CONF="/etc/nginx/conf.d/lastvn.conf"
 DEFAULT_PORT=443
 DEFAULT_SUB_PORT=2096
 DEFAULT_SNI="www.microsoft.com"
+DEFAULT_XHTTP_MODE="packet-up"
 
 red()   { printf '\033[31m%s\033[0m\n' "$*"; }
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -303,12 +308,12 @@ make_link() {
   source "$STATE"
   # xmux: клиент держит до 8 параллельных TCP-соединений вместо одного — так скорость
   # не упирается в одно соединение (потери/пинг) ни на скачивании, ни на выгрузке.
-  # stream-up: выгрузка одним длинным потоком на соединение — по замерам лучше всего
-  # переживает потери и шейпинг на маршруте (packet-up терял и пересобирал куски).
-  # xmux: до 8 параллельных соединений вместо одного.
+  local xhttp_mode=${XHTTP_MODE:-packet-up}
+  [[ $xhttp_mode == packet-up || $xhttp_mode == stream-up || $xhttp_mode == stream-one || $xhttp_mode == auto ]] \
+    || xhttp_mode=packet-up
   local extra='{"xmux":{"maxConnections":8,"cMaxReuseTimes":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000"}}'
-  printf 'vless://%s@%s:%s?encryption=none&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=xhttp&path=%s&mode=stream-up&extra=%s#%s\n' \
-    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$(urlencode "$extra")" "$(urlencode "LastVN | VLESS + Reality ⚡")"
+  printf 'vless://%s@%s:%s?encryption=none&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=xhttp&path=%s&mode=%s&extra=%s#%s\n' \
+    "$uuid" "$SERVER_IP" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$(urlencode "$XHTTP_PATH")" "$xhttp_mode" "$(urlencode "$extra")" "$(urlencode "LastVN | VLESS + Reality ⚡")"
 }
 
 
@@ -573,6 +578,7 @@ SNI=$sni
 PUBLIC_KEY=$pub
 SHORT_ID=$sid
 XHTTP_PATH=$path
+XHTTP_MODE=$DEFAULT_XHTTP_MODE
 EOF
   chmod 600 "$STATE"
   install -m600 /dev/null "$TOKENS"
@@ -782,6 +788,7 @@ cmd_upgrade() {
   LAB2_SNI=$(sed -n 's/^LAB2_SNI=//p' "$STATE" 2>/dev/null || true)
   local SPLIT_PORT; SPLIT_PORT=$(sed -n 's/^SPLIT_PORT=//p' "$STATE" 2>/dev/null || true)
   local LOGLEVEL; LOGLEVEL=$(sed -n 's/^LOGLEVEL=//p' "$STATE" 2>/dev/null || true)
+  create_backup "upgrade"
   install -m600 "$CONFIG" "$CONFIG.bak"
   write_config "$port" "$sni" "$priv" "$sid" "$path" "$clients" "$target"
   if ! "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null; then
@@ -824,6 +831,103 @@ cmd_speed() {
   echo
   echo "CPU процессов (во время спидтеста на телефоне запусти: top):"
   ps -eo comm,%cpu,rss --sort=-%cpu | awk 'NR==1 || /xray|mtg|nginx/' | head -6
+}
+
+backup_dir() { echo /var/lib/lastvn/backups; }
+
+create_backup() {
+  local reason=${1:-manual} dir stamp archive
+  dir=$(backup_dir)
+  install -d -m700 "$dir"
+  stamp=$(date '+%Y%m%d-%H%M%S')
+  archive="$dir/lastvn-$stamp-$reason.tar.gz"
+  local -a files=("$CONFIG" "$STATE" "$TOKENS" "$NGINX_CONF")
+  local optional
+  for optional in "$MTG_CONF" /etc/nginx/conf.d/lastvn-http.conf "$SELFSTEAL_CONF"; do
+    if [[ -f $optional ]]; then files+=("$optional"); fi
+  done
+  install -d -m700 "$(log_dir)"
+  tar -czf "$archive" -- "${files[@]}" || {
+      rm -f -- "$archive"
+      die "не удалось создать полную резервную копию"
+    }
+  [[ -s $archive ]] || die "резервная копия пуста"
+  chmod 600 "$archive"
+  find "$dir" -maxdepth 1 -type f -name 'lastvn-*.tar.gz' -printf '%T@ %p\n' 2>/dev/null \
+    | sort -nr | awk 'NR>10 {sub(/^[^ ]+ /, ""); print}' \
+    | while IFS= read -r old; do rm -f -- "$old"; done
+  printf '%s reason=%s archive=%s\n' "$(date '+%F %T%z')" "$reason" "$archive" >> "$(log_dir)/backup.log"
+  echo "$archive"
+}
+
+cmd_backup() {
+  need_root; need_installed
+  local archive; archive=$(create_backup manual)
+  green "Резервная копия создана: $archive"
+}
+
+cmd_validate() {
+  need_root; need_installed
+  local failed=0
+  for required in "$CONFIG" "$STATE" "$TOKENS"; do
+    if [[ -s $required ]]; then
+      printf 'OK file %s\n' "$required"
+    else
+      printf 'FAIL file %s\n' "$required"
+      failed=1
+    fi
+  done
+  if "$XRAY_BIN" run -test -c "$CONFIG" >/dev/null 2>&1; then
+    echo "OK xray configuration"
+  else
+    echo "FAIL xray configuration"
+    failed=1
+  fi
+  if command -v nginx >/dev/null 2>&1; then
+    if nginx -t >/dev/null 2>&1; then
+      echo "OK nginx configuration"
+    else
+      echo "FAIL nginx configuration"
+      failed=1
+    fi
+  fi
+  for service in xray nginx; do
+    if systemctl is-active --quiet "$service"; then
+      echo "OK service $service"
+    else
+      echo "FAIL service $service"
+      failed=1
+    fi
+  done
+  if [[ -f $MTG_CONF ]]; then
+    if systemctl is-active --quiet mtg; then
+      echo "OK service mtg"
+    else
+      echo "FAIL service mtg"
+      failed=1
+    fi
+  fi
+  (( failed == 0 )) || die "проверка не пройдена"
+  green "Проверка конфигурации и сервисов пройдена"
+}
+
+write_metric() {
+  local dir=$1 iface=$2 rx=$3 tx=$4 cpu=$5
+  local mem_used mem_total load retrans connections
+  mem_used=$(free -m 2>/dev/null | awk '/Mem:/ {print $3}')
+  mem_total=$(free -m 2>/dev/null | awk '/Mem:/ {print $2}')
+  load=$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || echo 0)
+  retrans=$(nstat -az TcpRetransSegs 2>/dev/null | awk '/TcpRetransSegs/ {print $2; exit}')
+  connections=$(ss -Htn state established 2>/dev/null | wc -l)
+  jq -nc --arg ts "$(date --iso-8601=seconds)" --arg iface "$iface" \
+    --argjson rx "${rx:-0}" --argjson tx "${tx:-0}" --argjson cpu "${cpu:-0}" \
+    --argjson mem_used "${mem_used:-0}" --argjson mem_total "${mem_total:-0}" \
+    --arg load "${load:-0}" --arg retrans "${retrans:-0}" --argjson connections "$connections" \
+    '{ts:$ts,iface:$iface,rx_mbit:$rx,tx_mbit:$tx,cpu_percent:$cpu,mem_used_mb:$mem_used,mem_total_mb:$mem_total,load:$load,tcp_retransmits:$retrans,established_connections:$connections}' \
+    >> "$dir/metrics.jsonl"
+  if [[ $(stat -c %s "$dir/metrics.jsonl" 2>/dev/null || echo 0) -gt 10000000 ]]; then
+    tail -n 50000 "$dir/metrics.jsonl" > "$dir/metrics.jsonl.tmp" && mv "$dir/metrics.jsonl.tmp" "$dir/metrics.jsonl"
+  fi
 }
 
 # ---------- Reality self-steal: маскировка под собственный сайт на этом же IP ----------
@@ -964,6 +1068,8 @@ cmd_selfsteal() {
 # ---------- логи для диагностики ----------
 SELF="/usr/local/sbin/lastvn"
 MON_UNIT="/etc/systemd/system/lastvn-monitor.service"
+PATCH_REPO="viuwsiw/LastVN"
+
 
 log_dir() { echo /var/log/lastvn; }
 
@@ -995,6 +1101,7 @@ cmd_monitor_loop() {
     drx=$(( (rx - prx) * 8 / 1000000 )); dtx=$(( (tx - ptx) * 8 / 1000000 ))
     cpu=$(( total > ptotal ? 100 - 100 * (idle - pidle) / (total - ptotal) : 0 ))
     prx=$rx; ptx=$tx; pidle=$idle; ptotal=$total
+    write_metric "$dir" "$iface" "$drx" "$dtx" "$cpu"
     if (( drx >= 2 || dtx >= 2 )); then
       local lp lp2; lp=$(sed -n 's/^LAB_PORT=//p; s/^SPLIT_PORT=//p' "$STATE" 2>/dev/null | head -1 || true); lp2=$(sed -n 's/^LAB2_PORT=//p' "$STATE" 2>/dev/null || true)
       printf '%s rx(от клиентов)=%sMbit tx(к клиентам)=%sMbit cpu=%s%% conn443=%s%s\n' \
@@ -1066,6 +1173,101 @@ UNIT
 cmd_logs() {
   need_root; need_installed
   echo "Локальные журналы в $(log_dir)"
+}
+
+# Получает обновлённый скрипт напрямую из GitHub без установки git на VPS.
+# Файл заменяется только после успешной проверки Bash-синтаксиса.
+cmd_patch() {
+  need_root
+  local ref=${1:-} digest=${2:-} url tmp old archive
+  [[ $ref =~ ^[0-9a-f]{40}$ && $digest =~ ^[0-9a-f]{64}$ ]] || die "укажите полный commit SHA и SHA256 скрипта"
+  tmp=$(mktemp "$SELF.XXXXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  url="https://raw.githubusercontent.com/$PATCH_REPO/$ref/lastvn.sh"
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 "$url" -o "$tmp" \
+    || die "не удалось скачать патч из GitHub"
+  echo "$digest  $tmp" | sha256sum -c - || die "неверная сумма патча"
+  [[ -s $tmp ]] || die "GitHub вернул пустой файл"
+  head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash$' || die "полученный файл не похож на lastvn.sh"
+  bash -n "$tmp" || die "полученный скрипт не прошёл проверку Bash"
+  install -d -m700 /var/lib/lastvn/patches
+  old="$SELF"
+  if [[ -f $old ]]; then
+    archive="/var/lib/lastvn/patches/lastvn-$(date '+%Y%m%d-%H%M%S').sh"
+    install -m700 "$old" "$archive"
+  fi
+  chmod 755 "$tmp"
+  mv -fT "$tmp" "$SELF"
+  trap - EXIT
+  if [[ -x $MON_UNIT || -f $MON_UNIT ]]; then
+    systemctl daemon-reload
+    systemctl restart lastvn-monitor 2>/dev/null || true
+  fi
+  green "Патч установлен из $PATCH_REPO, commit $ref"
+}
+
+# Read-only инвентаризация для 3.11–3.12. Вывод предназначен для локального
+# baseline перед изменением QoS, sysctl, cgroups или сетевых очередей.
+cmd_inventory() {
+  need_root
+  local dir out iface
+  dir=$(log_dir)
+  install -d -m700 "$dir"
+  out="$dir/inventory.txt"
+  iface=$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)
+  [[ -n $iface ]] || iface=unknown
+  {
+    echo "LastVN inventory $(date '+%F %T %Z')"
+    echo "== Host"
+    hostnamectl 2>/dev/null || hostname
+    echo "kernel: $(uname -r)"
+    echo "virtualization: $(systemd-detect-virt 2>/dev/null || echo unknown)"
+    echo
+    echo "== CPU and memory"
+    lscpu 2>/dev/null || true
+    echo
+    nproc 2>/dev/null || true
+    free -h 2>/dev/null || true
+    echo
+    echo "== Storage"
+    lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS 2>/dev/null || true
+    echo
+    echo "== Network interface: $iface"
+    ip -details link show "$iface" 2>/dev/null || true
+    ethtool -i "$iface" 2>/dev/null || true
+    ethtool -l "$iface" 2>/dev/null || true
+    ethtool -k "$iface" 2>/dev/null || true
+    ethtool -S "$iface" 2>/dev/null || true
+    echo
+    echo "== Routes"
+    ip route 2>/dev/null || true
+    ip -6 route 2>/dev/null || true
+    echo
+    echo "== Interrupts and pressure"
+    sed -n '1,120p' /proc/interrupts 2>/dev/null || true
+    sed -n '1,160p' /proc/softirqs 2>/dev/null || true
+    for pressure in /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io; do
+      [[ -r $pressure ]] || continue
+      echo "--- $pressure"
+      cat "$pressure"
+    done
+    echo
+    echo "== qdisc and socket state"
+    tc -s qdisc show 2>/dev/null || true
+    ss -s 2>/dev/null || true
+    nstat -az 2>/dev/null | grep -E 'TcpRetransSegs|TcpInErrs|IpInDiscards|Ip6InDiscards' || true
+    echo
+    echo "== sysctl networking"
+    sysctl -a 2>/dev/null | grep -E '^(net\.(core|ipv4|ipv6)\.|vm\.)' || true
+    echo
+    echo "== cgroups and systemd"
+    stat -fc %T /sys/fs/cgroup 2>/dev/null || true
+    systemctl show xray.service -p CPUWeight -p IOWeight -p MemoryHigh -p MemoryMax -p LimitNOFILE 2>/dev/null || true
+    systemctl show lastvn-monitor.service -p CPUWeight -p IOWeight -p MemoryHigh -p MemoryMax 2>/dev/null || true
+  } > "$out" 2>&1
+  chmod 600 "$out"
+  cat "$out"
+  green "Инвентаризация сохранена: $out"
 }
 
 # Лаборатория: копия VPN-входа на втором порту, чтобы сравнивать по логам (порт/режим).
@@ -1396,6 +1598,10 @@ case ${1:-} in
   selftest)  shift; cmd_selftest "$@" ;;
   debug)     shift; cmd_debug "$@" ;;
   logs)      cmd_logs ;;
+  inventory) cmd_inventory ;;
+  backup)    cmd_backup ;;
+  validate)  cmd_validate ;;
+  patch)     shift; cmd_patch "$@" ;;
   monitor-loop) cmd_monitor_loop ;;
   selfsteal) shift; cmd_selfsteal "$@" ;;
   speed)     cmd_speed ;;
