@@ -23,12 +23,146 @@ def digest(s):
     normalized=normalized.replace("getattr(self, 'next_send', 0.0)",'self.next_send')
     return hashlib.sha256(ast.unparse(ast.parse(normalized)).encode()).hexdigest()
 
+# Earlier installers inserted code between Meter and serve(). The old
+# fingerprint includes that code. Never replace the entire region there.
+DE_LEGACY='cb5c5964ab8aee6d3a6156df0dfcd1d5703663a4648c33354d28dbb2cdcdb704'
+
+def method_span(source,method):
+    return ''.join(source.splitlines(True)[method.lineno-1:method.end_lineno])
+
+def legacy(old,new):
+    import ast
+    cls=ast.parse(old).body[0]
+    methods={m.name:m for m in cls.body if isinstance(m,(ast.FunctionDef,ast.AsyncFunctionDef))}
+    if cls.name!='Meter' or {'cutoff','exhausted','forward'} & methods.keys():
+        raise ValueError('CUSTOM_METHODS')
+    def part(name):
+        return method_span(old,methods[name])
+    def size(name):
+        reads=[c for c in ast.walk(methods[name]) if isinstance(c,ast.Call)
+               and ast.unparse(c.func)=='reader.read']
+        if len(reads)!=1 or len(reads[0].args)!=1 or reads[0].keywords:
+            raise ValueError('CUSTOM_READ '+name)
+        arg=reads[0].args[0]
+        if isinstance(arg,ast.Name) and arg.id=='size' and '_lv_pending' in part(name):
+            call,=[n for n in ast.walk(methods[name]) if isinstance(n,ast.Call) and ast.unparse(n.func)=='_lv_read']
+            arg=call.args[0]
+        if isinstance(arg,ast.IfExp) and ast.unparse(arg.test)=='self.rate' and isinstance(arg.body,ast.Call):
+            if ast.unparse(arg.body.func)=='min' and ast.unparse(arg.body.args[-1])=='max(256, int(self.rate * 0.002))':
+                arg=arg.orelse
+        sizes=(arg.body,arg.orelse) if isinstance(arg,ast.IfExp) else (arg,)
+        if not all(isinstance(n,ast.Constant) and type(n.value)==int and 4096<=n.value<=262144 for n in sizes):
+            raise ValueError('UNKNOWN_BUFFER '+name)
+        if isinstance(arg,ast.IfExp) and any(isinstance(n,(ast.Call,ast.NamedExpr,ast.Await))
+                                             for n in ast.walk(arg.test)):
+            raise ValueError('CUSTOM_BUFFER_POLICY')
+        return ast.unparse(arg)
+    init,apply,conn=map(part,('__init__','apply','connection'))
+    down,up=part('download'),part('upload')
+    if not all(k in down for k in ('self.used +=','self.quota','self.rate','writer.write(')) or not all(
+            k in up for k in ('self.uploaded +=','writer.write(','writer.write_eof()')):
+        raise ValueError('CUSTOM_ACCOUNTING')
+    # Preserve the original DB initialization, reset and TCP half-close logic.
+    init2=one(init,'        self.apply(settings)','        self.locks = (asyncio.Lock(), asyncio.Lock())\n        self.apply(settings)')
+    apply2=one(apply,'        self.policy_changed.set()', '''        self.policy_changed.set()
+        self.policy_changed = asyncio.Event()
+        self.next_send = [0.0, 0.0]''')
+    apply2+='        if self.exhausted():\n            self.cutoff()\n'
+    conn2=conn.replace('self.quota and self.used >= self.quota','self.exhausted()')
+    if 'task = asyncio.current_task()' not in conn2 or 'self.exhausted()' not in conn2:
+        raise ValueError('CUSTOM_OWNER')
+    conn2=one(conn2,'            if tasks[0] not in done:', '''            if self.exhausted() or self.blocked:
+                return
+            if tasks[0] not in done:''')
+    for name in ('download','upload'):
+        call,=[n for n in ast.walk(methods['connection']) if isinstance(n,ast.Call) and
+               ast.unparse(n.func)=='self.'+name]
+        text=ast.get_source_segment(old,call)
+        conn2=one(conn2,text,text[:-1]+', owner=task)')
+    shared=new[new.index('    def exhausted('):new.index('    async def connection(')]
+    shared=one(shared,'writer, progress, owner=None):','writer, progress=None, owner=None):')
+    shared=one(shared,'clean = await self.forward(read, writer, progress, owner)',
+               'clean = await self.forward(read, writer, progress if progress is not None else [0], owner)')
+    shared=shared.replace('await reader.read(131072)','await reader.read('+size('download')+')',1)
+    pos=shared.index('    async def upload(')
+    read='await reader.read('+size('upload')+')'
+    upload=one(shared[pos:],'await reader.read(131072)',read)
+    if '_lv_domains' in up:
+        if 'if self.name in _lv_domains.allowed:' not in up or '_lv_domains.count(self.name, chunk)' not in up:
+            raise ValueError('CUSTOM_OBSERVER')
+        upload=one(upload,'        async def read():\n            return '+read,'''        first_packet = True
+        async def read():
+            nonlocal first_packet
+            chunk = '''+read+'''
+            if first_packet and chunk:
+                first_packet = False
+                if self.name in _lv_domains.allowed:
+                    _lv_domains.count(self.name, chunk)
+            return chunk''')
+    shared=shared[:pos]+upload
+    for a,b in [(init,init2),(apply,apply2),(conn,conn2),(up,''),(down,shared)]:
+        old=one(old,a,b)
+    compile(old,'Meter','exec')
+    return old
+
+def verify(source):
+    """Run the candidate class alone, with an in-memory DB and no real sockets."""
+    import ast,asyncio,sqlite3
+    from types import SimpleNamespace
+    from contextlib import closing
+    from unittest.mock import AsyncMock,patch
+    tree=ast.parse(source)
+    tree.body=[n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Meter'
+               or isinstance(n,ast.FunctionDef) and n.name=='flush_usage']
+    ns=dict(asyncio=asyncio,GATEWAY_PORT=0,_lv_domains=SimpleNamespace(allowed={}))
+    exec(compile(tree,'meter-selfcheck','exec'),ns)
+    class Stream:
+        def __init__(self,n=0):
+            self.left,self.sent,self.closed=n,0,False
+        async def read(self,n):
+            n=min(n,self.left)
+            self.left-=n
+            return bytes(n)
+        def write(self,b):self.sent+=len(b)
+        async def drain(self):pass
+        def close(self):self.closed=True
+        async def wait_closed(self):pass
+        def write_eof(self):pass
+    async def probe(db):
+        for table in ('usage','usage_upload'):
+            db.execute('CREATE TABLE '+table+'(nick TEXT PRIMARY KEY,bytes INTEGER)')
+        meter=ns['Meter']('probe',dict(quota=0,mbps=2),db)
+        clock=asyncio.get_running_loop().time
+        start=clock()
+        await asyncio.gather(*(meter.upload(Stream(12500),Stream(),[0]) for _ in range(2)))
+        if meter.uploaded!=25000 or clock()-start<.09:raise ValueError('UPLOAD_PACING')
+        meter.apply(dict(quota=25013,mbps=0))
+        await meter.download(Stream(8),Stream())
+        remote=Stream()
+        with patch.object(asyncio,'open_connection',AsyncMock(return_value=(asyncio.StreamReader(),remote))):
+            await asyncio.wait_for(meter.connection(Stream(100),Stream()),2)
+        if remote.sent!=5 or not remote.closed or not meter.exhausted():raise ValueError('DUPLEX_CUTOFF')
+        if not ns['Meter']('probe',dict(quota=25013,mbps=0),db).exhausted():raise ValueError('COUNTER_SAVE')
+    with closing(sqlite3.connect(':memory:')) as db:asyncio.run(probe(db))
+    print('METER_SELF_CHECK_OK')
+
 def duplex(s):
     import usage_async
     s=usage_async.patch(s.encode()).decode()
     old=block(s)
     new=block((ROOT/'lastos-limits.py').read_text())
     if digest(old)==digest(new):return s
+    if digest(old)==DE_LEGACY:
+        updated=one(s,old,legacy(old,new))
+        import ast
+        reference=(ROOT/'lastos-limits.py').read_text()
+        for name in ('saved_bytes','report'):
+            fn=next((n for n in ast.parse(updated).body if isinstance(n,ast.FunctionDef) and n.name==name),None)
+            if fn is None:continue
+            ref=next(n for n in ast.parse(reference).body if isinstance(n,ast.FunctionDef) and n.name==name)
+            updated=one(updated,method_span(updated,fn),method_span(reference,ref))
+        verify(updated)
+        return updated
     if digest(old) not in {
         'cc5a3df337c4fc7d48bb7c15d48443a4c2f07e4daea1acc821b2909c75813bd5',
         '08e55e35b967b99590762c510bc1d3158e4967b233e9157e8e77d69f560b15bc',
