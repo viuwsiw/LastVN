@@ -56,7 +56,8 @@ def saved_bytes(name):
         return 0
     with open_db(f"file:{DB}?mode=ro", uri=True) as db:
         row = db.execute("SELECT bytes FROM usage WHERE nick = ?", (name,)).fetchone()
-        return row[0] if row else 0
+        upload = db.execute("SELECT bytes FROM usage_upload WHERE nick = ?", (name,)).fetchone() if db.execute("SELECT 1 FROM sqlite_schema WHERE name='usage_upload'").fetchone() else None
+        return (row[0] if row else 0) + (upload[0] if upload else 0)
 
 
 def write(path, content, mode=0o600):
@@ -347,9 +348,9 @@ def report(name):
     quota = limit.get("quota", 0)
     rate = limit.get("mbps", 0)
     print(f"Ник: {name}")
-    print(f"Квота скачивания: {quota // 1024**3} ГиБ" if quota else "Квота: безлимит")
-    print(f"Скорость скачивания: {rate} Мбит/с" if rate else "Скорость: безлимит")
-    print(f"Учтено скачивания: {saved_bytes(name) / 1024**3:.3f} ГиБ")
+    print(f"Общая квота: {quota // 1024**3} ГиБ" if quota else "Квота: безлимит")
+    print(f"Скорость в каждом направлении: {rate} Мбит/с" if rate else "Скорость: безлимит")
+    print(f"Учтено всего: {saved_bytes(name) / 1024**3:.3f} ГиБ")
 
 
 def forget_deleted(name):
@@ -445,7 +446,7 @@ class Meter:
         row = db.execute("SELECT bytes FROM usage_upload WHERE nick = ?", (name,)).fetchone()
         self.uploaded = row[0] if row else 0
         self.saved, self.saved_uploaded = self.used, self.uploaded
-        self.lock = asyncio.Lock()
+        self.locks = (asyncio.Lock(), asyncio.Lock())
         self.background = None
         self.apply(settings)
 
@@ -453,67 +454,100 @@ class Meter:
         self.quota = settings["quota"]
         self.rate = settings["mbps"] * 1_000_000 / 8
         self.blocked = settings.get("blocked", False)
-        self.next_send = 0.0
+        self.next_send = [0.0, 0.0]
         self.policy_changed.set()
-        if self.blocked:
-            for task in self.connections:
-                task.cancel()
+        self.policy_changed = asyncio.Event()
         if settings.get("reset_usage"):
             with self.db:
                 self.db.execute("DELETE FROM usage WHERE nick = ?", (self.name,))
                 self.db.execute("DELETE FROM usage_upload WHERE nick = ?", (self.name,))
             self.used = self.saved = self.uploaded = self.saved_uploaded = 0
+        if self.blocked or self.exhausted():
+            self.cutoff()
 
-    async def download(self, reader, writer):
+    def exhausted(self):
+        return bool(self.quota and self.used + self.uploaded >= self.quota)
+
+    def cutoff(self, owner=None):
+        for task in self.connections:
+            if task is not owner:
+                task.cancel()
+
+    async def download(self, reader, writer, owner=None):
+        async def read():
+            return await reader.read(131072)
+        return await self.forward(read, writer, None, owner)
+
+    async def upload(self, reader, writer, progress, owner=None):
+        async def read():
+            return await reader.read(131072)
+        clean = await self.forward(read, writer, progress, owner)
+        if clean:
+            writer.write_eof()
+        return clean
+
+    async def forward(self, read, writer, progress, owner):
+        up = progress is not None
         clock = asyncio.get_running_loop().time
         pending = memoryview(b"")
-        while True:
+        yielded = 0
+        while not self.blocked and not self.exhausted():
             if not pending:
-                pending = memoryview(await reader.read(131072))
+                pending = memoryview(await read())
                 if not pending:
-                    return True  # Clean EOF only, never on a policy cutoff.
-            async with self.lock:
+                    return True
+            async with self.locks[up]:
                 while True:
-                    # Re-evaluate the slice after a live limit change. A bulk
-                    # stream may hold the FIFO lock for ~2 ms of paced data.
+                    if self.blocked or self.exhausted():
+                        return False
                     size = max(256, int(self.rate * .002)) if self.rate else len(pending)
                     if self.quota:
-                        size = min(size, max(0, self.quota - self.used))
-                    allowed = pending[:size]
-                    if not allowed or self.blocked:
-                        return
+                        size = min(size, self.quota - self.used - self.uploaded)
+                    chunk = pending[:size]
                     if not self.rate:
                         break
-                    # Share one timeline across streams. Recover timer rounding
-                    # but never accumulate more than 2 ms of idle credit.
                     now = clock()
-                    start = self.next_send
-                    if start < now - 0.002:
+                    start = self.next_send[up]
+                    if start < now - .002:
                         start = now
-                    deadline = start + len(allowed) / self.rate
-                    if deadline <= now:
-                        self.next_send = deadline
-                        break
-                    self.policy_changed.clear()
-                    try:
-                        await asyncio.wait_for(self.policy_changed.wait(), deadline - now)
-                    except asyncio.TimeoutError:
-                        if self.policy_changed.is_set():
+                    deadline = start + len(chunk) / self.rate
+                    if deadline > now:
+                        changed = self.policy_changed
+                        try:
+                            await asyncio.wait_for(changed.wait(), deadline - now)
                             continue
-                        self.next_send = deadline
-                        break
-                chunk = allowed
-                pending = pending[len(chunk):]
-                self.used += len(chunk)
-                if self.quota and self.used == self.quota:
+                        except asyncio.TimeoutError:
+                            if changed.is_set():
+                                continue
+                    self.next_send[up] = deadline
+                    break
+                # Both directions share a single event loop. Recheck after pacing
+                # and debit the shared quota without yielding to another stream.
+                if self.quota:
+                    chunk = chunk[:max(0, self.quota - self.used - self.uploaded)]
+                if not chunk:
+                    return False
+                n = len(chunk)
+                writer.write(chunk)
+                if up:
+                    self.uploaded += n
+                    progress[0] += n
+                else:
+                    self.used += n
+                pending = pending[n:]
+                if self.exhausted():
+                    self.cutoff(owner)
                     if self.background is None:
                         flush_usage(self.db, (self,))
                     else:
                         await self.background.save((self,))
-                writer.write(chunk)
+                    return False
             await writer.drain()
-            if self.quota and self.used >= self.quota:
-                return
+            yielded += n
+            if yielded >= 262144:
+                yielded = 0
+                await asyncio.sleep(0)
+        return False
 
     async def connection(self, reader, writer):
         remote_writer = None
@@ -521,25 +555,27 @@ class Meter:
         task = asyncio.current_task()
         self.connections.add(task)
         try:
-            if self.blocked or (self.quota and self.used >= self.quota):
+            if self.blocked or self.exhausted():
                 return
             remote_reader, remote_writer = await asyncio.open_connection("127.0.0.1", GATEWAY_PORT)
             progress = [0]
             tasks = [
-                asyncio.create_task(self.download(remote_reader, writer)),
-                asyncio.create_task(self.upload(reader, remote_writer, progress)),
+                asyncio.create_task(self.download(remote_reader, writer, task)),
+                asyncio.create_task(self.upload(reader, remote_writer, progress, task)),
             ]
             # A client may finish sending before the remote finishes replying.
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for pipe in done:
                 pipe.result()
+            if self.exhausted() or self.blocked:
+                return
             if tasks[0] not in done:
                 await tasks[0]
             elif tasks[0].result() is True and tasks[1] not in done:
                 # Downstream FIN is not a request to discard upstream data.
                 writer.write_eof()
                 previous = progress[0]
-                while not self.blocked and not (self.quota and self.used >= self.quota):
+                while not self.blocked and not self.exhausted():
                     finished, _ = await asyncio.wait([tasks[1]], timeout=120)
                     if finished:
                         tasks[1].result()
@@ -557,21 +593,6 @@ class Meter:
                 if stream:
                     stream.close()
             await asyncio.gather(*tasks, return_exceptions=True)
-
-    async def upload(self, reader, writer, progress):
-        # StreamWriter.drain can return synchronously while the socket is writable.
-        # Let control messages and other accounts run even with buffered input.
-        pending_yield = 0
-        while chunk := await reader.read(131072):
-            writer.write(chunk)
-            self.uploaded += len(chunk)
-            progress[0] += len(chunk)
-            await writer.drain()
-            pending_yield += len(chunk)
-            if pending_yield >= 262144:
-                pending_yield = 0
-                await asyncio.sleep(0)
-        writer.write_eof()
 
 
 async def serve():

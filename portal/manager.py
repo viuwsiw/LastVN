@@ -101,7 +101,7 @@ def menu(a, uid, action, callback):
             return name+' · Личная подписка\n'+a.SUB+item['token'],[[('← К пользователю','m:view:'+key)],MENU]
         if op=='limit':
             waiting[uid]=(time.monotonic()+120,'set',key)
-            return name+' · Введите квоту скачивания в ГиБ и скорость в Мбит/с через пробел.\nНапример, 100 1500. Ноль снимает соответствующий лимит.',[[('Отмена','m:view:'+key)]]
+            return name+' · Введите общую квоту в ГиБ и скорость в каждом направлении в Мбит/с через пробел.\nНапример, 100 1500. Ноль снимает соответствующий лимит.',[[('Отмена','m:view:'+key)]]
         if op=='set':
             if not value or not re.fullmatch(r'[0-9]{1,7} +[0-9]{1,5}',value):
                 return 'Нужны два целых числа.',[[('Повторить','m:limit:'+key)],MENU]

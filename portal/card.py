@@ -9,9 +9,9 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
     split_button = (f'<button type="button" data-format="ru-nl">Скопировать {SPLIT_LABEL}</button>'
                     if has_ru_split else "")
     if quota and used is not None:
-        proportion = max(0, min(100, int(used * 100 / quota)))
-        usage_detail = ("Квота исчерпана" if used >= quota
-                        else f"Осталось {number((quota - used) / GIB)} ГиБ")
+        proportion = max(0, min(100, int((used + (uploaded or 0)) * 100 / quota)))
+        usage_detail = ("Квота исчерпана" if used + (uploaded or 0) >= quota
+                        else f"Осталось {number((quota - used - (uploaded or 0)) / GIB)} ГиБ")
         usage_bar = f'<progress value="{proportion}" max="100" aria-label="Использовано квоты"></progress>'
     else:
         usage_detail = "Лимит объёма не задан" if not quota else "Данные счётчика пока недоступны"
@@ -46,7 +46,7 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
 <section class="glass plan">
 <div class="metrics">
 <div><h2 id="download">Скачано</h2><strong>{traffic}</strong>{upload_line}</div>
-<div><h2>Квота</h2><strong>{quota_label}</strong><p>{usage_detail}</p>{usage_bar}</div>
+<div><h2>Общая квота</h2><strong>{quota_label}</strong><p>{usage_detail}</p>{usage_bar}</div>
 <div><h2>Скорость</h2><strong>{speed_label}</strong></div>
 </div>
 <div class="connect"><h2>Подключение</h2><p>Откройте подписку в INCY или скопируйте ссылку для другого приложения.</p></div>

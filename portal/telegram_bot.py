@@ -236,10 +236,10 @@ def limits(a, name, binding):
         speed = f'{rate} Мбит/с' if rate else 'без личного лимита'
         lines = ['Доступ активен' if item['active'] else 'Доступ отключён',
                  '⚡ Скорость · ' + speed,
-                 'Квота скачивания · ' + (gib(quota) if quota else 'безлимит'),
+                 'Общая квота · ' + (gib(quota) if quota else 'безлимит'),
                  '↓ Скачано · ' + gib(used)]
         if quota:
-            lines.append('Осталось · ' + gib(max(0, quota - used) if used is not None else None))
+            lines.append('Осталось · ' + gib(max(0, quota - used - (item.get("uploaded") or 0)) if used is not None else None))
         lines.append('↑ Отправлено · ' + gib(item.get('uploaded')))
         return '\n'.join(lines)
     except (a.Problem, OSError, ValueError, TypeError, KeyError, AttributeError):

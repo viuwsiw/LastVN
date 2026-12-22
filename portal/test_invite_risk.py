@@ -102,7 +102,7 @@ class Policy(unittest.TestCase):
         a.tg.handle(a, self.db, {"message":msg})
         body = self.call.call_args.kwargs
         self.assertIn("500 Мбит/с", body["text"])
-        self.assertIn("Осталось · 7,00 ГиБ", body["text"])
+        self.assertIn("Осталось · 0,00 ГиБ", body["text"])
         self.assertIn("Обновить лимиты", str(body["reply_markup"]))
         item.update(token="replacement")
         a.tg.handle(a, self.db, {"message":msg})

@@ -125,9 +125,9 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
     split_button = (f'<button type="button" data-format="ru-nl">Скопировать {SPLIT_LABEL}</button>'
                     if has_ru_split else "")
     if quota and used is not None:
-        proportion = max(0, min(100, int(used * 100 / quota)))
-        usage_detail = ("Квота исчерпана" if used >= quota
-                        else f"Осталось {number((quota - used) / GIB)} ГиБ")
+        proportion = max(0, min(100, int((used + (uploaded or 0)) * 100 / quota)))
+        usage_detail = ("Квота исчерпана" if used + (uploaded or 0) >= quota
+                        else f"Осталось {number((quota - used - (uploaded or 0)) / GIB)} ГиБ")
         usage_bar = f'<progress value="{proportion}" max="100" aria-label="Использовано квоты"></progress>'
     else:
         usage_detail = "Лимит объёма не задан" if not quota else "Данные счётчика пока недоступны"
@@ -155,7 +155,7 @@ def card(nick, used, quota, rate, route, has_transports=False, *, uploaded=None,
 <p class="account">Пользователь <strong>{escape(nick)}</strong></p></header>
 <section class="card" aria-labelledby="download"><h2 id="download">Скачано</h2><p class="usage">{traffic}</p>
 {usage_bar}<p class="small">{usage_detail}</p>{upload_line}</section>
-<div class="metrics"><section class="metric"><h2>Квота скачивания</h2><p>{quota_label}</p></section>
+<div class="metrics"><section class="metric"><h2>Общая квота</h2><p>{quota_label}</p></section>
 <section class="metric"><h2>Скорость скачивания</h2><p>{speed_label}</p></section></div>
 <div class="actions"><button type="button" data-format="">Скопировать подписку</button>
 {split_button}
@@ -226,7 +226,7 @@ def portal_links(notice):
             return value[:13] + '...'
         nick = compact(values.get('Ник','—'))
         rows = ['+--- LastVN / DE ---+', '| USER  '+nick]
-        for field,label in [('Скачано','DOWN'),('Отправлено','UP'),('Квота скачивания','QUOTA'),('Скорость','SPEED')]:
+        for field,label in [('Скачано','DOWN'),('Отправлено','UP'),('Общая квота','QUOTA'),('Скорость','SPEED')]:
             if field in values:
                 rows.append('| '+label.ljust(6)+compact(values[field].replace('без ограничения','без лимита')))
         rows.extend(['+-------------------+',site])
@@ -250,13 +250,12 @@ def app_metadata(nick, used, quota, rate, *, uploaded=None, ru_split=False):
     lines = [f"Ник · {nick}", f"Скачано · {traffic}"]
     if uploaded is not None:
         lines.append(f"Отправлено · {number(uploaded / GIB)} ГиБ")
-    lines.extend((f"Квота скачивания · {quota_label}", f"Скорость · {speed_label}"))
+    lines.extend((f"Общая квота · {quota_label}", f"Скорость · {speed_label}"))
     notice = "\n".join(lines)
     if uploaded is None:
         userinfo = "0" if used is None else f"upload=0; download={used}; total={quota}; expire=0"
     else:
-        # Clients add both directions. The download-only quota is in the announcement.
-        userinfo = f"upload={uploaded}; download={used or 0}; total=0; expire=0"
+        userinfo = f"upload={uploaded}; download={used or 0}; total={quota}; expire=0"
     return (
         ("profile-title", "base64:" + base64.b64encode(title.encode()).decode("ascii")),
         *portal_links(notice),

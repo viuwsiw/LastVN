@@ -33,6 +33,56 @@ def method(source):
     return ast.get_source_segment(source,loop), loop
 
 
+# Older hosts have no shared forward() helper. Keep their standalone method.
+LEGACY_DOWNLOAD = '''async def download(self, reader, writer):
+        clock = asyncio.get_running_loop().time
+        pending = memoryview(b"")
+        while True:
+            if not pending:
+                pending = memoryview(await reader.read(131072))
+                if not pending:
+                    return True  # Clean EOF only, never on a policy cutoff.
+            async with self.lock:
+                while True:
+                    # Re-evaluate the slice after a live limit change. A bulk
+                    # stream may hold the FIFO lock for ~2 ms of paced data.
+                    size = max(256, int(self.rate * .002)) if self.rate else len(pending)
+                    if self.quota:
+                        size = min(size, max(0, self.quota - self.used))
+                    allowed = pending[:size]
+                    if not allowed or self.blocked:
+                        return
+                    if not self.rate:
+                        break
+                    # Share one timeline across streams. Recover timer rounding
+                    # but never accumulate more than 2 ms of idle credit.
+                    now = clock()
+                    start = self.next_send
+                    if start < now - 0.002:
+                        start = now
+                    deadline = start + len(allowed) / self.rate
+                    if deadline <= now:
+                        self.next_send = deadline
+                        break
+                    self.policy_changed.clear()
+                    try:
+                        await asyncio.wait_for(self.policy_changed.wait(), deadline - now)
+                    except asyncio.TimeoutError:
+                        if self.policy_changed.is_set():
+                            continue
+                        self.next_send = deadline
+                        break
+                chunk = allowed
+                pending = pending[len(chunk):]
+                self.used += len(chunk)
+                if self.quota and self.used == self.quota:
+                    flush_usage(self.db, (self,))
+                writer.write(chunk)
+            await writer.drain()
+            if self.quota and self.used >= self.quota:
+                return'''
+
+
 def patch(source):
     old,node = method(source)
     template = (Path(__file__).resolve().parents[1]/'lastos-limits.py').read_text()
@@ -98,7 +148,7 @@ def patch(source):
     if legacy_loop:
         # Keep the host's read policy and SQLite helpers; only the timing
         # and per-lock slices come from the current Meter.download.
-        upgraded = method(template)[0].replace('reader.read(131072)', f'reader.read({size})')
+        upgraded = LEGACY_DOWNLOAD.replace('reader.read(131072)', f'reader.read({size})')
         if pre_clock:
             upgraded = upgraded.replace('start = self.next_send', "start = getattr(self, 'next_send', 0.0)")
         if source.count(old)!=1:

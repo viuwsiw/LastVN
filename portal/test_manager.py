@@ -131,7 +131,7 @@ class ManagerTests(unittest.TestCase):
     def test_expired_ack(self):
         with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'catalog',return_value=self.data):
             for action in ('m:list','users','m:view:'+self.key,'m:new'):
-                calls=self.click(action,[TimeoutError(),True])
+                calls=self.click(action,[TimeoutError(),{'message_id':9}])
                 self.assertEqual([x.args[1] for x in calls],['answerCallbackQuery','sendMessage'])
                 self.assertIn('reply_markup',calls[-1].kwargs)
                 self.assertEqual(calls[-1].kwargs['chat_id'],42)
@@ -140,22 +140,22 @@ class ManagerTests(unittest.TestCase):
     def test_edit_fallback(self):
         with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'dashboard',return_value=dict(nodes=dict(ru=True,de=True,mail=False))):
             for action in ('nodes','live','counts'):
-                calls=self.click(action,[True,RuntimeError(),True],protected=True)
+                calls=self.click(action,[True,RuntimeError(),{'message_id':9}],protected=True)
                 self.assertEqual([x.args[1] for x in calls],['answerCallbackQuery','editMessageText','sendMessage'])
                 self.assertIn('LastVN',calls[-1].kwargs['text'])
 
     def test_button_access(self):
         with patch.object(a.tg,'authorized',return_value=False),patch.object(m,'request') as req:
-            calls=self.click('m:delete:'+self.key,[True,True])
+            calls=self.click('m:delete:'+self.key,[True,{'message_id':9}])
             self.assertIn('закрыт',calls[-1].kwargs['text'])
             req.assert_not_called()
         with patch.object(a.tg,'authorized',side_effect=FileNotFoundError()):
-            calls=self.click('/id',[True,True])
+            calls=self.click('/id',[True,{'message_id':9}])
             self.assertIn('42',calls[-1].kwargs['text'])
 
     def test_approval_click_once(self):
         with patch.object(a.tg,'authorized',return_value=True),patch.object(a,'catalog',return_value=self.data),patch.object(m,'request',return_value={'text':'OK'}) as req:
-            calls=self.click('m:ok:example',[TimeoutError(),True])
+            calls=self.click('m:ok:example',[TimeoutError(),{'message_id':9}])
             req.assert_called_once_with(42,'ok','example')
             self.assertEqual(calls[-1].kwargs['text'],'OK')
 

@@ -29,8 +29,8 @@ CREATE TABLE IF NOT EXISTS lastvn.traffic(
 );
 CREATE OR REPLACE VIEW lastvn.personal_limits AS
  SELECT a.name,t.uid,l.mbps,l.quota_bytes,u.downloaded,u.uploaded,
- CASE WHEN l.quota_bytes>0 AND u.downloaded IS NOT NULL
- THEN greatest(0,l.quota_bytes-u.downloaded) END AS remaining_bytes
+ CASE WHEN l.quota_bytes>0 AND (u.downloaded IS NOT NULL OR u.uploaded IS NOT NULL)
+ THEN greatest(0,l.quota_bytes-coalesce(u.downloaded,0)-coalesce(u.uploaded,0)) END AS remaining_bytes
  FROM lastvn.accounts a JOIN lastvn.telegram t USING(name)
  JOIN lastvn.subscriptions s USING(name) JOIN lastvn.limits l USING(name)
  LEFT JOIN lastvn.traffic u USING(name)
