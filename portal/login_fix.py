@@ -244,6 +244,7 @@ def known_assets(block):
     return digest(ast.get_source_segment(block,card).strip().encode()) in {
         digest((HERE / "card.py").read_bytes().strip()),
         # Early interactive build, plus variants emitted by site_links.patch.
+        "9105b452d41851d498d37cdc70228b0bdf3f2382009fe05b8ceadc956e53dfb5",
         "e80e162663c42aa8f6afd607929584f73e9076d560dbb925ad094ffd03ecd6a0",
         "653e9ed86c813e6cd94ad96220e733f55771ebfd838a693dc824dd2310951def",
         "846bde4fce335ac1103e6a03195a17d0750548279529c86b551056ee84f57ae2",

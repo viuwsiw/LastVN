@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # LastVN — VPN (VLESS + XHTTP + Reality, Xray-core) и прокси для Telegram (MTProto, mtg).
-# Домен и сертификат не нужны: Reality маскирует трафик под TLS чужого сайта.
+# Для HTTPS-подписок нужны домен и сертификат. У Reality свои настройки.
 #
 # Использование:
 #   sudo bash lastvn.sh install [--port 443] [--sub-port 2096] [--sni www.microsoft.com] [--name user1] [--support-url URL]
@@ -308,7 +308,7 @@ make_link() {
   source "$STATE"
   # xmux: клиент держит до 8 параллельных TCP-соединений вместо одного — так скорость
   # не упирается в одно соединение (потери/пинг) ни на скачивании, ни на выгрузке.
-  local xhttp_mode=${XHTTP_MODE:-packet-up}
+  local xhttp_mode=${XHTTP_MODE:-stream-up}
   [[ $xhttp_mode == packet-up || $xhttp_mode == stream-up || $xhttp_mode == stream-one || $xhttp_mode == auto ]] \
     || xhttp_mode=packet-up
   local extra='{"xmux":{"maxConnections":8,"cMaxReuseTimes":0,"hMaxRequestTimes":"600-900","hMaxReusableSecs":"1800-3000"}}'

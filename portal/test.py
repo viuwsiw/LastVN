@@ -112,16 +112,17 @@ class Tests(unittest.TestCase):
     def test_tg_user(self):
         self.telegram()
         code=a.tg.issue(a,self.db,456)
-        self.api('tgregister',login='user',password=self.pw,code=code)
+        self.assertRaises(a.Problem,self.api,'tgregister',login='user',password=self.pw,code=code)
+        self.begin()
+        self.api('tgbind',password=self.pw,code=code)
         self.assertTrue(self.api('me')['telegram'])
-        self.assertNotIn('url',self.api('me'))
+        self.assertEqual(self.api('me')['url'],a.SUB+self.token)
         self.assertRaises(a.Problem,self.api,'admin')
         self.assertRaises(a.Problem,self.api,'tgregister',login='other',password=self.pw,code=code)
         self.assertRaises(a.Problem,self.api,'tgregister',login='other',password=self.pw,code=a.tg.issue(a,self.db,456))
         self.assertRaises(a.Problem,self.api,'tgregister',login='other',password=self.pw,code=a.tg.issue(a,self.db,123))
         self.assertRaises(a.Problem,self.api,'tgregister',login='mama_test',password=self.pw,code=code)
-        self.begin()
-        self.api('tgbind',password=self.pw,code=a.tg.issue(a,self.db,789))
+        self.assertRaises(a.Problem,self.api,'tgbind',password=self.pw,code=a.tg.issue(a,self.db,789))
         self.assertRaises(a.Problem,self.api,'admin')
         with patch.object(a.tg,'call') as call:
             msg=dict(chat=dict(type='group',id=789),text='/start',**{'from':dict(id=789)})
@@ -134,7 +135,11 @@ class Tests(unittest.TestCase):
     def test_admin(self):
         self.telegram()
         a.SNAP.write_text(a.SNAP.read_text().replace('old','mama_test'))
-        self.api('activate',login='mama_test',password='1111',next=self.pw,link=a.SUB+self.token)
+        self.assertRaises(a.Problem,self.api,'activate',login='mama_test',password='1111',next=self.pw,link=a.SUB+self.token)
+        with self.db:
+            self.db.execute("INSERT INTO users(name,salt,pw,binding) VALUES('mama_test',?,?,?)",
+                            (*a.new_password(self.pw),a.digest(self.token)))
+        self.api('login',login='mama_test',password=self.pw)
         self.assertRaises(a.Problem,self.api,'admin')
         self.assertRaises(a.Problem,self.api,'tgbind',password=self.pw,code=a.tg.issue(a,self.db,456))
         self.api('tgbind',password=self.pw,code=a.tg.issue(a,self.db,123))
@@ -265,7 +270,11 @@ class Tests(unittest.TestCase):
         self.begin()
         self.assertEqual(self.api('me')['url'],a.SUB+self.token)
         self.assertRaises(a.Problem,self.begin)
-        self.assertRaises(a.Problem,self.api,'login',login='old',password='1111')
+        self.api('logout')
+        self.assertEqual(self.api('login',login='old',password='1111')['screen'],'activate')
+        self.assertEqual(self.api('me')['screen'],'login')
+        self.assertRaises(a.Problem,self.begin)
+        self.api('login',login='old',password=self.pw)
         a.SNAP.write_text('{}')
         self.assertNotIn('url',self.api('me'))
 
@@ -279,35 +288,40 @@ class Tests(unittest.TestCase):
         self.api('reset',login='old')
         self.assertEqual(self.sent[-1][1],'reset')
 
-    def test_signup(self):
-        form=dict(login='new',email=self.mail,password=self.pw)
-        r=self.api('register',**form)
-        self.assertEqual(self.api('me')['screen'],'login')
-        self.api('register',**form,challenge=r['challenge'],code=self.sent[-1][-1])
-        self.assertNotIn('url',self.api('me'))
+    def test_closed_signup_and_recovery(self):
+        self.assertRaises(a.Problem,self.api,'register',login='new',email=self.mail,password=self.pw)
+        self.assertFalse(self.sent)
+        self.begin()
+        form=dict(email=self.mail,password=self.pw)
+        r=self.api('bind',**form)
+        self.assertFalse(self.api('me').get('email'))
+        self.api('bind',**form,challenge=r['challenge'],code=self.sent[-1][-1])
+        self.assertEqual(self.api('me')['email'],self.mail)
         sid=self.sid
-        r=self.api('reset',login='new')
-        reset=dict(login='new',challenge=r['challenge'],code=self.sent[-1][-1],next='updated-pass')
+        r=self.api('reset',login='old')
+        reset=dict(login='old',challenge=r['challenge'],code=self.sent[-1][-1],next='updated-pass')
         self.api('reset',**reset)
         self.assertRaises(a.Problem,self.api,'reset',**reset)
         self.sid=sid
         self.assertEqual(self.api('me')['screen'],'login')
-        self.api('login',login='new',password='updated-pass')
-        self.assertEqual(self.api('me')['login'],'new')
+        self.api('login',login='old',password='updated-pass')
+        self.assertEqual(self.api('me')['login'],'old')
 
     def test_attempts(self):
-        form=dict(login='new',email=self.mail,password=self.pw)
-        r=self.api('register',**form)
+        self.begin()
+        form=dict(email=self.mail,password=self.pw)
+        r=self.api('bind',**form)
         for _ in range(5):
-            self.assertRaises(a.Problem,self.api,'register',**form,challenge=r['challenge'],code='invalid')
-        self.assertRaises(a.Problem,self.api,'register',**form,challenge=r['challenge'],code=self.sent[-1][-1])
+            self.assertRaises(a.Problem,self.api,'bind',**form,challenge=r['challenge'],code='invalid')
+        self.assertRaises(a.Problem,self.api,'bind',**form,challenge=r['challenge'],code=self.sent[-1][-1])
 
     def test_expiry(self):
-        form=dict(login='new',email=self.mail,password=self.pw)
-        r=self.api('register',**form)
+        self.begin()
+        form=dict(email=self.mail,password=self.pw)
+        r=self.api('bind',**form)
         with self.db:
             self.db.execute('UPDATE challenges SET expires=0')
-        self.assertRaises(a.Problem,self.api,'register',**form,challenge=r['challenge'],code=self.sent[-1][-1])
+        self.assertRaises(a.Problem,self.api,'bind',**form,challenge=r['challenge'],code=self.sent[-1][-1])
 
     def test_rotation(self):
         self.begin()
@@ -336,15 +350,16 @@ class Tests(unittest.TestCase):
         self.assertIn('href="https://lastvn.ru/"',card)
 
     def test_mail_feedback(self):
-        form=dict(login='sample',email=self.mail,password=self.pw)
-        r=self.api('register',**form)
+        self.begin()
+        form=dict(email=self.mail,password=self.pw)
+        r=self.api('bind',**form)
         self.assertEqual(r['message'],'Код отправлен на почту')
         code=self.sent[-1][-1]
         with self.db:
             self.db.execute('DELETE FROM limits')
         with patch.object(a,'send',side_effect=TimeoutError):
-            self.assertRaisesRegex(a.Problem,'Сервис авторизации не отвечает',self.api,'register',**form)
-        self.api('register',**form,challenge=r['challenge'],code=code)
+            self.assertRaisesRegex(a.Problem,'Сервис авторизации не отвечает',self.api,'bind',**form)
+        self.api('bind',**form,challenge=r['challenge'],code=code)
 
     def test_connections(self):
         self.assertRaises(a.Problem,self.api,'visits',action='on')

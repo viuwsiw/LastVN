@@ -33,6 +33,7 @@ policy = (f"default-src 'none'; img-src 'self'; script-src {source_hash(app)} {s
 meta = f'<meta http-equiv="Content-Security-Policy" content="{policy}"><meta name="referrer" content="no-referrer">'
 s = s.replace('<!--styles-->', meta + '<style>' + styles + '</style>')
 if not control:
+    sys.path.insert(0, str(root.resolve()))
     import policy_ui
     s=policy_ui.page(s)
 (root/('control.html' if control else 'index.html')).write_text(s)

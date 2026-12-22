@@ -55,6 +55,7 @@ class PortTest(unittest.TestCase):
                 (root/token).write_bytes(RAW)
                 for suffix in ('?format=profile',''):
                     obj=object.__new__(handler)
+                    obj.command="GET"
                     obj.path='/sub/'+token+suffix
                     obj.headers={}
                     with patch.object(obj,'answer') as reply:

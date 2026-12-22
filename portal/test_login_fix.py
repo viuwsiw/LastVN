@@ -27,21 +27,20 @@ class Login(unittest.TestCase):
         self.provider.verify = Mock(return_value=("sub", 123, "untrusted"))
 
     def test_bot_login_separation_and_replay(self):
-        import re
-        bot=app.tg
-        with patch.multiple(bot,username="fixture_bot",token="fixture"),patch.object(bot,"call") as call:
-            msg=dict(chat=dict(type="private",id=123),text="/start login")
-            msg["from"]=dict(id=123)
-            bot.handle(app,self.db,dict(message=msg))
-            code=re.search(r"[A-F0-9]{12}",call.call_args.kwargs["text"])[0]
-            args=(app,self.db,dict(code=code),"test")
-            self.assertFalse(self.db.execute("SELECT 1 FROM tg_codes WHERE secret=?",(bot.secret(code),)).fetchone())
-            result,key=bot.login(*args)
-            self.assertTrue(key)
-            self.assertFalse(self.db.execute("SELECT 1 FROM tg_admin").fetchone())
-            self.assertRaises(app.Problem,bot.login,*args)
-            plain=bot.issue(app,self.db,123)
-            self.assertRaises(app.Problem,bot.login,app,self.db,dict(code=plain),"test")
+        approval = app.bot_approval
+        with patch.multiple(app.tg,username="fixture_bot",token="fixture"), \
+                patch.object(approval,"SEND"), patch.object(approval.threading,"Thread"):
+            form,browser=approval.begin(app,self.db,dict(login="alice",policy="read-v1"),"test","")
+        form["op"]="approval_poll"
+        action="auth:y:"+form["request"]
+        approval.decide(self.db,456,action)
+        self.assertEqual(approval.poll(app,self.db,form,browser),({"state":"wait"},None))
+        approval.decide(self.db,123,action)
+        self.assertEqual(approval.poll(app,self.db,form,"wrong"),({"state":"expired"},None))
+        self.assertTrue(approval.poll(app,self.db,form,browser)[1])
+        self.assertFalse(self.db.execute("SELECT 1 FROM tg_admin").fetchone())
+        self.assertEqual(approval.poll(app,self.db,form,browser),({"state":"expired"},None))
+        self.assertRaises(app.Problem,app.run,self.db,dict(op="tglogin",code="test"),"","test")
 
     def start(self):
         url, self.browser = tg.begin(
