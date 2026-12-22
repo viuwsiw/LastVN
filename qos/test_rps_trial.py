@@ -49,3 +49,44 @@ class Trial(TestCase):
         (r.NIC/'queues/rx-1').mkdir()
         self.assertRaises(RuntimeError,r.start)
         self.run_cmd.assert_not_called()
+
+    def irq(self,cpu):
+        proc=r.ROOT/'proc'
+        self.enterContext(patch.object(r,'PROC',proc))
+        (r.NIC/'device').symlink_to(r.ROOT/'virtio2')
+        folder=proc/'irq/27'
+        folder.mkdir(parents=True)
+        (proc/'interrupts').write_text(' 26: 100 virtio1-input.0\n 27: 20 PCI-MSI virtio2-input.0\n 28: 99 virtio2-output.0\n')
+        (folder/'effective_affinity_list').write_text(cpu)
+
+    def test_game(self):
+        self.irq('0')
+        r.start(game=True)
+        self.assertEqual(r.mask(),14)
+        r.rollback(self.run_cmd.call_args_list[0].args[0][-1])
+        self.assertEqual(r.mask(),0)
+
+    def test_game_nonzero_irq_and_other_change(self):
+        self.irq('2')
+        r.start(game=True)
+        self.assertEqual(r.mask(),11)
+        r.MASK.write_text('f')
+        r.rollback()
+        self.assertEqual(r.mask(),15)
+
+    def test_shared_cpu_mask(self):
+        self.irq('0-3')
+        self.assertRaises(RuntimeError,r.start,True)
+        self.run_cmd.assert_not_called()
+
+    def test_old_rollback(self):
+        r.STATE.write_text('old 2')
+        r.MASK.write_text('f')
+        r.rollback('old')
+        self.assertEqual(r.mask(),0)
+
+    def test_game_irq_moves(self):
+        with patch.object(r,'receive_cpu',side_effect=[0,1]):
+            self.assertRaises(RuntimeError,r.start,True)
+        self.assertEqual(r.mask(),0)
+        self.assertFalse(r.STATE.exists())

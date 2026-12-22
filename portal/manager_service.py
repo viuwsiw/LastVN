@@ -53,7 +53,7 @@ def plan(args):
     if op in ('add','reissue') and HQ.exists():
         cfg = json.loads(HQ.read_text())
         count = sum(not i.get('blocked') for i in json.loads(POLICY.read_text()).values())
-        if (count+1)*cfg['cir']*(2 if cfg['shared'] else 1)>cfg['pool']:
+        if (count+1)*(2 if cfg['shared'] else 1)>cfg['pool']:
             raise OverflowError
     return [ADMIN_CLI,op,name],labels[op]
 

@@ -151,6 +151,7 @@ class LastOS:
             load = 1 - (idle - previous_idle) / (total - previous_total)
             self.cpu = f"{max(0, min(100, load * 100)):.0f}%"
         self.previous_cpu = total, idle
+        self.sample_cores()
         self.memory = memory_usage()
         self.disk = root_filesystem_usage()
         self.cc = read_system_file("/proc/sys/net/ipv4/tcp_congestion_control") or "—"
@@ -176,7 +177,10 @@ class LastOS:
             return
         self.put(4, 2, f"CPU {self.cpu}  ·  RAM {self.memory}")
         self.put(5, 2, f"Диск {self.disk}  ·  TCP {self.cc}")
-        self.put(6, 2, "D Сервисы   U Пользователи   S Безопасность")
+        self.put(6, 2, "D Службы  U Люди  S Защита  H Железо")
+        if self.panel == "hardware":
+            self.draw_hardware(height)
+            return
         if self.panel == "users":
             self.draw_users(height)
             return
@@ -413,6 +417,63 @@ class LastOS:
         finally:
             self.screen.timeout(500)
 
+
+    def sample_cores(self):
+        rows = {}
+        for line in read_system_file("/proc/stat").splitlines():
+            fields = line.split()
+            if len(fields) >= 9 and fields[0].startswith("cpu") and fields[0][3:].isdigit():
+                v = list(map(int, fields[1:9]))
+                rows[fields[0]] = (sum(v), v[3]+v[4], v[7], v[6])
+        self.core_lines = []
+        previous = getattr(self, "core_ticks", {})
+        for name, ticks in rows.items():
+            total, idle, steal, soft = [n-p for n,p in zip(ticks, previous.get(name,ticks))]
+            if total <= 0:
+                self.core_lines.append(name+"    …")
+            else:
+                busy = max(0, total-idle-steal)
+                self.core_lines.append(f"{name}   {100*busy/total:5.1f}%   {100*soft/total:5.1f}%   {100*steal/total:5.1f}%")
+        self.core_ticks = rows
+
+    def draw_hardware(self, height):
+        self.put(7, 2, "vCPU   Занято   SoftIRQ   Steal", curses.A_BOLD)
+        for i, line in enumerate(self.core_lines[:height-13]):
+            self.put(8+i, 2, line)
+        path = "/sys/class/net/net0/queues/rx-0/rps_cpus"
+        value = read_system_file(path).replace(",", "")
+        try:
+            bits = int(value,16)
+            cpus = ",".join(str(i) for i in range(bits.bit_length()) if bits & (1<<i))
+        except ValueError:
+            cpus = "нет данных"
+        self.put(height-5, 2, "net0 RX0 · RPS " + (cpus or "выкл"))
+        self.put(height-4, 2, "I Службы и CPU    D Назад")
+        self.put(height-3, 2, "G RPS на 5 минут    B Откат RPS")
+        self.put(height-2, 2, self.message)
+        self.screen.refresh()
+
+    def hardware_key(self, key):
+        action = {ord("g"):"game",ord("b"):"rollback",ord("i"):"status"}.get(key)
+        if not action:
+            return
+        if os.geteuid():
+            self.message = "Нужны права root"
+            return
+        if action != "status":
+            self.message = ("RPS на 5 минут?" if action == "game" else "Откатить пробу RPS?") + " Y да / N нет"
+            self.draw_dashboard()
+            self.screen.timeout(-1)
+            try:
+                accepted = self.screen.getch() in (ord("y"),ord("Y"))
+            finally:
+                self.screen.timeout(500)
+            self.message = ""
+            if not accepted:
+                return
+        code, output = command("/usr/bin/python3","-IB","/root/lastos-hw-v1/rps.py",action,timeout=70)
+        self.show_output("Linux · " + ("ошибка" if code else action), output)
+
     def restart_service(self):
         label, unit = self.current_service
         if os.geteuid() != 0:
@@ -470,6 +531,13 @@ class LastOS:
                 self.message = ""
                 if self.panel == "users":
                     self.refresh_users()
+                continue
+            if key in (ord("h"), ord("H")):
+                self.panel = "hardware"
+                self.message = ""
+                continue
+            if self.panel == "hardware":
+                self.hardware_key(key+32 if 65 <= key <= 90 else key)
                 continue
             if self.panel != "services":
                 self.admin_key(key)
