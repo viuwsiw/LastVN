@@ -56,3 +56,30 @@ class Edge(unittest.TestCase):
                 w.undo('ru',files,{b:'original'})
                 self.assertFalse(a.exists())
                 self.assertEqual(b.read_text(),'original')
+
+    def test_bot_approval(self):
+        with patch.object(w.http.client,'HTTPSConnection') as factory:
+            conn=factory.return_value
+            reply=conn.getresponse.return_value
+            reply.status=200
+            reply.headers.get_content_type.return_value='application/json'
+            reply.read.return_value=b'{"state":"expired"}'
+            w.verify_login(b'approval_begin approval_poll')
+            method,path,body,headers=conn.request.call_args.args
+            self.assertEqual((method,path),('POST','/account/'))
+            self.assertEqual(json.loads(body)['op'],'approval_poll')
+            self.assertEqual(len(json.loads(body)['request']),32)
+            self.assertTrue(headers['Cookie'].startswith('__Host-lastvn_request='))
+            conn.close.assert_called_once()
+
+    def test_wrong_approval(self):
+        for response in [(404,'text/html',b''),(200,'application/json',b'{"state":"wait"}')]:
+            with patch.object(w,'edge_get',return_value=response):
+                self.assertRaises(ValueError,w.verify_login,b'approval_begin approval_poll')
+
+    def test_legacy_callback(self):
+        with patch.object(w,'edge_get',return_value=(303,'text/html',b'')) as get:
+            w.verify_login(b'telegram_begin')
+            get.assert_called_once_with('/auth/telegram/callback','text/html')
+            get.return_value=(404,'text/html',b'')
+            self.assertRaises(ValueError,w.verify_login,b'telegram_begin')

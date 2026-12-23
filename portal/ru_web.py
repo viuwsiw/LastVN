@@ -272,16 +272,37 @@ def undo(role,files,old):
     print('RESTORED',role)
 
 
-def edge_get(path,accept):
+def edge_get(path,accept,*,poll=False):
     # No token in process arguments, logs or diagnostic output.
     conn=http.client.HTTPSConnection(HOST,443,timeout=12)
     conn._create_connection=lambda addr,timeout,*args:socket.create_connection((RU,443),timeout)
     try:
-        conn.request('GET',path,headers={'Accept':accept})
+        if poll:
+            # A nonexistent request and browser cannot start a login or notify a user.
+            conn.request('POST',path,json.dumps(dict(op='approval_poll',request=secrets.token_urlsafe(24))),
+                         {'Accept':accept,'Content-Type':'application/json','Origin':'https://'+HOST,
+                          'Cookie':'__Host-lastvn_request='+secrets.token_urlsafe(32)})
+        else:
+            conn.request('GET',path,headers={'Accept':accept})
         reply=conn.getresponse()
         return reply.status,reply.headers.get_content_type(),reply.read(2*1024*1024)
     finally:
         conn.close()
+
+
+def verify_login(page):
+    if b'approval_begin' in page or b'approval_poll' in page:
+        if not (b'approval_begin' in page and b'approval_poll' in page):
+            raise ValueError('Incomplete Telegram approval UI')
+        status,mime,data=edge_get('/account/','application/json',poll=True)
+        if status!=200 or mime!='application/json' or json.loads(data)!={'state':'expired'}:
+            raise ValueError(f'Approval poll failed HTTP {status} ({mime})')
+        print('APPROVAL_POLL_OK')
+    elif b'telegram_begin' in page or '/auth/telegram/callback' in Path('/etc/nginx/conf.d/lastvn-domain.conf').read_text():
+        status=edge_get('/auth/telegram/callback','text/html')[0]
+        if status!=303:
+            raise ValueError(f'Callback missing HTTP {status}')
+        print('CALLBACK_OK')
 
 
 def confirm():
@@ -289,10 +310,7 @@ def confirm():
     status,mime,page=edge_get('/','text/html')
     if status!=200 or mime!='text/html' or page!=Path('/opt/lastvn-portal/index.html').read_bytes():
         raise ValueError('Different portal on RU')
-    if '/auth/telegram/callback' in Path('/etc/nginx/conf.d/lastvn-domain.conf').read_text():
-        if edge_get('/auth/telegram/callback','text/html')[0]!=303:
-            raise ValueError('Callback missing')
-        print('CALLBACK_OK')
+    verify_login(page)
     accounts=json.loads(Path('/run/lastvn-data/accounts.json').read_bytes())
     for item in accounts.values():
         if not item.get('active'):
