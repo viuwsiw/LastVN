@@ -20,6 +20,10 @@ with sync_playwright() as pw:
         def shot(name):
             p.wait_for_timeout(480)
             assert p.evaluate('document.documentElement.scrollWidth<=innerWidth'),name
+            if name in ('register','login'):
+                box=p.locator('.authbox').bounding_box()
+                assert abs(box['x']+box['width']/2-width/2)<2
+                assert abs(box['y']+box['height']/2-p.viewport_size['height']/2)<30
             if width>320:
                 p.screenshot(path=str(out/f'{name}{width}.png'),full_page=name=='subscriptions')
         def login():
@@ -37,6 +41,7 @@ with sync_playwright() as pw:
         assert p.locator('.plan').count()==0
         p.click('#leave')
         p.click('#switchAuth')
+        shot('login')
         login()
         p.click('#leave')
         p.click('#example')

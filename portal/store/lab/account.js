@@ -13,8 +13,6 @@
   if(users.has(saved))session=saved
  }catch{}
  const logo=selector=>$(selector+' svg').cloneNode(true)
- $('.orb').append(logo('.brand'))
- document.querySelectorAll('.orbit').forEach((el,i)=>el.style.setProperty('--a',i*15+'deg'))
  for(const el of document.querySelectorAll('.catalogue a'))el.prepend(logo(el.hash==='#spotify'?'#menu .spot':'#menu .ai'))
  const date=n=>new Date(n).toLocaleDateString('ru-RU',{day:'numeric',month:'short',year:'numeric'}).replace(' г.','')
  const days=n=>n+' '+(n%100>=11&&n%100<=14?'дней':n%10===1?'день':[2,3,4].includes(n%10)?'дня':'дней')
