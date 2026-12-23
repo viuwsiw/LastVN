@@ -38,12 +38,32 @@ def orders(text):
 
 
 def nginx(text):
+    """Match the portal and shop together, leaving the port 80 redirect intact."""
     import re
-    if 'location = /vpn ' in text or 'server_name lastvn.ru;' not in text:
-        raise ValueError('Unexpected host or existing VPN route')
-    root,=re.findall(r'location = / \{[^{}]*\}',text)
-    shop,=re.findall(r'location = /shop \{[^{}]*\}',text)
-    if '/index.html' not in root or '/shop.html' not in shop:
-        raise ValueError('Unexpected site paths')
-    return once(text,root,root.replace('location = / {','location = /vpn {')+
-                '\n    '+shop.replace('location = /shop {','location = / {'))
+    # The managed files are sequences of server blocks. Only match the
+    # original static handlers, never a redirect or a proxy on another host.
+    candidates=[]
+    for server in re.finditer(r'(?ms)^[ \t]*server\s*\{.*?(?=^[ \t]*server\s*\{|\Z)',text):
+        block=server.group()
+        if not re.search(r'(?m)^\s*server_name\s+lastvn\.ru\s*;',block):
+            continue
+        def routes(path):
+            return list(re.finditer(r'(?m)^[ \t]*location\s*=\s*('+re.escape(path)+r')\s*\{([^{}]*)\}',block))
+        roots=routes('/')
+        shops=routes('/shop')
+        if not any(re.search(r'(?m)^\s*try_files\s+/index\.html\s+=404\s*;',r[2]) for r in roots):
+            continue
+        if len(roots)!=1 or len(shops)!=1 or re.search(r'(?m)^\s*location\s*=\s*/vpn\s*\{',block):
+            raise ValueError('Ambiguous portal routes or /vpn already installed')
+        root,shop=roots[0],shops[0]
+        if not (re.search(r'(?m)^\s*root\s+/opt/lastvn-portal\s*;',root[2]) and
+                re.search(r'(?m)^\s*alias\s+/opt/lastvn-portal/shop\.html\s*;',shop[2])):
+            raise ValueError('Unexpected site paths')
+        def rename(match,path):
+            return block[match.start():match.start(1)]+path+block[match.end(1):match.end()]
+        candidates.append((server.start()+root.start(),server.start()+root.end(),
+                           rename(root,'/vpn')+'\n'+rename(shop,'/')))
+    if len(candidates)!=1:
+        raise ValueError(f'Expected one lastvn.ru portal host, found {len(candidates)}')
+    start,end,replacement=candidates[0]
+    return text[:start]+replacement+text[end:]
