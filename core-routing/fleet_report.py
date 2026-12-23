@@ -10,9 +10,12 @@ def summarize(run):
     seconds=run['seconds']
     if len(calls)!=6 or len(rows)!=(20 if run['window'] else 0):
         raise ValueError('incomplete run')
-    if any(d['verified']!=d['sent'] or not d['sent'] for d in rows):
+    if any(d['verified']>d['sent'] or not d['verified'] or
+           (d['verified']!=d['sent'] and not d.get('interruptions')) for d in rows):
         raise ValueError('payload count')
-    result={'window_KiB':32*run['window'],'media':'QUIC' if run['hybrid'] else 'WS',
+    result={'interruptions':sum(len(d.get('interruptions',[])) for d in rows),
+            'unconfirmed_blocks':sum(d['sent']-d['verified'] for d in rows),
+            'window_KiB':32*run['window'],'media':'QUIC' if run['hybrid'] else 'WS',
             'seconds':seconds,'target':round(sum(d['target'] for d in rows),1),
             'mbps_each_way':round(sum(d['mbps'] for d in rows),1)}
     for service in ('telemost.yandex.ru','zoom.us'):

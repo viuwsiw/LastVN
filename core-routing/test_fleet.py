@@ -53,3 +53,28 @@ class Fleet(unittest.TestCase):
         media.datagram_received(payload,None)
         self.assertEqual(list(media.arrivals),[4])
         self.assertEqual(media.routes,{1})
+
+
+class Recovery(unittest.IsolatedAsyncioTestCase):
+    async def test_disconnect_count(self):
+        class Writer:
+            def close(self):
+                pass
+        pair=(None,Writer())
+        async def reconnect():
+            return pair
+        async def simulate(pair,probe,rates,start,window,i,stats):
+            stats['sent']+=1
+            if stats['sent']==1:
+                raise ExceptionGroup('transport',[ConnectionResetError()])
+            stats.update(verified=1,ontime=1,probe_ms=[12.])
+        with patch.object(fleet,'transfer',simulate):
+            result=await fleet.device(pair,pair,[10,20],fleet.clock(),2,1,reconnect)
+        self.assertEqual(len(result['interruptions']),1)
+        self.assertEqual(result['sent']-result['verified'],1)
+
+    async def test_corruption_stops_trial(self):
+        async def corrupt(*args):
+            raise ExceptionGroup('data',[ValueError('payload mismatch')])
+        with patch.object(fleet,'transfer',corrupt),self.assertRaises(ExceptionGroup):
+            await fleet.device(None,None,[10],fleet.clock(),2,0,None)

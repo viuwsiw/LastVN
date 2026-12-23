@@ -104,6 +104,7 @@ class PathModel:
                 job.cancel()
             peer.close()
             writer.close()
+            await aio.gather(*jobs,return_exceptions=True)
 
 
 class Datagram(aio.DatagramProtocol):

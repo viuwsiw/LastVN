@@ -63,7 +63,7 @@ def steering(before, nic=Path('/sys/class/net/net0')):
     if len(before)==len(after):
         counts={i:after[i]-before[i] for i in cpus if i<len(after) and after[i]>=before[i]}
     masks={}
-    for path in sorted(nic.glob('rx-*/rps_cpus')):
+    for path in sorted(nic.glob('queues/rx-*/rps_cpus')):
         try:
             masks[path.parent.name]=path.read_text().strip()
         except OSError:

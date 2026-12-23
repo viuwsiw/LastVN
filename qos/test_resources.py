@@ -97,7 +97,7 @@ class RUHardware(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(r,'PROC',Path(tmp)), \
              patch.object(r.os,'sched_getaffinity',return_value={0,1}):
             nic=Path(tmp)/'net0'
-            mask=nic/'rx-0/rps_cpus'
+            mask=nic/'queues/rx-0/rps_cpus'
             mask.parent.mkdir(parents=True)
             mask.write_text('00000003')
             (r.PROC/'softirqs').write_text(' NET_RX: 110 190\n')

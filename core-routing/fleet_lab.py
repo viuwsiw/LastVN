@@ -49,13 +49,17 @@ async def echo(reader,writer,route=0):
         writer.close()
 
 
-async def setup(stack,root,args,app,udp_sink):
+async def setup(stack,root,args,app,udp_sink,relays):
     web,ws,split=lab.port(),lab.port(),lab.port()
     lab.nginx_config(root,web,ws)
     paths=[]
     for leg in range(2):
         model=lab.PathModel('clean')
-        listener=await a.start_server(lambda r,w,m=model,i=leg:m.relay(r,w,split,i),HOST,0)
+        def accept(r,w,m=model,i=leg):
+            task=a.create_task(m.relay(r,w,split,i))
+            relays.add(task)
+            task.add_done_callback(relays.discard)
+        listener=await a.start_server(accept,HOST,0)
         stack.callback(listener.close)
         paths.append(listener.sockets[0].getsockname()[1])
     keys=[line.split(': ')[1] for line in sp.check_output([args.xray,'x25519'],text=True).splitlines()[:2]]
@@ -105,7 +109,34 @@ async def setup(stack,root,args,app,udp_sink):
     return ports,procs,calls
 
 
-async def device(pair,probe,rates,start,window,i):
+async def device(pair,probe,rates,start,window,i,reconnect):
+    stats=dict(sent=0,verified=0,ontime=0,probe_ms=[],interruptions=[])
+    for attempt in range(4):
+        try:
+            if attempt:
+                await a.sleep(.25)
+                pair,probe=await reconnect(),await reconnect()
+            await transfer(pair,probe,rates,start,window,i,stats)
+            break
+        except (OSError,a.IncompleteReadError,ExceptionGroup) as exc:
+            if isinstance(exc,ExceptionGroup):
+                network,fatal=exc.split((OSError,a.IncompleteReadError))
+                if fatal:
+                    raise
+                exc=network.exceptions[0]
+            stats['interruptions'].append(dict(at_s=round(clock()-start,3),reason=type(exc).__name__))
+            pair[1].close()
+            probe[1].close()
+            if attempt==3 or clock()>=start+len(rates):
+                raise RuntimeError(f'device {i} {PROFILES[i]} lost connection') from exc
+    ontime=stats.pop('ontime')
+    if not ontime or not stats['probe_ms']:
+        raise RuntimeError('empty sample')
+    return dict(device=i,profile=PROFILES[i],target=statistics.mean(rates),
+                mbps=ontime*BLOCK*8e-6/len(rates),**stats)
+
+
+async def transfer(pair,probe,rates,start,window,i,stats):
     reader,writer=pair
     pr,pw=probe
     credit=a.Semaphore(window)
@@ -155,22 +186,36 @@ async def device(pair,probe,rates,start,window,i):
             samples.append(round((clock()-t)*1000,2))
             await a.sleep(.5)
 
-    async with a.TaskGroup() as group:
-        group.create_task(pump())
-        group.create_task(ping())
-        rx=group.create_task(receive())
-        await finished.wait()
-        # A receiver may already be waiting for the first byte after the final block.
-        while received<sent:
-            await a.sleep(.005)
-        rx.cancel()
-    if not ontime or not samples:
-        raise RuntimeError('empty sample')
-    return dict(device=i,profile=PROFILES[i],target=statistics.mean(rates),
-                mbps=ontime*BLOCK*8e-6/len(rates),sent=sent,verified=received,probe_ms=samples)
+    try:
+        async with a.TaskGroup() as group:
+            group.create_task(pump())
+            group.create_task(ping())
+            rx=group.create_task(receive())
+            await finished.wait()
+            # A receiver may already be waiting for the first byte after the final block.
+            while received<sent:
+                await a.sleep(.005)
+            rx.cancel()
+    finally:
+        stats['sent']+=sent
+        stats['verified']+=received
+        stats['ontime']+=ontime
+        stats['probe_ms'].extend(samples)
 
 
 async def trial(args,window,hybrid):
+    # Keep strong references until all local forwarding tasks have finished.
+    relays=set()
+    try:
+        return await run_fleet(args,window,hybrid,relays)
+    finally:
+        pending=list(relays)
+        for task in pending:
+            task.cancel()
+        await a.gather(*pending,return_exceptions=True)
+
+
+async def run_fleet(args,window,hybrid,relays):
     with ExitStack() as stack:
         root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root/'logs').mkdir()
@@ -182,7 +227,7 @@ async def trial(args,window,hybrid):
         stack.callback(service.close)
         stack.callback(udp.close)
         with ExitStack() as clients:
-            ports,procs,calls=await setup(stack,root,args,service.sockets[0].getsockname()[1],udp.sockets[0].getsockname()[1])
+            ports,procs,calls=await setup(stack,root,args,service.sockets[0].getsockname()[1],udp.sockets[0].getsockname()[1],relays)
             await a.gather(*(conf.verify(calls[True,6+i],route) for i,route in enumerate(conf.CHECKS.values())))
             rates=schedule(args.seed,args.seconds)
             async def connect(port):
@@ -202,7 +247,7 @@ async def trial(args,window,hybrid):
             await a.sleep(1)
             start=clock()+.2
             async with a.timeout(args.seconds+30):
-                data=await a.gather(*(conf.call(calls[hybrid,i],i,hybrid,start,args.seconds) for i in range(6)),*(device(pairs[i],pairs[i+20],r,start,window,i) for i,r in enumerate(rates)))
+                data=await a.gather(*(conf.call(calls[hybrid,i],i,hybrid,start,args.seconds) for i in range(6)),*(device(pairs[i],pairs[i+20],r,start,window,i,lambda i=i:connect(ports[i])) for i,r in enumerate(rates)))
             rss=[int(Path(f'/proc/{p.pid}/status').read_text().split('VmHWM:')[1].split()[0]) for p in procs]
             print(json.dumps(dict(window=window,seconds=args.seconds,seed=args.seed,peak_kib=rss,hybrid=hybrid,calls=data[:6],rows=data[6:])),flush=True)
 
