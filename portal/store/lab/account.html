@@ -1,0 +1,26 @@
+<div id="shopAccount" hidden>
+ <div id="identity" hidden>
+  <div class="brandart" aria-hidden="true"><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orbit"></div><div class="orb"></div></div>
+  <div class="glass authbox">
+   <div class="kicker">Магазин LastVN</div>
+   <h1 id="authTitle">Регистрация</h1>
+   <p id="authHint"></p>
+   <form id="shopAuth">
+    <label id="mailLabel">Электронная почта<input type="email" required maxlength="160" placeholder="name@example.com" autocomplete="off"></label>
+    <label id="pinLabel" hidden>Код подтверждения<input type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" placeholder="000000"></label>
+    <p id="shopError" role="alert"></p>
+    <button class="pill" type="submit">Получить код</button>
+   </form>
+   <button id="switchAuth"></button>
+   <button id="example">Посмотреть пример кабинета →</button>
+  </div>
+ </div>
+ <div id="myPlans" hidden>
+  <div class="kicker">Личный кабинет</div>
+  <div class="planHeading"><h1>Мои подписки</h1><div id="who"><span></span><button id="leave">Выйти</button></div></div>
+  <div id="filters" role="group" aria-label="Статус подписок"></div>
+  <div id="subscriptions" aria-live="polite"></div>
+  <div class="glass catalogue"><div><b>Добавить подписку</b><p>Выберите сервис в магазине</p></div><div><a class="pill" href="#spotify">Spotify</a><a class="pill" href="#plus">ChatGPT</a></div></div>
+ </div>
+ <div class="testnote">Стенд · Данные хранятся в этой вкладке. Письма и платежи отключены.</div>
+</div>
