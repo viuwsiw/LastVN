@@ -22,7 +22,7 @@ VPN = ('xray','nginx','haproxy','lastvn-front','lastvn-ws','lastvn-direct-ws','l
 GROUPS = {
     'DE': {'net': VPN+('lastos-limits','lastvn-hq'),
            'auth': ('lastvn-portal','lastvn-auth','lastvn-subscription'), 'bg': BACKGROUND},
-    'RU': {'net': VPN+('lastvn-web-ru','lastvn-ru-relay'), 'bg': BACKGROUND}
+    'RU': {'net': VPN+('lastvn-web-ru','lastvn-ru-relay','lastvn-ru6-egress'), 'bg': BACKGROUND}
 }
 # Relative weights only when there is CPU contention. Leave custom weights alone.
 WEIGHTS = {
@@ -40,9 +40,35 @@ def role():
     cpus = os.cpu_count()
     if de and cpus in (4, 5):
         return 'DE'
-    if ru and not de and cpus == 1:
+    if ru and not de and cpus in (1, 2):
         return 'RU'
     raise RuntimeError('UNKNOWN_VPS_ROLE_OR_CPU_COUNT')
+
+
+def receive_counts():
+    # NET_RX softirq invocations across all interfaces, not packet counts.
+    try:
+        for line in (PROC/'softirqs').read_text().splitlines():
+            if line.strip().startswith('NET_RX:'):
+                return list(map(int,line.split()[1:]))
+    except (OSError,ValueError):
+        pass
+    return []
+
+
+def steering(before, nic=Path('/sys/class/net/net0')):
+    after=receive_counts()
+    cpus=sorted(os.sched_getaffinity(0))
+    counts={}
+    if len(before)==len(after):
+        counts={i:after[i]-before[i] for i in cpus if i<len(after) and after[i]>=before[i]}
+    masks={}
+    for path in sorted(nic.glob('rx-*/rps_cpus')):
+        try:
+            masks[path.parent.name]=path.read_text().strip()
+        except OSError:
+            masks[path.parent.name]='unavailable'
+    return dict(cpus=cpus,net_rx_delta=counts,interface=nic.name,rps=masks)
 
 
 def ticks():
@@ -352,9 +378,11 @@ def main(action):
             print('LAST_SAMPLE', (RUN/'status').read_text())
         return
     if action=='observe':
+        rx=receive_counts()
         before=ticks()
         time.sleep(2)
         s=sample(before,ticks())
+        print('RECEIVE',steering(rx))
         proposed=level(s,node,1)
         print(node,'SAMPLE',NAMES[proposed],s)
         for key,row in Controller(node).reconcile(proposed,True).items():

@@ -73,3 +73,35 @@ class Adaptive(unittest.TestCase):
         self.assertTrue(c.path.exists())
         r.Controller('DE').restore()
         self.assertEqual(r.Controller('DE').changes,{})
+
+
+class RUHardware(unittest.TestCase):
+    def test_role(self):
+        for marker,n,expected in [('RU',1,'RU'),('RU',2,'RU'),('RU',3,None),
+                                   ('DE',4,'DE'),('DE',5,'DE'),('DE',2,None),('',2,None)]:
+            markers={'DE':'/etc/lastvn-central-de','RU':'/etc/lastvn-web-ru.json'}
+            with self.subTest(marker=marker,n=n), patch.object(r.os,'cpu_count',return_value=n), \
+                 patch.object(Path,'is_file',lambda p:str(p)==markers.get(marker)):
+                if expected:
+                    self.assertEqual(r.role(),expected)
+                else:
+                    self.assertRaises(RuntimeError,r.role)
+
+    def test_split_group(self):
+        for mode,weight in enumerate((100,100,150,200)):
+            entry=('lastvn-ru6-egress','cpu.weight',100,weight)
+            self.assertIn(entry,list(r.params('RU',mode)))
+            self.assertNotIn(entry,list(r.params('DE',mode)))
+
+    def test_steering_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(r,'PROC',Path(tmp)), \
+             patch.object(r.os,'sched_getaffinity',return_value={0,1}):
+            nic=Path(tmp)/'net0'
+            mask=nic/'rx-0/rps_cpus'
+            mask.parent.mkdir(parents=True)
+            mask.write_text('00000003')
+            (r.PROC/'softirqs').write_text(' NET_RX: 110 190\n')
+            self.assertEqual(r.steering([100,100],nic)['net_rx_delta'],{0:10,1:90})
+            self.assertEqual(r.steering([],nic)['net_rx_delta'],{})
+            self.assertEqual(r.steering([],nic)['rps'],{'rx-0':'00000003'})
+            self.assertEqual(mask.read_text(),'00000003')

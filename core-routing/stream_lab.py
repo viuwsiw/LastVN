@@ -200,6 +200,20 @@ async def request(entry,mode):
         writer.close()
 
 
+def nginx_config(root,web,server):
+    site=f"""server {{
+        listen {HOST}:{web} ssl;
+        server_name {NAME};
+        ssl_certificate cert.pem;
+        ssl_certificate_key key.pem;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        location / {{ return 200 "fixture"; }}
+    }}"""
+    generate=runpy.run_path(str(Path(__file__).resolve().parents[1]/'lastos-subscriptions.py'))['nginx_transports']
+    site=generate(site,dict(path='/test',grpc='test')).replace(':16201;',f':{server};').replace(':16202;',f':{server};')
+    (root/'ng.conf').write_text('daemon off; master_process off; pid logs/test.pid; events {} http { access_log off; client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '+site+' }')
+
+
 async def case(root,args,keys,profile,mode,app):
     web,server,entry=port(),port(),port()
     model=PathModel(mode)
@@ -217,17 +231,7 @@ async def case(root,args,keys,profile,mode,app):
             stack.callback(listener.close)
         if profile=='ru-de':
             fronts.reverse()
-        site=f"""server {{
-    listen {HOST}:{web} ssl;
-    server_name {NAME};
-    ssl_certificate cert.pem;
-    ssl_certificate_key key.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    location / {{ return 200 "fixture"; }}
-}}"""
-        generate=runpy.run_path(str(Path(__file__).resolve().parents[1]/'lastos-subscriptions.py'))['nginx_transports']
-        site=generate(site,dict(path='/test',grpc='test')).replace(':16201;',f':{server};').replace(':16202;',f':{server};')
-        (root/'ng.conf').write_text('daemon off; master_process off; pid logs/test.pid; events {} http { access_log off; client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; '+site+' }')
+        nginx_config(root,web,server)
         cfg=config(root,profile,fronts,web,app,server,entry,keys)
         (root/'x.json').write_text(json.dumps(cfg))
         ng=start(stack,[args.nginx,'-p',str(root)+'/', '-c','ng.conf'],root)

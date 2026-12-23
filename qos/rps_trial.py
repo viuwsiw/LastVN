@@ -1,4 +1,4 @@
-"""One five-minute DE receive steering window. Never modify persistent settings."""
+"""One five-minute DE or RU receive steering window. Never modify persistent settings."""
 import fcntl
 import os
 from pathlib import Path
@@ -40,7 +40,7 @@ def receive_cpu():
 
 def describe():
     print('RPS_MASK',hex(mask()),'TRIAL',STATE.exists())
-    for name in ('xray','nginx','haproxy','lastvn-hq','lastvn-portal'):
+    for name in ('xray','nginx','haproxy','lastvn-hq','lastvn-portal','lastvn-ru6-egress','lastvn-ru6-ws','lastvn-ru-relay','lastvn-web-ru'):
         result=sp.run(['systemctl','show',name,'-p','MainPID','--value'],
                       capture_output=True,text=True,timeout=5)
         pid=result.stdout.strip()
@@ -79,16 +79,19 @@ def rollback(token=None):
     print('RPS_RESTORED')
 
 
-def start(game=False):
+def start(game=False,ru=False):
+    expected={0,1} if ru else {0,1,2,3}
     if STATE.exists():
         raise RuntimeError('TRIAL_ALREADY_ACTIVE')
-    if (os.sched_getaffinity(0)!={0,1,2,3} or list((NIC/'queues').glob('rx-*'))!=[MASK.parent]
+    if (os.sched_getaffinity(0)!=expected or list((NIC/'queues').glob('rx-*'))!=[MASK.parent]
             or mask()!=0 or Path('/run/lastvn-perf.json').exists()):
-        raise RuntimeError('EXPECTED_NET0_SINGLE_RX_FOUR_CPUS_RPS_OFF')
+        raise RuntimeError('EXPECTED_NET0_SINGLE_RX_TWO_CPUS_RPS_OFF' if ru else 'EXPECTED_NET0_SINGLE_RX_FOUR_CPUS_RPS_OFF')
     if Path('/run/lastvn-fq-trial/active').exists():
         raise RuntimeError('FQ_TRIAL_ACTIVE')
     cpu=receive_cpu() if game else None
-    target=15 ^ (1 << cpu) if game else 15
+    if game and cpu not in expected:
+        raise RuntimeError('RX_CPU_OUT_OF_RANGE')
+    target=sum(1<<i for i in expected if i!=cpu)
     token=secrets.token_hex(8)
     index=(NIC/'ifindex').read_text().strip()
     # Timer survives the console closing. An older timer cannot end a newer trial.
@@ -114,8 +117,10 @@ def start(game=False):
 
 
 if __name__=='__main__':
-    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file():
-        sys.exit('DE root only')
+    de=Path('/etc/lastvn-central-de').is_file()
+    ru=not de and any(Path(p).is_file() for p in ('/etc/lastvn-web-ru.json','/usr/local/etc/xray/lastvn-ru-relay.json'))
+    if os.geteuid() or not (de or ru or sys.argv[1:2]==['rollback']):
+        sys.exit('DE or RU root only')
     os.umask(0o077)
     ROOT.mkdir(mode=0o700,exist_ok=True)
     if ROOT.is_symlink() or ROOT.stat().st_uid or ROOT.stat().st_mode & 0o077:
@@ -124,10 +129,10 @@ if __name__=='__main__':
         fcntl.flock(lock,fcntl.LOCK_EX)
         try:
             if sys.argv[1:]==['start']:
-                start()
+                start(ru=ru)
             elif sys.argv[1:]==['game']:
                 describe()
-                start(game=True)
+                start(game=True,ru=ru)
             elif sys.argv[1:2]==['rollback'] and len(sys.argv) in (2,3):
                 rollback(*sys.argv[2:])
             elif sys.argv[1:]==['status']:

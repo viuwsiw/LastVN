@@ -90,3 +90,22 @@ class Trial(TestCase):
             self.assertRaises(RuntimeError,r.start,True)
         self.assertEqual(r.mask(),0)
         self.assertFalse(r.STATE.exists())
+
+    def test_ru_pair_and_restore(self):
+        with patch.object(r.os,'sched_getaffinity',return_value={0,1}):
+            r.start(ru=True)
+            self.assertEqual(r.mask(),3)
+            r.rollback()
+            self.assertEqual(r.mask(),0)
+            self.irq('0')
+            r.start(game=True,ru=True)
+            self.assertEqual(r.mask(),2)
+            r.rollback()
+            self.assertEqual(r.mask(),0)
+
+    def test_ru_wrong_hardware(self):
+        self.assertRaises(RuntimeError,r.start,ru=True)
+        with patch.object(r.os,'sched_getaffinity',return_value={0,1}):
+            self.irq('3')
+            self.assertRaises(RuntimeError,r.start,game=True,ru=True)
+        self.run_cmd.assert_not_called()
