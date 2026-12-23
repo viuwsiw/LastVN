@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 import conference_lab as conf
+import stable_prod
 import fleet_lab as fleet
 import stream_lab as lab
 
@@ -17,11 +18,15 @@ HOST = lab.HOST
 
 
 def profile(port, ws, quic):
-    return dict(remarks='LastVN | Stable', log=dict(loglevel='warning'),
-                inbounds=[dict(listen=HOST, port=port, protocol='socks', settings=dict(udp=True))],
-                outbounds=[ws, quic], routing=dict(domainStrategy='AsIs', rules=[
-                    dict(network='udp', domain=conf.DOMAINS, outboundTag=quic['tag']),
-                    dict(network='tcp,udp', outboundTag=ws['tag'])]))
+    settings = dict(hostname=lab.NAME, path='/test', tls_port=ws['settings']['port'],
+                    hysteria_port=quic['settings']['port'],
+                    hysteria_auth=quic['streamSettings']['hysteriaSettings']['auth'])
+    doc = stable_prod.lastvn_stable(ws['settings']['id'], settings)
+    doc['inbounds'][0]['port'] = port
+    for out, template in zip(doc['outbounds'], (ws, quic)):
+        out['settings'].update(address=HOST, id=template['settings']['id'])
+        out['streamSettings']['tlsSettings']['certificates'] = template['streamSettings']['tlsSettings']['certificates']
+    return doc
 
 
 def address(name):
