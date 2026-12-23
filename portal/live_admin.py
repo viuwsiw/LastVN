@@ -32,8 +32,13 @@ def overview(d):
 
 
 def render(bot,a,db,uid,action):
-    if action in ('live','nodes','counts'):
+    if action=='network':
+        import network_quality
+        text,rows = network_quality.bot_text(),[[('← Обзор','live')]]
+    elif action in ('live','nodes','counts'):
         text,rows = bot.dashboard(a.dashboard(),action,False)
+        if action=='live':
+            rows = rows + [[('Диагностика сети','network')]]
     elif re.fullmatch(r'web(?::[0-9]{1,6})?',action):
         text,rows = visits.bot_report(db,action)
     elif re.fullmatch(r'm:(?:list(?::[0-9]{1,6})?|(?:sessions|devices|history):[0-9]{1,6}|view:[a-f0-9]{24})',action):
@@ -52,6 +57,8 @@ def render(bot,a,db,uid,action):
                         text+='\n\n'+(speed(row) if row else 'Нет активных соединений')
                 except (ValueError,OSError,KeyError,TypeError):
                     pass
+                import network_quality
+                text+=network_quality.account_text(name)
                 rows.insert(0,[('🌐 Домены за час','domains:'+action[7:])])
     elif re.fullmatch(r'domains:[a-f0-9]{24}',action):
         import domain_stats

@@ -70,6 +70,8 @@ async function requestForm(form){
  }finally{clearTimeout(timeout)}
 }
 const labels={
+ network:['Диагностика сети','Измерим путь от этого браузера до сайта LastVN. До 16 МиБ данных. Не закрывайте вкладку.'],
+ netAdmin:['Качество сети','Серверные замеры и добровольные отчёты пользователей.'],
  activate:['Первый вход','Вставьте личную ссылку подписки LastVN и задайте пароль от 10 символов. Ссылку никому не отправляйте.'],
  login:['Личный кабинет','Введите логин или почту. Для входа через Telegram нужна привязка к этому аккаунту.'],
  invitations:['Заявки на подключение','Для управления откройте раздел «Заявки» в Telegram.'],
@@ -125,6 +127,7 @@ function overview(){
  box.prepend(sidebar)
 }
 function show(s,msg=''){
+ stopNetwork();
  clearTimeout(timer);
  let [title,intro]=labels[s], fields='',ok='',links='';
  if(s==='login'){
@@ -140,8 +143,11 @@ function show(s,msg=''){
   fields='<div id="inviteList"></div>';links=jump('admin','К обзору сервера')
  }else if(s==='visits'){
   fields='<div id="visits"></div>';links=jump('admin','К обзору сервера')
+ }else if(s==='network'||s==='netAdmin'){
+  fields='<div id="netView"></div>';
+  links=s==='network'?jump('profile','Моя подписка'):jump('admin','Обзор сервера')
  }else if(s==='admin'){
-  fields='<div id="monitor">Получаем данные…</div>';links=jump('visits','Журнал подключений')+jump('profile','Моя подписка')
+  fields='<div id="monitor">Получаем данные…</div>';links=jump('netAdmin','Диагностика сети')+jump('visits','Журнал подключений')+jump('profile','Моя подписка')
  }else if(s==='offer'){
   links=(bot&&!user?.telegram?jump('tgbind','Привязать Telegram'):'')+jump('bind','Привязать почту')+jump('profile','Позже')
  }else if(s==='verify'){
@@ -153,6 +159,7 @@ function show(s,msg=''){
  }else if(s==='profile'){
   if(!user)return openPage('profile');
   data={};fields='<p id="user"></p>';
+  fields+=jump('network','Диагностика сети');
   if(user.admin!==undefined)fields+='<button class="pill" type="button" data-go="'+(user.admin?'admin':'tgunlock')+'">Обзор сервера →</button>';
   if(user.url){
    fields+='<div class="stats">'+[['Скачано',gib(user.used)],['Отправлено',gib(user.uploaded)],['Квота',user.quota?gib(user.quota):'Безлимит'],['Личный лимит',Number.isFinite(user.rate)&&user.rate?user.rate+' Мбит/с':'Не задан']].map(([l,v])=>'<p class="glass">'+l+'<b>'+v+'</b></p>').join('')+'</div><a id="sub" class="pill">Открыть подписку</a>'+jump('copy','Скопировать ссылку')+jump('profile','Обновить данные')
@@ -188,6 +195,7 @@ function show(s,msg=''){
   }).catch(()=>list.textContent='Не удалось загрузить заявки.')
  }
  if(s==='visits')visitLog(box.querySelector('#visits'));
+ if(s==='network'||s==='netAdmin')networkView(box.querySelector('#netView'),s==='netAdmin');
  if(s==='admin')live(box.querySelector('#monitor'));
  if(s==='profile'){
   box.querySelector('#user').textContent=user.login+' · '+(user.email||'Почта не привязана')+(user.telegram?' · Telegram ✓':'');
@@ -231,6 +239,7 @@ function show(s,msg=''){
 }
 let sessionTimer, sessionDeadline=0, validating=false;
 function clearProfile(){
+ stopNetwork();
  clearTimeout(sessionTimer);clearTimeout(timer);
  enter.querySelector('span').textContent='Личный кабинет';user=null;data={};sessionDeadline=0;box.replaceChildren();box.onsubmit=null
 }
@@ -364,6 +373,7 @@ modal.onclick=async e=>{
  }catch(err){box.querySelector('[role=status]').textContent=err.message}
 };
 /*PUBLIC_UI*/async function route(){
+ stopNetwork();
  invitation=/^#invite=[a-zA-Z0-9_-]{43}$/.test(location.hash)?location.hash.slice(8):'';
  if(invitation)history.replaceState(null,'','#register');
  const failed=location.hash==='#telegram-error';
