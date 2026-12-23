@@ -35,12 +35,24 @@ def credential(raw):
 
 
 def prepare():
-    if BACK.exists() or DROP.exists():
-        raise SystemExit('PAYMENT_UPDATE_ALREADY_STAGED')
-    for path,digest in ((PAGE,OLD_PAGE),(MODULE,OLD_MODULE)):
-        if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
-            raise SystemExit('VERSION_MISMATCH '+path.name)
     module=orders((HERE/'__init__.py').read_text()).encode()
+    versions={(OLD_MODULE,OLD_PAGE)}
+    if BACK.exists():
+        for path,digest in ((PAGE,OLD_PAGE),(MODULE,OLD_MODULE)):
+            saved=BACK/path.name
+            if not saved.is_file() or hashlib.sha256(saved.read_bytes()).hexdigest()!=digest:
+                raise SystemExit('BACKUP_MISMATCH '+path.name)
+        if DROP.exists():
+            if DROP.read_text()!=f'[Service]\nLoadCredential=shop.transfer:{CRED}\n':
+                raise SystemExit('PAYMENT_DROP_MISMATCH')
+            live_page=hashlib.sha256(storefront().encode()).hexdigest()
+            versions={('e092764770ad7d4ac4238bc679da50bed8e0dfc7d5cf48a4224bdd3f34f37290',live_page),
+                      (hashlib.sha256(module).hexdigest(),live_page)}
+    elif DROP.exists():
+        raise SystemExit('MISSING_PAYMENT_BACKUP')
+    if MODULE.is_symlink() or PAGE.is_symlink() or tuple(
+            hashlib.sha256(path.read_bytes()).hexdigest() for path in (MODULE,PAGE)) not in versions:
+        raise SystemExit('VERSION_MISMATCH store')
     compile(module,str(MODULE),'exec')
     page=storefront().encode()
     if 'только для магазина'.encode() in page or b'store_member' not in page:
@@ -76,20 +88,34 @@ def rollback():
 
 def apply():
     module,page=prepare()
-    if not sys.stdin.isatty():
-        raise SystemExit('Use interactive terminal')
-    data=credential(getpass.getpass('SBP / card FIRST LAST (hidden): '))
-    BACK.mkdir(mode=0o700)
-    for path in (MODULE,PAGE):
-        write(BACK/path.name,path.read_bytes(),0o600)
-    write(CRED,data,0o600)
+    if CRED.is_file():
+        phone,card,recipient=CRED.read_text().splitlines()
+        data=credential(f'{phone} / {card} {recipient}')
+        print('REUSING_PAYMENT_DETAILS')
+    else:
+        if not sys.stdin.isatty():
+            raise SystemExit('Use interactive terminal')
+        data=credential(getpass.getpass('SBP / card FIRST LAST (hidden): '))
+    if not BACK.exists():
+        BACK.mkdir(mode=0o700)
+        for path in (MODULE,PAGE):
+            write(BACK/path.name,path.read_bytes(),0o600)
+    if not CRED.exists():
+        write(CRED,data,0o600)
+    previous={path:path.read_bytes() if path.exists() else None for path in (MODULE,PAGE,DROP)}
     try:
         write(DROP,f'[Service]\nLoadCredential=shop.transfer:{CRED}\n'.encode(),0o600)
         write(MODULE,module)
         write(PAGE,page)
         refresh(True)
     except BaseException:
-        rollback()
+        for path,body in previous.items():
+            if body is None:
+                path.unlink(missing_ok=True)
+            else:
+                write(path,body)
+        refresh(False)
+        print('PAYMENT_ROLLED_BACK')
         raise
     print('STORE_PAYMENT_OK')
 

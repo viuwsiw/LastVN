@@ -180,7 +180,12 @@ def handle_shop(a,bot,local,db,uid,action,cb,msg):
         page=int(key)
         query='SELECT * FROM shop_orders WHERE '+('uid IS NOT NULL' if admin else 'uid=?')+' ORDER BY claimed DESC,id LIMIT 7 OFFSET ?'
         items=db.execute(query,(() if admin else (uid,))+(page*6,)).fetchall()
-        rows=[[(f"№{o['id']} · {o['label'].split(' · ')[0]} · {o['amount']} ₽",'shop:view:'+o['id'])] for o in items[:6]]
+        rows=[]
+        for item in items[:6]:
+            row=[(f"№{item['id']} · {item['label'].split(' · ')[0]}",'shop:view:'+item['id'])]
+            if not admin and item['state']=='new':
+                row.append(('Реквизиты','shop:pay:'+item['id']))
+            rows.append(row)
         if page: rows.append([('←','shop:list:'+str(page-1))])
         if len(items)>6: rows.append([('→','shop:list:'+str(page+1))])
         return say(('Заказы клиентов' if admin else 'Мои заказы') if items else 'Заказов пока нет',rows+[[('Меню VPN','live' if admin else 'account')]])

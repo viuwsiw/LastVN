@@ -99,8 +99,8 @@ class Orders(unittest.TestCase):
     card='4242424242424242'
     (a.DATA/'shop.transfer').write_text('+70000000000\n'+card+'\nTEST USER\n')
     with patch.dict(os.environ,CREDENTIALS_DIRECTORY=str(a.DATA)):
-        for sku,account,state in [('pl6','existing','paid'),('tr500','none','done'),('renew','existing','cancel')]:
-            result=self.submit(sku=sku,account=account)
+        for sku,account,state in [('pk3','new','paid'),('tr500','none','done'),('renew','existing','cancel')]:
+            result=self.submit(sku=sku,account=account,register='yes' if account=='new' else 'no')
             key=result['order']
             start='/start '+result['url'].split('=')[1]
             response=self.tg(11,start)
@@ -109,7 +109,10 @@ class Orders(unittest.TestCase):
             self.assertEqual(response['reply_markup']['inline_keyboard'][0][0],
                              {'text':'Оплатить','callback_data':pay})
             self.assertNotIn(card,str(response))
-            payment=self.tg(11,pay)
+            listing=self.tg(11,'/orders')['reply_markup']['inline_keyboard']
+            shortcut=next(row[1] for row in listing if row[0].get('callback_data')=='shop:view:'+key)
+            self.assertEqual(shortcut,dict(text='Реквизиты',callback_data=pay))
+            payment=self.tg(11,shortcut['callback_data'])
             self.assertIn(f'Оплата заказа №{key} lastvn.ru',payment['text'])
             self.assertIn('+70000000000',payment['text'])
             self.assertNotIn(card,str(payment))
@@ -126,6 +129,7 @@ class Orders(unittest.TestCase):
             self.assertEqual(self.db.execute('SELECT state FROM shop_orders WHERE id=?',(key,)).fetchone()[0],'new')
             with self.db:
                 self.db.execute('UPDATE shop_orders SET state=? WHERE id=?',(state,key))
+            self.assertNotIn(pay,str(self.tg(11,'/orders')))
             self.assertNotIn('Оплатить',str(self.tg(11,'shop:view:'+key)))
             self.assertNotIn(card,str(self.tg(11,by)))
             self.assertNotIn('+70000000000',str(self.tg(11,pay)))
