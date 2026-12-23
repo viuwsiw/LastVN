@@ -19,6 +19,7 @@ case "${1:-}" in
       printf "CREATE ROLE shop_app LOGIN PASSWORD '%s';\nCREATE DATABASE lastvn_shop;\n" "$(cat "$LAB_DIR/shop.pg")" | sql postgres
       sql lastvn_shop < "$base/schema.sql"
       sql lastvn_shop < schema.sql
+      sql lastvn_shop < member_orders.sql
     fi
     ;;
   stop|ps) "${compose[@]}" "$1";;

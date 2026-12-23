@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 import portal
 from store import pg
 from .server import create_app
-from .telegram import prompt, callback, start_link
+from ..member_bot import prompt, callback, start_link
 
 
 def exercise(folder,out):
