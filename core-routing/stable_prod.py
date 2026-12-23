@@ -21,13 +21,43 @@ ANCHOR = '        if "ru-nl" in formats:'
 MARK = 'class Handler(BaseHTTPRequestHandler):'
 
 
-def lastvn_stable(uid, settings):
+def stable_media(nick, token, folder=Path('/run/lastvn-salamander')):
+    import hashlib
+    import os
+    import re
+    import time
+    from urllib.parse import parse_qs, urlsplit
+    path = folder/'links.json'
+    with path.open('rb') as f:
+        if not 0 <= time.time()-os.fstat(f.fileno()).st_mtime < 30:
+            raise ValueError('STALE_GAMING')
+        key = hashlib.sha256((nick+'\0'+token).encode()).hexdigest()
+        links = json.load(f).get(key)
+    if not isinstance(links, list) or not links:
+        raise ValueError('NO_GAMING_ACCOUNT')
+    url = urlsplit(links[0])
+    q = parse_qs(url.query, strict_parsing=True)
+    mask = q.pop('obfs-password', [])
+    if not (url.scheme=='hysteria2' and url.hostname=='92.243.74.67' and url.port==19461
+            and url.password is None and re.fullmatch('[a-f0-9]{64}', url.username or '')
+            and len(mask)==1 and re.fullmatch('[a-f0-9]{64}', mask[0])
+            and q==dict(sni=['lastvn.ru'], alpn=['h3'], insecure=['0'], obfs=['salamander'])):
+        raise ValueError('GAMING_LINK_CHANGED')
+    return dict(tag='media', protocol='hysteria',
+                settings=dict(address=url.hostname, port=url.port, version=2),
+                streamSettings=dict(network='hysteria', security='tls',
+                    tlsSettings=dict(serverName='lastvn.ru', alpn=['h3']),
+                    hysteriaSettings=dict(version=2, auth=url.username),
+                    finalmask=dict(udp=[dict(type='salamander', settings=dict(password=mask[0]))])))
+
+
+def lastvn_stable(uid, settings, media=None):
     from uuid import UUID
     host = settings['hostname']
     path = settings['path']
-    auth = settings['hysteria_auth']
+    auth = settings.get('hysteria_auth')
     if not (re.fullmatch(r'[A-Za-z0-9.-]+', host) and path.startswith('/') and
-            isinstance(auth, str) and auth):
+            (media is not None or isinstance(auth, str) and auth)):
         raise ValueError('Invalid transport')
     def outbound(tag, port, stream):
         if not 0 < int(port) < 65536:
@@ -38,7 +68,8 @@ def lastvn_stable(uid, settings):
     ws = outbound('ws', settings['tls_port'], dict(network='ws', security='tls',
                   tlsSettings=dict(serverName=host, alpn=['http/1.1']),
                   wsSettings=dict(host=host, path=path)))
-    media = outbound('media', settings['hysteria_port'], dict(network='hysteria', security='tls',
+    if media is None:
+        media = outbound('media', settings['hysteria_port'], dict(network='hysteria', security='tls',
                      tlsSettings=dict(serverName=host, alpn=['h3']),
                      hysteriaSettings=dict(version=2, auth=auth)))
     domains = ['domain:'+d for d in ('telemost.yandex.ru','zoom.us','facetime.apple.com','telegram.org')]
@@ -61,7 +92,8 @@ HOOK = '''        if "stable" in formats:
                 if policy.get("blocked") or sha256((nick+"\\0"+uid).encode()).hexdigest() != "OWNER_HASH":
                     self.answer(403, b"Unavailable", "text/plain")
                     return
-                doc = lastvn_stable(uid, json.loads(TRANSPORTS.read_bytes()))
+                media = stable_media(nick, token) if USE_GAMING else None
+                doc = lastvn_stable(uid, json.loads(TRANSPORTS.read_bytes()), media)
                 info = app_metadata(nick, used, quota, rate, uploaded=uploaded, ru_split=doc["remarks"])
             except (OSError, ValueError, TypeError, KeyError, AttributeError, StopIteration):
                 self.answer(503, b"Profile unavailable", "text/plain")
@@ -71,19 +103,21 @@ HOOK = '''        if "stable" in formats:
 '''
 
 
-def patch(src, token, nick, uid):
+def patch(src, token, nick, uid, gaming=False):
     require(src.count(ANCHOR)==src.count(MARK)==1 and 'lastvn_stable' not in src and
             'nick = account_for(token)' in src[:src.index(ANCHOR)] and
             'formats = parse_qs(location.query' in src[:src.index(ANCHOR)], 'UNKNOWN_HANDLER')
-    hook = HOOK.replace('PILOT_HASH', hashlib.sha256(token.encode()).hexdigest())
+    hook = HOOK.replace('USE_GAMING', str(bool(gaming))).replace('PILOT_HASH', hashlib.sha256(token.encode()).hexdigest())
     hook = hook.replace('OWNER_HASH', hashlib.sha256((nick+'\0'+uid).encode()).hexdigest())
-    updated = src.replace(MARK, inspect.getsource(lastvn_stable)+'\n\n'+MARK).replace(ANCHOR, hook+ANCHOR)
+    updated = src.replace(MARK, inspect.getsource(stable_media)+'\n\n'+inspect.getsource(lastvn_stable)+'\n\n'+MARK).replace(ANCHOR, hook+ANCHOR)
     compile(updated, str(SUB), 'exec')
     return updated
 
 
 def validate(cfg, nick, doc):
     for out, tag in zip(doc['outbounds'], ['lastvn-tls-ws', 'lastvn-hysteria']):
+        if tag=='lastvn-hysteria' and out['protocol']=='hysteria':
+            continue
         nodes = [i for i in cfg['inbounds'] if i.get('tag') == tag]
         require(len(nodes)==1 and nodes[0]['protocol']=='vless', 'MISSING_'+tag)
         node = nodes[0]
@@ -97,6 +131,22 @@ def validate(cfg, nick, doc):
             require(int(node['port'])==out['settings']['port'] and stream['security']=='tls' and
                     stream['hysteriaSettings']['auth']==out['streamSettings']['hysteriaSettings']['auth']
                     and stream['hysteriaSettings']['version']==2, 'QUIC_SETTINGS')
+
+
+def validate_gaming(server, media, nick, policy):
+    hy, = server['inbounds']
+    stream = media['streamSettings']
+    tag = 'lastos-limit-'+nick
+    require(hy['type']=='hysteria2' and hy['listen']==media['settings']['address']
+            and hy['listen_port']==media['settings']['port'] and hy['tls']['enabled']
+            and hy['obfs']==dict(type='salamander',password=stream['finalmask']['udp'][0]['settings']['password']),
+            'GAMING_ENDPOINT_CHANGED')
+    password = stream['hysteriaSettings']['auth']
+    require([u['name'] for u in hy['users'] if u['password']==password]==[nick], 'GAMING_OWNER_MISMATCH')
+    meters = [o for o in server['outbounds'] if o['tag']==tag]
+    require(len(meters)==1 and meters[0]['server']=='127.0.0.1' and meters[0]['server_port']==policy['port']
+            and dict(auth_user=[nick],action='route',outbound=tag) in server['route']['rules'],
+            'GAMING_METER_MISMATCH')
 
 
 def deploy():
@@ -122,20 +172,41 @@ def deploy():
     raw = (Path('/var/www/lastvn/sub')/token).read_bytes().strip()
     uid = next(urlsplit(s).username for s in base64.b64decode(raw,validate=True).decode().splitlines()
                if s.startswith('vless://'))
-    require(not json.loads(Path('/etc/lastos-limits.json').read_bytes())[nick].get('blocked'), 'BLOCKED')
-    expected = lastvn_stable(uid, json.loads(Path('/etc/lastos-transports.json').read_bytes()))
-    validate(json.loads(Path('/usr/local/etc/xray/config.json').read_bytes()), nick, expected)
+    policy = json.loads(Path('/etc/lastos-limits.json').read_bytes())[nick]
+    require(not policy.get('blocked'), 'BLOCKED')
+    cfg = json.loads(Path('/usr/local/etc/xray/config.json').read_bytes())
+    gaming = not any(i.get('tag')=='lastvn-hysteria' for i in cfg['inbounds'])
+    media = None
+    if gaming:
+        folder = Path('/run/lastvn-salamander')
+        require((folder/'links.json').is_file() and (folder/'server.json').is_file(), 'GAMING_NOT_READY')
+        try:
+            media = stable_media(nick, token, folder)
+        except (ValueError, TypeError, OSError, AttributeError):
+            raise RuntimeError('GAMING_LINK_UNAVAILABLE') from None
+        validate_gaming(json.loads((folder/'server.json').read_bytes()), media, nick, policy)
+    expected = lastvn_stable(uid, json.loads(Path('/etc/lastos-transports.json').read_bytes()), media)
+    validate(cfg, nick, expected)
     port = expected['outbounds'][1]['settings']['port']
-    require(b'xray' in sp.check_output(['ss','-Hlunp','sport','=',str(port)]), 'QUIC_NOT_LISTENING')
+    rows = sp.check_output(['ss','-Hlunp','sport','=',str(port)],text=True,timeout=5)
+    if gaming:
+        pid = sp.check_output(['systemctl','show','-p','MainPID','--value','hysteria-lastvn-salamander.service'],
+                              text=True, timeout=5).strip()
+        require(pid.isdigit() and pid!='0' and any(f'pid={pid},' in r and '92.243.74.67:19461' in r
+                                                  for r in rows.splitlines()), 'GAMING_NOT_LISTENING')
+        print('STABLE_GAMING_OWNER_METER_OK')
+    else:
+        require('xray' in rows, 'QUIC_NOT_LISTENING')
     with tempfile.TemporaryDirectory(dir='/root') as tmp:
         path = Path(tmp)/'profile.json'
         path.write_text(json.dumps(expected))
-        sp.run(['/usr/local/bin/xray','run','-test','-c',str(path)],timeout=10,check=True,capture_output=True)
+        check = sp.run(['/usr/local/bin/xray','run','-test','-c',str(path)],timeout=10,capture_output=True)
+        require(check.returncode==0, 'XRAY_PROFILE_REJECTED')
     if ROOT.exists() and (ROOT/'after').read_bytes()==before:
         require(json.loads(request(token,'?format=stable'))==expected,'DIFFERENT_PILOT')
         print('STABLE_ALREADY_ACTIVE')
         return
-    after = patch(before.decode(), token, nick, uid).encode()
+    after = patch(before.decode(), token, nick, uid, gaming).encode()
     if ROOT.exists():
         require((ROOT/'before').read_bytes()==before and (ROOT/'after').read_bytes()==after,'BACKUP_EXISTS')
     else:

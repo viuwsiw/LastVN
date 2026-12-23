@@ -83,3 +83,52 @@ class Stable(unittest.TestCase):
                 stable.activate(b'old',b'new',self.token,b'normal',{'remarks':'Stable'})
             self.assertEqual(restart.call_count,2)
             self.assertEqual(sub.read_bytes(),b'old')
+
+    def test_salamander_feed(self):
+        import hashlib
+        import os
+        root = self.env['PROFILES']
+        key = hashlib.sha256(('pilot\0'+self.token).encode()).hexdigest()
+        link = ('hysteria2://'+'a'*64+'@92.243.74.67:19461/?sni=lastvn.ru&alpn=h3'
+                '&insecure=0&obfs=salamander&obfs-password='+'b'*64)
+        path = root/'links.json'
+        path.write_text(json.dumps({key:[link,'amneziawg://unused']}))
+        src = stable.patch(self.source,self.token,'pilot',self.uid,gaming=True)
+        env = dict(__name__='subscriptions')
+        exec(src,env)
+        for k in ('CENTRAL_DE','POLICY','PROFILES','TRANSPORTS','account_for','counters'):
+            env[k] = self.env[k]
+        env['stable_media'].__defaults__ = (root,)
+        self.env = env
+        self.assertEqual(self.get(self.other)[0],404)
+        status,body,mime,headers = self.get(self.token)
+        self.assertEqual(status,200)
+        media = json.loads(body)['outbounds'][1]
+        self.assertEqual(media['protocol'],'hysteria')
+        self.assertEqual(media['streamSettings']['hysteriaSettings']['auth'],'a'*64)
+        self.assertNotIn(b'fixture-only',body)
+        self.assertNotIn(b'amneziawg',body)
+        os.utime(path,(1,1))
+        self.assertEqual(self.get(self.token)[0],503)
+        path.write_text(json.dumps({key:[link.replace('insecure=0','insecure=1')]}))
+        self.assertEqual(self.get(self.token)[0],503)
+        path.write_text('{}')
+        self.assertEqual(self.get(self.token)[0],503)
+
+    def test_gaming_meter(self):
+        from gaming_extra import build
+        from types import SimpleNamespace
+        g = SimpleNamespace(IP='92.243.74.67', HOST='lastvn.ru')
+        tag = 'lastos-limit-pilot'
+        inbound = dict(settings=dict(clients=[dict(email='pilot',auth='abc')]),
+                       streamSettings=dict(tlsSettings=dict(certificates=[dict(certificate=[],key=[])])))
+        meter = dict(tag=tag,settings=dict(address='127.0.0.1',port=12345,id=self.uid))
+        server,links = build(g,dict(inbounds=[inbound],outbounds=[meter]),{'f'*64:'hy2://abc@host'},bytes(32))
+        hy = server['inbounds'][0]
+        media = dict(settings=dict(address=g.IP,port=19461),streamSettings=dict(
+            hysteriaSettings=dict(auth=hy['users'][0]['password']),finalmask=dict(udp=[dict(settings=hy['obfs'])])))
+        stable.validate_gaming(server,media,'pilot',dict(port=12345))
+        with self.assertRaisesRegex(RuntimeError,'METER_MISMATCH'):
+            stable.validate_gaming(server,media,'pilot',dict(port=12346))
+        with self.assertRaisesRegex(RuntimeError,'OWNER_MISMATCH'):
+            stable.validate_gaming(server,media,'other',dict(port=12345))

@@ -1,4 +1,4 @@
-"""One full-config SOCKS inbound, two loopback Xray transports. No external DNS."""
+"""One full-config SOCKS inbound, loopback Xray with optional sing-box Hysteria2. No external DNS."""
 import asyncio as a
 from contextlib import ExitStack
 import ipaddress
@@ -86,7 +86,47 @@ async def check(stack, port):
     print('TCP echo OK')
 
 
-async def main(xray, nginx):
+async def gaming_echo(reader, writer):
+    try:
+        version, count = await reader.readexactly(2)
+        if version != 5 or 0 not in await reader.readexactly(count):
+            return
+        writer.write(bytes([5, 0]))
+        header = await reader.readexactly(4)
+        if header[:3] != bytes([5, 3, 0]):
+            return
+        size = {1:4, 4:16}.get(header[3])
+        if header[3] == 3:
+            size = (await reader.readexactly(1))[0]
+        if size:
+            await reader.readexactly(size+2)
+            await conf.associate(reader, writer, 1)
+    finally:
+        writer.close()
+
+
+def gaming_server(root, binary, stack, client, media, sink):
+    import hashlib
+    import secrets
+    password, mask = secrets.token_hex(32), secrets.token_hex(32)
+    key = hashlib.sha256(b'pilot\0token').hexdigest()
+    link = (f'hysteria2://{password}@92.243.74.67:19461/?sni=lastvn.ru&alpn=h3'
+            f'&insecure=0&obfs=salamander&obfs-password={mask}')
+    (root/'links.json').write_text(json.dumps({key:[link]}))
+    out = stable_prod.stable_media('pilot', 'token', root)
+    out['settings'].update(address=HOST, port=media)
+    out['streamSettings']['tlsSettings'] = client['outbounds'][1]['streamSettings']['tlsSettings']
+    client['outbounds'][1] = out
+    hy = dict(type='hysteria2', listen=HOST, listen_port=media,
+              users=[dict(name='pilot',password=password)], obfs=dict(type='salamander',password=mask),
+              tls=dict(enabled=True, alpn=['h3'],certificate_path=str(root/'cert.pem'),key_path=str(root/'key.pem')))
+    config = dict(inbounds=[hy],outbounds=[dict(type='socks',server=HOST,server_port=sink,version='5')])
+    path = root/'sing.json'
+    path.write_text(json.dumps(config))
+    lab.start(stack, [binary,'run','-c',str(path)],root)
+
+
+async def main(xray, nginx, sing=None):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         (root/'logs').mkdir()
@@ -98,7 +138,8 @@ async def main(xray, nginx):
         lab.start(stack, [nginx, '-p', str(root)+'/', '-c', 'ng.conf'], root)
         ins, sinks, outs = [], [], []
         for i, (kind, front, listen) in enumerate([('ws', web, backend), ('hysteria', media, media)]):
-            service = await a.start_server(lambda r, w, route=i: fleet.echo(r, w, route), HOST, 0)
+            handler = gaming_echo if sing and i else lambda r, w, route=i: fleet.echo(r, w, route)
+            service = await a.start_server(handler, HOST, 0)
             stack.callback(service.close)
             cfg = lab.config(root, kind, [front], web, service.sockets[0].getsockname()[1], listen, entry, [])
             ins.append(dict(cfg['inbounds'][1], tag=kind))
@@ -106,7 +147,11 @@ async def main(xray, nginx):
             outs.append(dict(cfg['outbounds'][1], tag=kind))
         server = dict(inbounds=ins, outbounds=sinks, routing=dict(rules=[
             dict(inboundTag=['hysteria'], outboundTag='hysteria')]))
-        for name, cfg in [('server', server), ('client', profile(entry, *outs))]:
+        client = profile(entry, *outs)
+        if sing:
+            server = dict(inbounds=ins[:1], outbounds=sinks[:1])
+            gaming_server(root, sing, stack, client, media, sinks[1]['settings']['port'])
+        for name, cfg in [('server', server), ('client', client)]:
             path = root/(name+'.json')
             path.write_text(json.dumps(cfg))
             lab.start(stack, [xray, 'run', '-c', str(path)], root)
