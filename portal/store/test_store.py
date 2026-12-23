@@ -33,7 +33,7 @@ class Orders(unittest.TestCase):
     start='/start '+result['url'].split('=')[1]
     self.assertFalse(self.db.execute('select * from shop_queue').fetchall())
     response=self.tg(11,start)['text']
-    for value in (key,'1349 ₽','+70000000000','ИП Юдину А.В.','500 TRY'):
+    for value in (key,'1349 ₽','500 TRY'):
         self.assertIn(value,response)
     self.tg(11,start)
     self.assertNotIn('test@example.org',self.tg(12,start)['text'])
@@ -53,9 +53,9 @@ class Orders(unittest.TestCase):
     self.assertFalse(store.handle(a,bot,self.db,11,'/login',False,{}))
     self.assertFalse(store.handle(a,bot,self.db,11,'привет',False,{}))
     self.tg(11,'shop:paid:'+key)
-    self.assertIn('СБП',self.tg(11,'shop:view:'+key)['text'])
+    self.assertIn('СБП',self.tg(11,'shop:pay:'+key)['text'])
     self.tg(99,'shop:paid:'+key)
-    self.assertNotIn('СБП',self.tg(11,'shop:view:'+key)['text'])
+    self.assertNotIn('СБП',self.tg(11,'shop:pay:'+key)['text'])
  def test_validation(self):
     for fields in [dict(password='x'),dict(terms=''),dict(consent=''),dict(amount='1'),dict(sku='new',account='new'),dict(email='x')]:
         with self.assertRaises(a.Problem):self.submit(**fields)
@@ -94,3 +94,47 @@ class Orders(unittest.TestCase):
     self.submit()
     self.db.execute('delete from shop_orders')
     self.assertFalse(self.db.execute('select * from shop_receipts').fetchall())
+
+ def test_payment_routes(self):
+    card='4242424242424242'
+    (a.DATA/'shop.transfer').write_text('+70000000000\n'+card+'\nTEST USER\n')
+    with patch.dict(os.environ,CREDENTIALS_DIRECTORY=str(a.DATA)):
+        for sku,account,state in [('pl6','existing','paid'),('tr500','none','done'),('renew','existing','cancel')]:
+            result=self.submit(sku=sku,account=account)
+            key=result['order']
+            start='/start '+result['url'].split('=')[1]
+            response=self.tg(11,start)
+            pay='shop:pay:'+key
+            by='shop:by:'+key
+            self.assertEqual(response['reply_markup']['inline_keyboard'][0][0],
+                             {'text':'Оплатить','callback_data':pay})
+            self.assertNotIn(card,str(response))
+            payment=self.tg(11,pay)
+            self.assertIn(f'Оплата заказа №{key} lastvn.ru',payment['text'])
+            self.assertIn('+70000000000',payment['text'])
+            self.assertNotIn(card,str(payment))
+            self.assertIn(by,str(payment))
+            self.assertIn('copy_text',str(payment))
+            response=self.tg(11,by)
+            self.assertIn('Беларуси',response['text'])
+            self.assertIn(card,response['text'])
+            self.assertIn('TEST USER',response['text'])
+            self.assertNotIn('+70000000000',str(response))
+            for uid in (12,99):
+                self.assertNotIn(card,str(self.tg(uid,by)))
+                self.assertNotIn('+70000000000',str(self.tg(uid,pay)))
+            self.assertEqual(self.db.execute('SELECT state FROM shop_orders WHERE id=?',(key,)).fetchone()[0],'new')
+            with self.db:
+                self.db.execute('UPDATE shop_orders SET state=? WHERE id=?',(state,key))
+            self.assertNotIn('Оплатить',str(self.tg(11,'shop:view:'+key)))
+            self.assertNotIn(card,str(self.tg(11,by)))
+            self.assertNotIn('+70000000000',str(self.tg(11,pay)))
+
+class TransferTests(unittest.TestCase):
+ def test_transfer_input(self):
+    from store.payment_update import credential
+    self.assertEqual(credential('+70000000000 СБП Т-Банк / 4242424242424242 TEST USER'),
+                     b'+70000000000\n4242424242424242\nTEST USER\n')
+    for bad in ['bad','+70000000000 / 4242424242424243 TEST USER']:
+        with self.assertRaises(SystemExit):
+            credential(bad)

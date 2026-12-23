@@ -7,7 +7,7 @@ function registration(){
  $('#registration').hidden=!required
  fields.register.required=required
  fields.register.checked=false
- $('#info').textContent=account==='none'?'Код и реквизиты придут в чат заказа. Проверьте регион Apple — Турция.':'Обсуждение заказа пройдёт в боте. Не сообщайте пароли и коды входа.'
+ $('#info').textContent=account==='none'?'Для получения реквизитов нажмите «Оплатить» в боте. Проверьте регион Apple — Турция.':'В боте откройте заказ и нажмите «Оплатить». Не сообщайте пароли и коды входа.'
 }
 function openOrder(code){
  sku=code
@@ -65,7 +65,7 @@ form.onsubmit=async e=>{
   $('#openBot').hidden=demo
   $('#number').textContent=demo?'Демо · заявка не отправлена':'Заказ №'+result.order
   $('#heading').textContent=demo?'Предпросмотр':'Завершите оформление'
-  $('#next').textContent=demo?'После запуска здесь появится одноразовая ссылка на Telegram-бота.':'Откройте бот и нажмите «Старт» в течение 15 минут. Не пересылайте ссылку. Вернуться к заказу можно через /orders.'
+  $('#next').textContent=demo?'После запуска здесь появится одноразовая ссылка на Telegram-бота.':'Откройте бот и нажмите «Старт» в течение 15 минут. Для получения реквизитов нажмите «Оплатить». Не пересылайте ссылку. Вернуться к заказу можно через /orders.'
   form.hidden=true
   $('#ready').hidden=false
   form.reset()

@@ -20,7 +20,7 @@
   $('#pinLabel').hidden=pin.disabled=!verify;pin.required=verify
   $('#secretLabel').hidden=pw.disabled=mode!=='password';pw.required=!pw.disabled
   $('#authTitle').textContent=({register:'Регистрация',mail:'Вход в магазин',password:'Вход в магазин',approve:'Вход через Telegram',verify:'Введите код',poll:'Проверьте Telegram'})[mode]
-  $('#authHint').textContent=({register:'Создайте аккаунт только для магазина LastVN.',mail:'Войдите по коду из письма.',password:'Используйте существующий аккаунт LastVN.',approve:'Введите логин или почту аккаунта с привязанным Telegram.',verify:'Код из письма действует 5 минут.',poll:'Подтвердите запрос № '+challenge+' в боте в течение двух минут.'})[mode]
+  $('#authHint').textContent=({register:'Введите почту, чтобы получить код.',mail:'Войдите по коду из письма.',password:'Используйте существующий аккаунт LastVN.',approve:'Введите логин или почту аккаунта с привязанным Telegram.',verify:'Код из письма действует 5 минут.',poll:'Подтвердите запрос № '+challenge+' в боте в течение двух минут.'})[mode]
   $('#shopAuth button').hidden=waiting
   $('#shopAuth button').textContent=({password:'Войти',approve:'Запросить подтверждение',verify:'Подтвердить код'})[mode]||'Получить код'
   $('#switchAuth').textContent=mode==='register'?'Уже есть аккаунт? Войти':mode==='mail'?'Создать аккаунт':'Назад'

@@ -43,7 +43,10 @@ def submit(a,bot,db,data,ip):
     sku=data['sku']
     a.check(sku in ITEMS)
     if sku.startswith('tr'):
-        a.check(re.fullmatch(r'\+7[0-9]{10}',os.getenv('LASTVN_SBP','')), 'Оплата карт временно недоступна.')
+        try:
+            payment_details()
+        except (OSError,ValueError):
+            raise a.Problem('Оплата карт временно недоступна.')
     label,price=ITEMS[sku]
     account=data['account']
     valid=['new','existing'] if sku[:2] in ('pk','pl') else ['none' if sku.startswith('tr') else 'new' if sku=='new' else 'existing']
@@ -63,15 +66,50 @@ def summary(o):
     account={'new':'Регистрация на указанную почту','existing':'Действующий аккаунт','none':''}[o['account']]
     return '\n'.join(filter(None,[f"LastVN · №{o['id']} · {STATES[o['state']]}",o['label'],account,o['email'],f"{o['amount']} ₽"]))
 
-def payment(o):
-    phone=os.environ["LASTVN_SBP"]
-    return (f"\n\nСБП · Т-Банк · Антон Ю.\n{phone}\nК оплате {o['amount']} ₽"
-            f"\n\nОбязательно укажите назначение платежа\nза оказание услуг по номеру заказа №{o['id']} ИП Юдину А.В."
-            "\n\nЕсли уже оплатили, не переводите повторно. Напишите в чат заказа.")
+def payment_details():
+    folder=os.getenv('CREDENTIALS_DIRECTORY')
+    path=Path(folder)/'shop.transfer' if folder else None
+    if path and path.is_file():
+        phone,card,recipient=path.read_text().splitlines()
+    else:
+        phone,card,recipient=os.getenv('LASTVN_SBP',''),'',''
+    if not re.fullmatch(r'\+7[0-9]{10}',phone):
+        raise ValueError('Missing SBP configuration')
+    if card and (not re.fullmatch('[0-9]{16}',card) or not re.fullmatch('[A-Z ]{3,64}',recipient)):
+        raise ValueError('Invalid transfer configuration')
+    return phone,card,recipient
+
+
+def transfer(o,belarus):
+    key=o['id']
+    back=[[('Вернуться к заказу','shop:view:'+key)]]
+    try:
+        phone,card,recipient=payment_details()
+    except (OSError,ValueError):
+        return 'Реквизиты временно недоступны. Напишите в чат заказа.',back
+    title=f"Заказ №{key} · {o['amount']} ₽\n"
+    notice='\n\nЕсли уже оплатили, не переводите повторно. Напишите в чат заказа.'
+    def copy(label,value):
+        return [(label,{'copy_text':{'text':value}})]
+    if belarus:
+        if not card:
+            return 'Переводы из Беларуси временно недоступны.',back
+        text=title+f'\nТолько для переводов из Беларуси\nТ-Банк · {recipient}\n{card}'
+        rows=[copy('Скопировать номер карты',card),[('Оплата по СБП','shop:pay:'+key)]]
+    else:
+        comment=f'Оплата заказа №{key} lastvn.ru'
+        text=title+f'\nСБП · Т-Банк\n{phone}\n\nКомментарий к переводу СБП\n{comment}'
+        rows=[copy('Скопировать телефон',phone),copy('Скопировать комментарий',comment)]
+        if card:
+            rows.append([('Перевод из Беларуси','shop:by:'+key)])
+    return text+notice,rows+[[('Написать по заказу','shop:write:'+key)]]+back
+
 
 def buttons(o,admin):
     key=o['id']
     rows=[]
+    if not admin and o['state']=='new':
+        rows.append([('Оплатить','shop:pay:'+key)])
     if o['state'] in ('new','paid'):
         rows.append([('Ответить' if admin else 'Написать по заказу','shop:write:'+key)])
         if admin:
@@ -168,12 +206,12 @@ def handle_shop(a,bot,local,db,uid,action,cb,msg):
             if sum(map(len,parts))+len(line)>3400: break
             parts.append(line)
         return say('№'+key+' · Последние сообщения\n\n'+('\n\n'.join(reversed(parts)) or 'Сообщений пока нет.'),[[('К заказу','shop:view:'+key)]])
+    if op in ('pay','by'):
+        if admin or o['state']!='new':
+            return say('Оплата недоступна. Проверьте статус заказа.',rows)
+        return say(*transfer(o,op=='by'))
     if op=='view':
-        text=summary(o)
-        if not admin and o['sku'].startswith('tr') and o['state']=='new':
-            text+=payment(o)
-            rows.insert(0,[('Скопировать назначение',{'copy_text':{'text':payment(o).split('назначение платежа\n')[1].split('\n')[0]}})])
-        return say(text,rows)
+        return say(summary(o),rows)
     if op=='reply' and (not prompt or prompt['expires']<=now()):
         return say('Время ответа истекло. Откройте заказ снова.',rows)
     if o['state'] not in ('new','paid'):
