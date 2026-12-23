@@ -53,3 +53,8 @@ body.cabinet #top>section,body.cabinet #contacts{display:none!important}
 @media(max-width:760px){#identity{min-height:calc(100svh - 204px)}}
 #authHint{overflow-wrap:anywhere}
 @media(max-width:360px){.catalogue>div:last-child{gap:5px}.catalogue a{font-size:13px;padding:8px}.cardFoot{gap:6px}.cardFoot .pill{font-size:13px;padding:8px}.plan{padding:17px}.plan .chip{font-size:11px}}
+#shopMethods{display:grid;gap:6px;border-top:1px solid var(--edge);margin-top:12px;padding-top:20px}
+#shopMethods button{font-size:14px}
+#viaTelegram svg{color:#38aeed}
+#linkTG{margin-top:14px}
+#linkStatus{margin-top:10px}

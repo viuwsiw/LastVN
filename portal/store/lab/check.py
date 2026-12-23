@@ -16,7 +16,7 @@ with sync_playwright() as pw:
         errors=[]
         p.on('pageerror',lambda error: errors.append(str(error)))
         p.route('http://localhost/shop',lambda r:r.fulfill(body=html,content_type='text/html'))
-        p.goto('http://localhost/shop')
+        p.goto('http://localhost/shop#cabinet')
         def shot(name):
             p.wait_for_timeout(480)
             assert p.evaluate('document.documentElement.scrollWidth<=innerWidth'),name
