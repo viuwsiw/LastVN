@@ -98,8 +98,13 @@ def create_app(folder, deliver, *, bot_name):
                        path='/shop-api',max_age=ttl)
         return res
 
-    def finish(db,member,sid):
+    def vpn_stamp(nonce,user):
+        return sign('vpn:'+nonce+':'+user['name']+':'+user['salt'].hex())
+
+    def finish(db,member,sid,user=None):
         token=secrets.token_urlsafe(32)
+        if user:
+            token+='.'+vpn_stamp(token,user)
         db.execute('DELETE FROM shop_sessions WHERE sid=%s OR expires<=now()',(sid,))
         db.execute("INSERT INTO shop_sessions VALUES(%s,%s,now()+interval '15 minutes')",
                    (sign(token),member))
@@ -119,7 +124,8 @@ def create_app(folder, deliver, *, bot_name):
             return fail()
         op=data.get('op')
         login=data.get('login','').strip()
-        sid=sign(request.cookies.get(SID,''))
+        token=request.cookies.get(SID,'')
+        sid=sign(token)
         browser=request.cookies.get(BROWSER,'')
         with database() as db,db.transaction():
             member=db.execute("""SELECT m.* FROM shop_members m JOIN shop_sessions s ON m.id=s.member
@@ -128,13 +134,29 @@ def create_app(folder, deliver, *, bot_name):
                 db.execute('DELETE FROM shop_sessions WHERE sid=%s',(sid,))
                 db.execute('DELETE FROM shop_challenges WHERE browser=%s',(sign(browser),))
                 return cookie(dict(ok=True),SID,'',0)
+            if member and member['vpn_name']:
+                user=existing(member['vpn_name'])
+                nonce,_,stamp=token.partition('.')
+                if not user or not hmac.compare_digest(stamp,vpn_stamp(nonce,user)):
+                    db.execute('DELETE FROM shop_sessions WHERE sid=%s',(sid,))
+                    member=None
+            if op=='vpnSubscription':
+                if not member or not member['vpn_name'] or set(data)!={'op'}:
+                    abort(403)
+                with closing(sqlite3.connect(source,uri=True)) as catalog:
+                    plan=catalog.execute("""SELECT ends,used_gib,quota_gib,token FROM vpn_catalog
+                        WHERE name=? AND active=1 AND ends>unixepoch()""",(member['vpn_name'],)).fetchone()
+                if not plan:
+                    return fail('Активной подписки нет.')
+                return jsonify(ends=plan[0]*1000,used=plan[1],quota=plan[2],
+                               url='https://example.invalid/sub/'+plan[3])
             if op=='me':
                 if not member:
                     return jsonify(user=None)
                 plans=db.execute("""SELECT sku,extract(epoch from starts)::bigint*1000 AS start,
                     extract(epoch from ends)::bigint*1000 AS "end" FROM shop_plans
                     WHERE member=%s ORDER BY id DESC""",(member['id'],)).fetchall()
-                return jsonify(user=member['email'] or member['vpn_name'],plans=plans,
+                return jsonify(hasVPN=bool(member['vpn_name']),user=member['email'] or member['vpn_name'],plans=plans,
                                canLink=bool(member['email'] and not member['telegram_id']))
             if op=='order':
                 sku=data.get('sku')
@@ -156,7 +178,7 @@ def create_app(folder, deliver, *, bot_name):
                     actual=portal.password(password,user['salt'] if user else b'A2ID'+bytes(16))
                     if not user or password in ('','1111') or not hmac.compare_digest(actual,user['pw']):
                         return fail()
-                    return finish(db,provision(db,user['name'])['id'],sid)
+                    return finish(db,provision(db,user['name'])['id'],sid,user)
                 db.execute('DELETE FROM shop_challenges WHERE browser=%s OR expires<=now()',(sign(browser),))
                 browser=secrets.token_urlsafe(32)
                 if op in ('register','mail'):
@@ -214,7 +236,7 @@ def create_app(folder, deliver, *, bot_name):
                 if not hmac.compare_digest(row['proof'],sign(browser+data.get('code',''))):
                     return fail()
                 if kind=='register' and existing(identity):
-                    return fail('У вас уже есть аккаунт. Войдите по паролю или через Telegram.')
+                    return jsonify(error='У вас уже есть аккаунт. Войдите по паролю или через Telegram.',existing=True),409
                 if kind=='register':
                     db.execute('INSERT INTO shop_members(email) VALUES(%s) ON CONFLICT(email) DO NOTHING',(identity,))
                 found=db.execute('SELECT id FROM shop_members WHERE email=%s',(identity,)).fetchone()
@@ -233,7 +255,7 @@ def create_app(folder, deliver, *, bot_name):
                 user=existing(identity[4:])
                 if not user or user['uid']!=uid:
                     return fail()
-                found=provision(db,user['name'])
+                return finish(db,provision(db,user['name'])['id'],sid,user)
             else:
                 found=db.execute('SELECT id FROM shop_members WHERE id=%s AND telegram_id=%s',
                                  (int(identity[6:]),uid)).fetchone()

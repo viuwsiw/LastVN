@@ -7,6 +7,7 @@
    body:JSON.stringify({op,...args}),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)})
   if(!res.headers.get('content-type')?.includes('application/json'))throw Error('Сервис магазина недоступен.')
   const result=await res.json()
+  if(res.status===409&&result.existing){switchMode('password');pw.focus()}
   if(!res.ok)throw Error(result.error||'Не удалось выполнить запрос.')
   return result
  }
@@ -23,7 +24,8 @@
   $('#shopAuth button').hidden=waiting
   $('#shopAuth button').textContent=({password:'Войти',approve:'Запросить подтверждение',verify:'Подтвердить код'})[mode]||'Получить код'
   $('#switchAuth').textContent=mode==='register'?'Уже есть аккаунт? Войти':mode==='mail'?'Создать аккаунт':'Назад'
-  $('#shopMethods').hidden=verify||waiting||credentials
+  $('#shopMethods').hidden=verify||waiting||mode==='approve'
+  $('#viaPassword').hidden=mode==='password'
  }
  function switchMode(next){
   clearTimeout(timer);mode=next;pw.value=pin.value='';$('#shopError').textContent='';authView()
@@ -31,11 +33,43 @@
  async function refresh(){
   const data=await api('me')
   session=data.user||'';canLink=data.canLink
+  closeVPN()
+  $('#vpnAccess').hidden=!data.hasVPN
   $('#linkTG').hidden=!canLink
   users.clear()
   if(session)users.set(session,data.plans)
   render()
  }
+ const vpnButton=$('#vpnAccess'),panel=$('#vpnDetails'),address=$('#vpnAddress')
+ let requestNo=0
+ function closeVPN(){
+  requestNo++;panel.hidden=true;$('#vpnCopy').hidden=true;$('#vpnCopy').textContent='Скопировать ссылку';address.value='';$('#vpnState').textContent=''
+  vpnButton.setAttribute('aria-expanded','false')
+ }
+ vpnButton.onclick=async()=>{
+  if(!panel.hidden)return closeVPN()
+  const current=++requestNo
+  panel.hidden=false;vpnButton.setAttribute('aria-expanded','true')
+  address.hidden=true;$('#vpnState').textContent='Загрузка…'
+  try{
+   const plan=await api('vpnSubscription')
+   if(current!==requestNo)return
+   $('#vpnState').textContent='Активна до '+date(plan.ends)+' · '+plan.used+' из '+plan.quota+' ГиБ'
+   address.value=plan.url;address.hidden=false;$('#vpnCopy').hidden=false
+  }catch(e){if(current===requestNo)$('#vpnState').textContent=e.message}
+ }
+ address.onclick=()=>address.select()
+ $('#vpnCopy').onclick=async()=>{
+  const current=requestNo
+  try{
+   await navigator.clipboard.writeText(address.value)
+   if(current===requestNo)$('#vpnCopy').textContent='Скопировано'
+  }catch{
+   if(current===requestNo){address.select();$('#vpnCopy').textContent='Скопируйте выделенную ссылку'}
+  }
+ }
+ window.addEventListener('hashchange',closeVPN)
+ window.addEventListener('pagehide',closeVPN)
  function poll(link){
   const message=$(link?'#linkStatus':'#shopError')
   timer=setTimeout(async()=>{

@@ -58,7 +58,7 @@
   visible.forEach(plan=>list.append(planCard(plan)))
   if(!visible.length){
    const p=document.createElement('p')
-   p.textContent=plans.length?'В этом разделе пока пусто.':'У вас пока нет подписок.'
+   p.textContent=plans.length?'В этом разделе пока пусто.':'В магазине пока нет покупок.'
    list.append(p)
   }
  }

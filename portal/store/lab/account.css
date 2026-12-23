@@ -58,3 +58,8 @@ body.cabinet #top>section,body.cabinet #contacts{display:none!important}
 #viaTelegram svg{color:#38aeed}
 #linkTG{margin-top:14px}
 #linkStatus{margin-top:10px}
+#vpnAccess{margin-top:16px}
+#vpnDetails{margin:14px 0;padding:20px;border-radius:22px}
+#vpnDetails p{margin:8px 0 12px}
+#vpnAddress{width:100%;padding:12px;border:1px solid var(--edge);border-radius:14px;color:inherit;background:transparent}
+#vpnCopy{margin-top:12px}

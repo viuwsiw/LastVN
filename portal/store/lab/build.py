@@ -23,6 +23,7 @@ def render(connected=False):
     if connected:
         page = page.replace('<button id="example">Посмотреть пример кабинета →</button>',(HERE/'methods.html').read_text())
         page = page.replace('<label id="pinLabel"', '<label hidden id="secretLabel">Пароль<input type="password" maxlength="128" autocomplete="current-password"></label><label id="pinLabel"')
+        page = page.replace('<div id="filters"', (HERE/'vpn.html').read_text()+'<div id="filters"')
         page = page.replace('<div id="filters"', '<button class="pill" id="linkTG">Привязать Telegram</button><p role="status" id="linkStatus"></p><div id="filters"')
         page = page.replace('Данные хранятся в этой вкладке. Письма и платежи отключены.', 'Тестовое окружение. Платежи отключены.')
         page = page.replace('Продолжить в Telegram','Создать тестовый заказ')
