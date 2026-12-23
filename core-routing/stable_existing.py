@@ -1,4 +1,5 @@
 """Upgrade the installed Stable pilot. No VPN or database writes."""
+import base64
 import fcntl
 import hashlib
 import http.client
@@ -18,6 +19,8 @@ import time
 pilot = runpy.run_path(str(Path(__file__).with_name('stable_prod.py')))
 require, save, restart, SUB = (pilot[k] for k in ('require','save','restart','SUB'))
 ROOT = Path('/root/lastvn-stable-existing')
+DESCRIPTION = 'Для стабильной работы, пожалуйста, пользуйтесь клиентом INCY и не забывайте его обновлять!'
+ENCODED = 'base64:' + base64.b64encode(DESCRIPTION.encode()).decode('ascii')
 MARK = 'class Handler(BaseHTTPRequestHandler):'
 ANCHOR = '        self.answer(200, profile, "application/json" if split else "text/plain; charset=utf-8", headers)'
 
@@ -127,6 +130,16 @@ def patch(src, approved):
             'def stable_media(' in src and 'def lastvn_stable(' in src, 'EXPECTED_STABLE_PILOT')
     helpers = inspect.getsource(stable_array)+'\n'+inspect.getsource(stable_existing)
     helpers += '\nSTABLE_APPROVED = '+repr(sorted(approved))+'\n\n'
+    helpers += f'''_stable_original_metadata = app_metadata
+
+
+def app_metadata(*args, **kwargs):
+    items = _stable_original_metadata(*args, **kwargs)
+    return tuple((k,v) for k,v in items if k.lower() != 'profile-description') + (
+        ('profile-description', {ENCODED!r}),)
+
+
+'''
     answer = ANCHOR.replace('if split else','if split or profile.startswith(b"[") else')
     out = src.replace(MARK, helpers+MARK).replace(ANCHOR,HOOK+answer)
     out = out.replace('"Accept, Sec-Fetch-Mode"', '"Accept, Sec-Fetch-Mode, User-Agent"')
@@ -134,7 +147,7 @@ def patch(src, approved):
     return out
 
 
-def fetch(token, incy=False):
+def fetch(token, incy=False, *, verify_description=False):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(6)
         s.connect('/run/lastvn-subscription/http.sock')
@@ -143,6 +156,8 @@ def fetch(token, incy=False):
         with http.client.HTTPResponse(s) as resp:
             resp.begin()
             require(resp.status==200, 'SUB_HTTP_'+str(resp.status))
+            if verify_description:
+                require(resp.getheader('profile-description')==ENCODED,'DESCRIPTION_MISSING')
             return resp.getheader('Content-Type'),resp.read()
 
 
@@ -202,8 +217,8 @@ def activate(before, after, checks):
         save(after)
         restart()
         for token,(old,payload) in checks.items():
-            require(ordinary(fetch(token))==ordinary(old),'LEGACY_CHANGED')
-            require(fetch(token,True)==('application/json',payload),'INCY_MISMATCH')
+            require(ordinary(fetch(token,verify_description=True))==ordinary(old),'LEGACY_CHANGED')
+            require(fetch(token,True,verify_description=True)==('application/json',payload),'INCY_MISMATCH')
     except BaseException:
         if SUB.read_bytes()==after:
             save(before)

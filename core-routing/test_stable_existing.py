@@ -75,6 +75,18 @@ class Existing(unittest.TestCase):
         h.do_GET()
         return result
 
+    def test_description(self):
+        for token in self.accounts:
+            for ua in ('INCY/3.9.1/Windows','curl'):
+                headers = self.get(token,ua)[3]
+                values = [v for k,v in headers if k=='profile-description']
+                self.assertEqual(len(values),1)
+                self.assertEqual(base64.b64decode(values[0].removeprefix('base64:')).decode(),se.DESCRIPTION)
+                self.assertIn('announce',dict(headers))
+                self.assertIn('subscription-userinfo',dict(headers))
+        token = next(iter(self.accounts))
+        self.assertEqual(dict(self.get(token,'INCY/1','?format=stable')[3])['profile-description'],se.ENCODED)
+
     def test_existing(self):
         for token,(nick,uid) in self.accounts.items():
             for platform in ('Windows','iOS','Android'):
@@ -90,14 +102,14 @@ class Existing(unittest.TestCase):
                     if name!=nick:
                         self.assertNotIn(ident.encode(),body)
                 self.assertNotIn(token.encode(),body)
-            self.assertEqual(self.get(token)[1],self.old[token])
+            self.assertEqual(se.ordinary(('',self.get(token)[1])),se.ordinary(('',self.old[token])))
             self.assertNotIn(b'Stable',self.get(token,'INCY/1','?format=profile')[1])
         self.assertEqual(self.get(next(iter(self.accounts)),'INCY/1','?format=stable')[0],200)
 
     def test_fallback(self):
         token = next(iter(self.accounts))
         (self.root/'policy').write_text('{"one":{"blocked":true}}')
-        self.assertEqual(self.get(token,'INCY/1')[1],self.old[token])
+        self.assertEqual(se.ordinary(('',self.get(token,'INCY/1')[1])),se.ordinary(('',self.old[token])))
         (self.root/'links.json').unlink()
         self.assertEqual(self.get(token,'INCY/1')[1],self.get(token)[1])
 
