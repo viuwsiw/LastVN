@@ -13,7 +13,7 @@ crypto_js=read('auth_box.js')
 if control:
     crypto_js='function sealForm(form,admin){const api=payload=>requestControl(payload,admin);'+crypto_js+'return seal(form)}\n'
     ui=read('../control/account.js')+'\n'+shared+'\nroute();'
-app='(()=>{'+crypto_js+ui+read('guide.js')+read('connection.js')+'})();'
+app='(()=>{'+crypto_js+ui+(read('network.js') if not control else '')+read('guide.js')+read('connection.js')+'})();'
 wall=base64.b64encode((root/'glass.webp').read_bytes()).decode('ascii')
 visuals='(()=>{'+(read('wallpaper.js')+read('glass.js')).replace('WALLPAPER_DATA',wall)+'})();'
 s=s.replace('<!--app-->',app).replace('<!--visuals-->',visuals)

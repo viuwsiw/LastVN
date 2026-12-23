@@ -44,7 +44,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/lastvn-ru/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     if ($host != lastvn.ru) { return 404; }
-    location = /account/ {
+''' + Path(__file__).with_name('network-test.nginx').read_text() + '''    location = /account/ {
         if ($http_origin != "https://lastvn.ru") { return 403; }
         client_max_body_size 4k;
         proxy_set_header X-Real-IP $proxy_protocol_addr;

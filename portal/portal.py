@@ -211,6 +211,18 @@ def run(db, form, cookie, ip, ua=''):
         for table in ('sessions','challenges'):
             db.execute(f'DELETE FROM {table} WHERE expires<=?',(now,))
     me = db.execute('SELECT users.*,sessions.expires FROM sessions JOIN users USING(name) WHERE id=? AND expires>?',(sid,time.time())).fetchone()
+    if op in ('net_start','net_share','net_history'):
+        import network_quality as net
+        check(me,'Войдите заново.')
+        if op=='net_history':
+            return net.report(me['name']),None
+        if op=='net_share':
+            return net.share(form,sid,me['name'],check),None
+        throttle(db,'net:'+me['name'],3,60)
+        throttle(db,'net-global',30,60)
+        grant=net.issue(sid,ip,me['expires']-time.time())
+        check(grant,'Диагностика занята. Повторите позже.')
+        return {'grant':grant},None
     if op=='logout_all':
         with db:
             db.execute('BEGIN IMMEDIATE')
@@ -218,10 +230,13 @@ def run(db, form, cookie, ip, ua=''):
             check(current,'Войдите заново.')
             revoke_sessions(db,current['name'])
         return {'screen':'login'},''
-    if op in ('admin','visits','invitations'):
+    if op in ('admin','visits','invitations','net_admin'):
         row = db.execute('SELECT uid FROM tg_admin WHERE sid=? AND expires>?',(sid,time.time())).fetchone()
         check(me and me['name']==tg.ADMIN and row and tg.authorized(sys.modules[__name__],db,row[0]),
               'Для просмотра повторно подтвердите вход через Telegram.')
+        if op=='net_admin':
+            import network_quality
+            return network_quality.report(),None
         if op=='invitations':
             with db:invitations.expire(db)
             return {'items':[dict(r) for r in db.execute('SELECT target,status FROM portal_invites ORDER BY created DESC LIMIT 50')]},None
@@ -427,6 +442,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        if self.path=='/network-test/' and not PUBLIC_ONLY:
+            import network_quality
+            cookies = SimpleCookie(self.headers.get('Cookie',''))
+            return network_quality.transfer(self,cookies[COOKIE].value if COOKIE in cookies else '')
         key = browser = None
         try:
             allowed = ('https://lastvn.ru','https://lastvn.ru:19443')
@@ -522,6 +541,8 @@ if __name__=='__main__':
     health.start()
     PUBLIC_ONLY = sys.argv[1:] == ['--public-only']
     if not PUBLIC_ONLY:
+        import network_quality
+        threading.Thread(target=network_quality.observe,daemon=True).start()
         tg.start(sys.modules[__name__])
     path = Path('/run/lastvn-portal/http.sock')
     path.unlink(missing_ok=True)

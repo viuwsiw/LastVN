@@ -1,0 +1,12 @@
+    location = /network-test/ {
+        access_log off;
+        if ($request_method != POST) { return 405; }
+        if ($http_x_grant !~ "^[A-Za-z0-9_-]{32}$") { return 403; }
+        client_max_body_size 256k;
+        client_body_buffer_size 256k;
+        client_body_timeout 6s;
+        proxy_read_timeout 8s;
+        proxy_buffering off;
+        gzip off;
+        proxy_pass http://unix:/run/lastvn-portal/http.sock:;
+    }
