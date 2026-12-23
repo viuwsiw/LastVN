@@ -28,9 +28,38 @@ def schema():
         (HERE/'member_orders.sql').read_text()+'\nCOMMIT;').replace('BEGIN;', "BEGIN; SET LOCAL lock_timeout='4s';")
 
 
+def restored(files):
+    """Only reuse the backup if rollback restored every file byte-for-byte."""
+    manifest=json.loads((BACK/'files.json').read_text())
+    if set(manifest)!=set(map(str,files)) or not (BACK/'shop.dump').stat().st_size:
+        raise SystemExit('BACKUP_MISMATCH')
+    for path in files:
+        copy=manifest[str(path)]
+        if copy is None:
+            ok=not path.exists()
+        else:
+            ok=copy.isdigit() and path.read_bytes()==(BACK/copy).read_bytes()
+        if not ok:
+            raise SystemExit('RESTORE_MISMATCH '+path.name)
+
+
+RESUME_CHECK="""SELECT
+ (SELECT count(*) FROM information_schema.columns WHERE table_schema='portal'
+  AND (table_name,column_name) IN (
+    ('shop_members','id'),('shop_members','email'),('shop_members','vpn_name'),
+    ('shop_members','telegram_id'),('shop_members','created_at'),
+    ('shop_sessions','sid'),('shop_sessions','member'),('shop_sessions','expires'),
+    ('shop_challenges','browser'),('shop_challenges','kind'),('shop_challenges','identity'),
+    ('shop_challenges','proof'),('shop_challenges','telegram_id'),('shop_challenges','attempts'),
+    ('shop_challenges','decision'),('shop_challenges','expires'),
+    ('shop_plans','id'),('shop_plans','member'),('shop_plans','sku'),
+    ('shop_plans','starts'),('shop_plans','ends'),('shop_plans','oid')))=22
+ AND EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='portal.shop_orders'::regclass
+  AND tgname='shop_plan_change' AND tgfoid='portal.shop_plan_change()'::regprocedure
+  AND tgenabled IN ('O','A'));"""
+
+
 def prepare():
-    if BACK.exists():
-        raise SystemExit('Existing backup at '+str(BACK)+' – check previous deployment')
     if not Path('/opt/lastvn-shop-pg/enabled').exists():
         raise SystemExit('SHOP_PG_NOT_ENABLED')
     pid=int(run('systemctl','show','-p','MainPID','--value',UNIT))
@@ -38,7 +67,8 @@ def prepare():
     if not all(item in env for item in (b'LASTVN_SHOP_SOCKET=/var/lib/lastvn-shop-socket',
             ('LASTVN_SHOP_VERSION='+VERSION).encode())):
         raise SystemExit('SHOP_VERSION_OR_SOCKET_MISMATCH')
-    if sql("SELECT current_database(),to_regclass('portal.shop_orders'),to_regclass('portal.shop_members')")!='lastvn_shop|portal.shop_orders|':
+    expected='lastvn_shop|portal.shop_orders|'+('portal.shop_members' if BACK.exists() else '')
+    if sql("SELECT current_database(),to_regclass('portal.shop_orders'),to_regclass('portal.shop_members')")!=expected:
         raise SystemExit('CHECK_EXISTING_SHOP_SCHEMA')
     for f in ('offer.txt','consent.txt','pg.py','records.py'):
         if (APP/'store'/f).read_bytes()!=(HERE/f).read_bytes():
@@ -58,6 +88,11 @@ def prepare():
     if not hosts: raise SystemExit('MISSING_NGINX_HOST')
     for path in hosts:
         files[path]=patch.nginx(path.read_text()).encode()
+    if BACK.exists():
+        restored(files)
+        if sql(RESUME_CHECK)!='t':
+            raise SystemExit('INCOMPLETE_STORE_SCHEMA')
+        print('RESTORED_FILES_SCHEMA_OK')
     return files
 
 
@@ -89,7 +124,31 @@ def rollback():
     print('ROLLED_BACK, PostgreSQL records preserved')
 
 
-def apply(files):
+def check_edge():
+    for route,target in [('/',APP/'shop.html'),('/shop',APP/'shop.html'),('/vpn',APP/'index.html')]:
+        page=run('curl','-q','-fsS','--noproxy','*','--max-time','12',
+                 '--resolve','lastvn.ru:443:193.233.250.22','https://lastvn.ru'+route)
+        if page!=target.read_bytes(): raise ValueError('RU_EDGE_MISMATCH '+route)
+    result=run('curl','-q','-fsS','--noproxy','*','--max-time','12',
+               '--resolve','lastvn.ru:443:193.233.250.22','-H','Origin: https://lastvn.ru',
+               '-H','Content-Type: application/json','-d','{"op":"store_member","action":"me"}',
+               'https://lastvn.ru/account/')
+    if json.loads(result)!={'user':None}: raise ValueError('RU_STORE_API')
+
+
+def wait_edge():
+    # systemctl reload may return before the new workers accept connections.
+    for attempt in range(6):
+        try:
+            check_edge()
+            return
+        except (ValueError,sp.CalledProcessError):
+            if attempt==5:
+                raise
+            time.sleep(1)
+
+
+def initialize(files):
     BACK.mkdir(mode=0o700)
     manifest={}
     for i,path in enumerate(files):
@@ -101,18 +160,18 @@ def apply(files):
     if not (BACK/'shop.dump').stat().st_size:
         raise RuntimeError('Empty database backup')
     sql(schema())
+
+
+def apply(files):
+    if BACK.exists():
+        restored(files)
+        print('RESUME_KEEP_DATABASE')
+    else:
+        initialize(files)
     try:
         for path,body in files.items(): write(path,body)
         refresh(True)
-        for route,target in [('/',APP/'shop.html'),('/shop',APP/'shop.html'),('/vpn',APP/'index.html')]:
-            page=run('curl','-q','-fsS','--noproxy','*','--max-time','12',
-                     '--resolve','lastvn.ru:443:193.233.250.22','https://lastvn.ru'+route)
-            if page!=target.read_bytes(): raise ValueError('RU_EDGE_MISMATCH '+route)
-        result=run('curl','-q','-fsS','--noproxy','*','--max-time','12',
-                   '--resolve','lastvn.ru:443:193.233.250.22','-H','Origin: https://lastvn.ru',
-                   '-H','Content-Type: application/json','-d','{"op":"store_member","action":"me"}',
-                   'https://lastvn.ru/account/')
-        if json.loads(result)!={'user':None}: raise ValueError('RU_STORE_API')
+        wait_edge()
     except BaseException:
         rollback()
         raise

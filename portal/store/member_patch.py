@@ -61,8 +61,12 @@ def nginx(text):
             raise ValueError('Unexpected site paths')
         def rename(match,path):
             return block[match.start():match.start(1)]+path+block[match.end(1):match.end()]
+        # A URI ending in / invokes nginx's index module with a file alias.
+        home=re.sub(r'alias\s+/opt/lastvn-portal/shop\.html\s*;',
+                    'root /opt/lastvn-portal;\n        try_files /shop.html =404;',
+                    rename(shop,'/'),count=1)
         candidates.append((server.start()+root.start(),server.start()+root.end(),
-                           rename(root,'/vpn')+'\n'+rename(shop,'/')))
+                           rename(root,'/vpn')+'\n'+home))
     if len(candidates)!=1:
         raise ValueError(f'Expected one lastvn.ru portal host, found {len(candidates)}')
     start,end,replacement=candidates[0]

@@ -16,7 +16,7 @@ class HostTests(unittest.TestCase):
         for value in (HTTPS,HTTP+HTTPS,HTTPS+HTTP):
             updated=nginx(value)
             self.assertEqual(updated.count(SHOP),1)
-            self.assertEqual(updated.count(SHOP.replace('= /shop {','= / {').rstrip()),1)
+            self.assertEqual(updated.count('try_files /shop.html =404;'),1)
             self.assertIn(MARKER.replace('= / {','= /vpn {'),updated)
             if HTTP in value:
                 self.assertIn(HTTP,updated)
