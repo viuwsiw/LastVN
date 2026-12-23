@@ -139,6 +139,10 @@ class TransferTests(unittest.TestCase):
     from store.payment_update import credential
     self.assertEqual(credential('+70000000000 СБП Т-Банк / 4242424242424242 TEST USER'),
                      b'+70000000000\n4242424242424242\nTEST USER\n')
-    for bad in ['bad','+70000000000 / 4242424242424243 TEST USER']:
+    expected=credential('+70000000000 / 4242424242424242 TEST USER')
+    for bank in ('SBP T-BANK','sbp t-bank','СБП Т-Банк','СБП Т-БАНК'):
+        with self.subTest(bank=bank):
+            self.assertEqual(credential(f'+70000000000 {bank} / 4242424242424242 TEST USER'),expected)
+    for bad in ['bad','+70000000000 SBP OTHER / 4242424242424242 TEST USER','+70000000000 / 4242424242424243 TEST USER']:
         with self.assertRaises(SystemExit):
             credential(bad)

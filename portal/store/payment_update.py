@@ -24,9 +24,9 @@ OLD_MODULE='c604960b3213cc5c4f0ab868f67ea19bec977f5277e590463bf3e8e30c8d3f05'
 
 
 def credential(raw):
-    match=re.fullmatch(r'(\+7[0-9]{10})(?: СБП Т-Банк)? / ([0-9]{16}) ([A-Z]+(?: [A-Z]+)+)', ' '.join(raw.split()))
+    match=re.fullmatch(r'(\+7[0-9]{10})(?: (?i:СБП Т-Банк|SBP T-BANK))? */ *([0-9]{16}) ([A-Z]+(?: [A-Z]+)+)', ' '.join(raw.split()))
     if not match or len(match[3])>64:
-        raise SystemExit('Expected: +7XXXXXXXXXX / 16digits FIRST LAST')
+        raise SystemExit('Expected: +7XXXXXXXXXX SBP T-BANK / 16digits FIRST LAST')
     phone,card,recipient=match.groups()
     if sum((2*int(c) if int(c)<5 else 2*int(c)-9) if i%2==0 else int(c)
            for i,c in enumerate(card))%10:
@@ -95,7 +95,7 @@ def apply():
     else:
         if not sys.stdin.isatty():
             raise SystemExit('Use interactive terminal')
-        data=credential(getpass.getpass('SBP / card FIRST LAST (hidden): '))
+        data=credential(getpass.getpass('Phone [SBP T-BANK] / card FIRST LAST (hidden): '))
     if not BACK.exists():
         BACK.mkdir(mode=0o700)
         for path in (MODULE,PAGE):
