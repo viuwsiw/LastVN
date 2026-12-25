@@ -8,13 +8,29 @@ import re
 import ssl
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import warning404 as warning
 
 SOURCE = 'https://phishing.army/download/phishing_army_blocklist.txt'
+DESTROY = 'https://raw.githubusercontent.com/phishdestroy/destroylist/main/rootlist/formats/primary_active/hosts.txt'
+DATABASE = 'https://phish.co.za/latest/phishing-domains-ACTIVE.txt'
+CHECKSUM = 'https://raw.githubusercontent.com/Phishing-Database/checksums/refs/heads/master/phishing-domains-ACTIVE.txt.sha256'
+RU = ('.ru', '.xn--p1ai')
+OFFICIAL = set("""
+    lastvn.ru yandex.ru ya.ru mail.ru vk.ru vk.com ok.ru gosuslugi.ru mos.ru gov.ru
+    nalog.ru nalog.gov.ru cbr.ru sber.ru sberbank.ru sberbank.com tbank.ru tinkoff.ru
+    vtb.ru alfabank.ru gazprombank.ru raiffeisen.ru psbank.ru rshb.ru sovcombank.ru
+    avito.ru wildberries.ru wb.ru ozon.ru ozon.travel cdek.ru pochta.ru
+    telegram.org telegram.me t.me telegram.dog fragment.com max.ru
+""".split())
+BRAND = re.compile(r'(?:^|[.-])(?:gosuslugi|gosuslug[il1]|sberbank|sberonline|sber-id|tinkoff|tbank|'
+                   r'alfabank|vtb-online|cdek|pochta-?rossii|avito|wildberries|ozon|telegram|lastvn)'
+                   r'(?:[0-9._-]|$|login|pay|online|premium|support|verify|auth|secure|delivery)')
 ASSETS = Path('/usr/local/share/xray')
 FILE = 'lastvn-phishing.dat'
 REF = 'ext:' + FILE + ':PHISHING'
@@ -44,14 +60,64 @@ def parse(raw, now):
     return sorted(hosts)
 
 
-def download():
-    with urllib.request.urlopen(SOURCE, context=ssl.create_default_context(), timeout=25) as response:
-        if response.geturl() != SOURCE or response.status != 200:
+def fetch(url, limit=16*1024*1024):
+    with urllib.request.urlopen(url, context=ssl.create_default_context(), timeout=25) as response:
+        if response.geturl() != url or response.status != 200:
             raise ValueError('Unexpected source')
-        data = response.read(16*1024*1024+1)
-    if len(data) > 16*1024*1024:
+        data = response.read(limit+1)
+        modified = response.headers.get('Last-Modified')
+    if len(data) > limit:
         raise ValueError('Oversized feed')
-    return parse(data, datetime.now(timezone.utc))
+    return data, modified
+
+
+def regional(raw, checksum, modified, destroy, now):
+    digest = re.fullmatch(rb'([0-9a-f]{64})\s+\*?phishing-domains-ACTIVE\.txt',checksum.strip())
+    if not digest or hashlib.sha256(raw).hexdigest() != digest[1].decode():
+        raise ValueError('Phishing.Database checksum mismatch; retry later')
+    if not modified or not -900 <= (now-parsedate_to_datetime(modified)).total_seconds() <= 72*3600:
+        raise ValueError('Stale Phishing.Database feed')
+    lines = destroy.decode('utf-8').splitlines()
+    header = re.fullmatch(r'# Destroylist - Primary Active \| hosts \| ([\d,]+) domains \| (.+) UTC',
+                          lines[0] if lines else '')
+    if not header:
+        raise ValueError('Invalid PhishDestroy format')
+    stamp = datetime.strptime(header[2], '%Y-%m-%d %H:%M').replace(tzinfo=timezone.utc)
+    if not -900 <= (now-stamp).total_seconds() <= 48*3600:
+        raise ValueError('Stale PhishDestroy feed')
+    listed = [s[8:] for s in lines if s.startswith('0.0.0.0 ')]
+    if not 10000 <= len(listed) == int(header[1].replace(',','')) <= 600000:
+        raise ValueError('Unexpected PhishDestroy count')
+    database = raw.decode('utf-8').splitlines()
+    if not 10000 <= len(database) <= 1000000:
+        raise ValueError('Unexpected Phishing.Database count')
+    result = set()
+    for source in (listed, database):
+        names = set()
+        for line in source:
+            host = line.strip().lower()
+            if not (host.endswith(RU) or BRAND.search(host)) or not NAME.fullmatch(host):
+                continue
+            labels = host.split('.')
+            if host in PROTECTED or any('.'.join(labels[i:]) in OFFICIAL for i in range(len(labels)-1)):
+                continue
+            names.add(host)
+        if not 100 <= len(names) <= 50000:
+            raise ValueError('Unexpected regional count')
+        result.update(names)
+    return result
+
+
+def download():
+    base = set(parse(fetch(SOURCE)[0], datetime.now(timezone.utc)))
+    raw,modified = fetch(DATABASE, 40*1024*1024)
+    checksum,_ = fetch(CHECKSUM,1024)
+    destroy,_ = fetch(DESTROY)
+    added = regional(raw,checksum,modified,destroy,datetime.now(timezone.utc)) - base
+    hosts = base | added
+    print('ADDED',len(added),'RU',sum(h.endswith('.ru') for h in hosts),
+          'RF',sum(h.endswith('.xn--p1ai') for h in hosts))
+    return sorted(hosts)
 
 
 def field(key, data):
@@ -193,4 +259,7 @@ if __name__ == '__main__':
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        install(args.action)
+        try:
+            install(args.action)
+        except urllib.error.HTTPError as error:
+            sys.exit(f'Feed HTTP {error.code}: {error.url}. No feed installed this run. Retry later.')

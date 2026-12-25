@@ -15,6 +15,24 @@ def fixture():
 
 
 class Phishing(unittest.TestCase):
+    def test_regional(self):
+        when = p.datetime(2026,1,1,tzinfo=p.timezone.utc)
+        stamp = 'Thu, 01 Jan 2026 00:00:00 GMT'
+        names = [f'test{i}.example.ru' for i in range(10000)]
+        raw = '\n'.join(names+['mail.ru','login.gosuslugi.ru','verify.lastvn.ru',
+             'sberbank.ru','secure.avito.ru','fake.xn--p1ai','telegram-premium.example',
+             'unrelated.example','regexp:.*.ru','0.0.0.0','ru']).encode()
+        checksum = (p.hashlib.sha256(raw).hexdigest()+' *phishing-domains-ACTIVE.txt').encode()
+        feed = ('# Destroylist - Primary Active | hosts | 10,000 domains | 2026-01-01 00:00 UTC\n'
+                + '\n'.join('0.0.0.0 '+x for x in names)).encode()
+        self.assertEqual(p.regional(raw,checksum,stamp,feed,when),
+                         set(names) | {'fake.xn--p1ai','telegram-premium.example'})
+        for bad in [(raw+b'x',checksum,stamp,feed),(raw,checksum,stamp,feed[:-40]),
+                    (raw,checksum,stamp.replace('2026','2025'),feed),
+                    (raw,checksum,stamp,feed.replace(b'2026-',b'2025-'))]:
+            with self.assertRaises(ValueError):
+                p.regional(*bad,when)
+
     def test_exact(self):
         blob = p.geosite(['a.test'])
         self.assertIn(b'\x08\x03\x12\x06a.test',blob)
