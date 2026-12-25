@@ -260,6 +260,17 @@ def install(action):
     for p in paths:
         safe_input(p)
     before = {p:p.read_bytes() for p in paths}
+    os.environ['XRAY_LOCATION_ASSET'] = '/usr/local/share/xray'
+    if b'ext:lastvn-phishing.dat:PHISHING' in before[GW]:
+        if action == 'rollback':
+            raise ValueError('Run phishing.py rollback before removing warning404')
+        from phishing import unfiltered
+        before[GW] = unfiltered(before[GW])
+        if plan(before) != before:
+            raise ValueError('Roll back phishing.py before upgrading warning404')
+        validate(GW, GW.read_bytes())
+        print('UNCHANGED (phishing active)')
+        return
     if BACK.is_symlink() or (BACK.exists() and (BACK.stat().st_uid or BACK.stat().st_mode & 0o077)):
         raise ValueError('Unsafe backup')
     if action == 'rollback' and not BACK.exists():
@@ -274,7 +285,6 @@ def install(action):
                     dict(version2=True), dict(legacy=True))):
             raise ValueError('Configuration changed since installation')
     after = original if action == 'rollback' else plan(before)
-    os.environ['XRAY_LOCATION_ASSET'] = '/usr/local/share/xray'
     validate(GW, after[GW])
     run('nginx','-t','-q')
     if action != 'rollback':

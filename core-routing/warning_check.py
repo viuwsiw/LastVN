@@ -2,14 +2,16 @@
 import json
 import socket
 import subprocess
+from pathlib import Path
+import sys
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import warning404 as w
 
 
-def through_gateway(node):
-    # Use a reserved test name, never a customer's actual destination.
-    host = b'torrent.invalid'
+def through_gateway(node, host=b'torrent.invalid'):
+    # Only the reserved name or a provider's harmless test endpoint.
     client = uuid.UUID(node['settings']['clients'][0]['id']).bytes
     header = b'\x00' + client + b'\x00\x01\x00\x50\x02' + bytes([len(host)]) + host
     with socket.create_connection(('127.0.0.1', 16099), timeout=4) as sock:
@@ -30,12 +32,12 @@ def through_gateway(node):
     return False
 
 
-def verify_gateway(cfg):
+def verify_gateway(cfg, host=b'torrent.invalid'):
     nodes = [i for i in cfg['inbounds'] if str(i.get('port')) == '16099'
              and i.get('protocol') == 'vless' and i.get('listen') == '127.0.0.1']
-    if len(nodes) != 1 or not through_gateway(nodes[0]):
+    if len(nodes) != 1 or not through_gateway(nodes[0], host):
         raise RuntimeError('GATEWAY_HTTP_303 FAILED')
-    print('GATEWAY_HTTP_303 OK')
+    print('GATEWAY_HTTP_303 OK' if host == b'torrent.invalid' else 'PHISHING_HTTP_303 OK')
 
 
 def main():
@@ -50,6 +52,11 @@ def main():
     except RuntimeError:
         print('NGINX_REDIRECT FAILED')
     try:
+        import phishing
+        enabled = any(phishing.REF in r.get('domain', []) for r in cfg['routing']['rules'])
+        if enabled:
+            body = phishing.unfiltered(body)
+            print('PHISHING_RULES OK')
         installed = w.gateway(body) == body
     except (ValueError, StopIteration, KeyError):
         print('GATEWAY_RULES UNEXPECTED')
@@ -74,6 +81,11 @@ def main():
     except (KeyError, IndexError, ValueError, OSError):
         ok = False
     print('GATEWAY_HTTP_303', 'OK' if ok else 'FAILED')
+    if enabled:
+        try:
+            verify_gateway(cfg, phishing.TEST.encode('ascii'))
+        except (KeyError, IndexError, ValueError, OSError, RuntimeError):
+            print('PHISHING_HTTP_303 FAILED')
 
 
 if __name__ == '__main__':

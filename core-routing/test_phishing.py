@@ -1,0 +1,71 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import phishing as p
+
+
+def fixture():
+    return p.warning.gateway(json.dumps(dict(
+        outbounds=[dict(protocol='blackhole',tag='block')],
+        routing=dict(rules=[dict(domain=['domain:ru'],outboundTag='ru-v4')])
+    )).encode())
+
+
+class Phishing(unittest.TestCase):
+    def test_exact(self):
+        blob = p.geosite(['a.test'])
+        self.assertIn(b'\x08\x03\x12\x06a.test',blob)
+        original = fixture()
+        update = p.configure(original)
+        self.assertEqual(update.count(p.REF.encode()),3)
+        self.assertEqual(p.unfiltered(update),original)
+        with self.assertRaises(ValueError):
+            p.unfiltered(update.replace(p.REF.encode(),b'full:test.invalid',1))
+
+    def test_validation(self):
+        when = p.datetime(2026,1,1,tzinfo=p.timezone.utc)
+        data = ('# Format: domains; version=1\n# Generated: 2026-01-01T00:00:00Z\n'
+                '# Entries: 10001\namiprotected.it\n' +
+                '\n'.join(f'd{i}.example' for i in range(10000))).encode()
+        self.assertEqual(len(p.parse(data,when)),10001)
+        for bad in [data[:100], data.replace(b'd1.example',b'lastvn.ru'),
+                    data.replace(b'd2.example',b'regexp:.*'),
+                    data.replace(b'2026-',b'2025-'),data.replace(b'd1.example',b'd2.example')]:
+            with self.assertRaises(ValueError):
+                p.parse(bad,when)
+
+    @unittest.skipUnless(os.name=='posix' and os.geteuid()==0,'Linux root snapshot permissions')
+    def test_lifecycle(self):
+        import de_dual, portal_alt, warning_check
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gw = root/'gateway.json'
+            gw.write_bytes(fixture())
+            assets = root/'assets'
+            assets.mkdir()
+            with (patch.object(p,'ASSETS',assets), patch.object(p,'BACK',root/'backup'),
+                  patch.object(p.warning,'GW',gw),patch.object(de_dual,'ready',return_value=True),
+                  patch.object(de_dual,'restart') as restart,patch.object(portal_alt,'validate'),
+                  patch.object(warning_check,'verify_gateway') as verify,
+                  patch.object(p,'download',return_value=[p.TEST,'a.example']) as feed,
+                  patch.dict(os.environ)):
+                p.install('check')
+                self.assertEqual(gw.read_bytes(),fixture())
+                p.install('apply')
+                p.install('update')
+                self.assertEqual(restart.call_count,1)
+                previous = (assets/p.FILE).read_bytes()
+                feed.return_value = [p.TEST,'b.example']
+                verify.side_effect = RuntimeError('failed health check')
+                with self.assertRaises(RuntimeError):
+                    p.install('update')
+                self.assertEqual((assets/p.FILE).read_bytes(),previous)
+                verify.side_effect = None
+                p.install('update')
+                self.assertNotEqual((assets/p.FILE).read_bytes(),previous)
+                p.install('rollback')
+                self.assertEqual(gw.read_bytes(),fixture())
+                self.assertFalse((assets/p.FILE).exists())
