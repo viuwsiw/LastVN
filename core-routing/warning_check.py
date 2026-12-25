@@ -1,0 +1,72 @@
+"""Read-only DE diagnostics. No client names, tokens, or request logs in output."""
+import json
+import socket
+import subprocess
+import uuid
+
+import warning404 as w
+
+
+def through_gateway(node):
+    # Use a reserved test name, never a customer's actual destination.
+    host = b'torrent.invalid'
+    client = uuid.UUID(node['settings']['clients'][0]['id']).bytes
+    header = b'\x00' + client + b'\x00\x01\x00\x50\x02' + bytes([len(host)]) + host
+    with socket.create_connection(('127.0.0.1', 16099), timeout=4) as sock:
+        sock.settimeout(5)
+        sock.sendall(header + b'GET / HTTP/1.1\r\nHost: '+host+b'\r\nConnection: close\r\n\r\n')
+        with sock.makefile('rb') as reply:
+            if reply.read(2) != b'\x00\x00':
+                return False
+            status = reply.readline(256)
+            if not status.startswith(b'HTTP/1.1 303 '):
+                return False
+            for _ in range(32):
+                line = reply.readline(1024).strip()
+                if not line:
+                    break
+                if line.lower() == b'location: '+w.URL.encode():
+                    return True
+    return False
+
+
+def main():
+    body = w.GW.read_bytes()
+    cfg = json.loads(body)
+    for service in ('nginx','lastos-limits','xray'):
+        print(service, 'ACTIVE' if subprocess.run(
+            ['systemctl','is-active','--quiet',service]).returncode == 0 else 'INACTIVE')
+    try:
+        w.probe()
+        print('NGINX_REDIRECT OK')
+    except RuntimeError:
+        print('NGINX_REDIRECT FAILED')
+    try:
+        installed = w.gateway(body) == body
+    except (ValueError, StopIteration, KeyError):
+        print('GATEWAY_RULES UNEXPECTED')
+        return
+    if not installed:
+        print('GATEWAY_RULES MISSING')
+        return
+    print('GATEWAY_RULES OK')
+    nodes = [i for i in cfg['inbounds'] if str(i.get('port')) == '16099'
+             and i.get('protocol') == 'vless' and i.get('listen') == '127.0.0.1']
+    if len(nodes) != 1:
+        print('GATEWAY_LISTENER UNKNOWN')
+        return
+    node = nodes[0]
+    sniff = node.get('sniffing', {})
+    for proto in ('http','tls','quic'):
+        enabled = (sniff.get('enabled') and not sniff.get('metadataOnly')
+                   and proto in sniff.get('destOverride',[]))
+        print('SNIFF',proto,'ON' if enabled else 'OFF')
+    try:
+        ok = through_gateway(node)
+    except (KeyError, IndexError, ValueError, OSError):
+        ok = False
+    print('GATEWAY_HTTP_303', 'OK' if ok else 'FAILED')
+
+
+if __name__ == '__main__':
+    main()
