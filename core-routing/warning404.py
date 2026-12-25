@@ -45,7 +45,58 @@ def patterns():
             'regexp:(?i)(torrent|торрент|наркотики|narcs|drugs)']
 
 
-def gateway(body, *, legacy=False, version2=False):
+def tracker_domains():
+    # Exact announce hosts, not the unrelated services on their parent domains.
+    hosts = """
+        tracker.opentrackr.org tracker.opentrackr.com open.demonii.com
+        open.stealth.si open.tracker.cl tracker.dler.org tracker.dler.com
+        tracker2.dler.org tracker.renfei.net tracker.gmi.gd tracker.peerfect.org
+        tracker.gbitt.info tracker-udp.gbitt.info tracker.playground.ru
+        tracker.nyaa.net tracker.cn.nyaa.net tracker.nyaa.vc retracker01-msk-virt.corbina.net
+        tracker.filemail.com tracker.dhitechnical.com tracker.bittor.pw
+        tracker.theoks.net tracker.qu.ax tracker.pmman.tech
+        tracker.skynetcloud.site tracker.ilibr.org tracker.t-rb.org
+        tracker.zhuqiy.com tracker.23794.top tracker.7471.top
+        tracker.foreverpirates.co tracker.mywaifu.best tracker.bluefrog.pw
+        tracker.kagami.blog tracker.ixuexi.click tracker.nekomi.cn tracker.zum.bi
+        retracker.lanta-net.ru retracker.netbynet.ru retracker.krs-ix.ru
+        retracker.spark-rostov.ru retracker.akado-ural.ru bt-tracker.gamexp.ru
+    """
+    sites = """
+        kinozal.tv kinozal.me kinozal.ws kinozal.guru animelayer.ru
+        metal-tracker.com audionews.ru audionews.org hdtracker.ru mmatracker.ru
+        bitru.org rustorka.com uniondht.org tapochek.net seedpeer.net
+        1337x.st 1337x.is 1337x.ws 1337x.eu 1337x.to x1337x.cc
+        thepiratebay.org thepiratebay.se piratebay.org nyaa.si yts.mx
+    """
+    return (['full:'+host for host in hosts.split()] +
+            ['domain:'+site for site in sites.split()] +
+            ['regexp:(?i)(torrent|торрент|ru[-_]?tracker|nnm[-_]?club|thepiratebay)',
+             'regexp:(?i)(^|[.-])(rutor|rutracker|rutorg|rutrack|bttracker|1337x)([.-]|$)'])
+
+
+def mirror_domains():
+    # Keep random-looking mirror names explicit. 1w* and 1x* are not brand identifiers.
+    mirrors = """
+        1wxefr.top 1wxblh.life 1wxscr.com 1wxur.com 1wxvxh.life 1wxxlb.com 1wxynt.life
+        1wbhgn.top 1wemoi.top 1wjpja.top 1wkhwv.top 1wroha.top 1wsfcw.top
+        1wwblr.top 1wyxec.top 1wzoyn.top 1wbhdb.life
+        1wcihy.life 1wcpdd.life 1wggvh.life 1whlvb.com 1wkihr.life 1wkzlg.com
+        1wlvkt.life 1wmeoz.life 1wodrp.life 1wojab.life 1woygk.life 1woyjr.life
+        1wpgjk.com 1wpnrf.com 1wqdrs.life 1wqkor.com 1wqppo.life 1wqtvn.life
+        1wrjbd.com 1wrlst.com 1wrncf.com 1wrrph.life 1wrurq.com 1wsbiy.com
+        1wsdqk.com 1wskut.com 1wtbla.life 1wtklr.life 1wuafz.life 1wulcq.life
+        1wuuus.life 1wvivv.com 1wvqzl.com 1wvuft.life 1wwnvv.life 1wwuwf.life
+        1wytgq.life 1wzaig.com 1wzciw.life 1wzzmv.life
+    """
+    return ['domain:'+d for d in mirrors.split()] + [
+        'regexp:(?i)1-?w-?i-?n',
+        'regexp:(?i)1-?x-?(b-?e-?t|slots|lite|casino|stavka)',
+        'regexp:(?i)(^|[.-])(one-?win|one-?x-?bet)([.-]|$)',
+    ]
+
+
+def gateway(body, *, legacy=False, version2=False, version3=False):
     cfg = json.loads(body)
     rules = cfg['routing']['rules']
     outs = cfg['outbounds']
@@ -62,16 +113,23 @@ def gateway(body, *, legacy=False, version2=False):
     previous = [dict(type='field', domain=patterns(), network=network, port=port, outboundTag=tag)
                 for network, port, tag in [('tcp', '80', TAG), ('tcp,udp', '443', 'block')]]
     names = patterns() + extra_domains()
-    pair = previous if legacy else [dict(rule, domain=names) for rule in previous]
+    prior = [dict(rule, domain=names) for rule in previous]
+    pair = previous if legacy else prior
+    if not (legacy or version2 or version3):
+        expanded = list(dict.fromkeys(names + tracker_domains() + mirror_domains()))
+        pair = [dict(rule, domain=expanded) for rule in previous]
+        # TCP port 80 above still redirects. UDP announces and non-web tracker
+        # ports must not fall through to the normal RU or DE exits.
+        pair.append(dict(type='field', domain=tracker_domains(), network='tcp,udp', outboundTag='block'))
     # Preserve portal pins and existing safety guards ahead of the first ordinary exit.
     i = next(i for i,r in enumerate(rules) if r.get('outboundTag') in ('direct','ru-v4',TAG))
     matches = [o for o in outs if o.get('tag') == TAG]
     if matches or any(r.get('outboundTag') == TAG for r in rules):
         if matches not in ([out],[old_out]) or sum(r.get('outboundTag') == TAG for r in rules) != 1:
             raise ValueError('Conflicting warning outbound')
-        if rules[i:i+2] == pair and matches == [out]:
+        if rules[i:i+len(pair)] == pair and matches == [out]:
             return body
-        if rules[i:i+2] not in (previous, pair):
+        if rules[i:i+2] not in (previous, prior):
             raise ValueError('Conflicting warning route')
         outs[outs.index(matches[0])] = out
         rules[i:i+2] = pair
@@ -143,12 +201,12 @@ server {
     return (text[:offset]+location+text[offset:]+server).encode()
 
 
-def plan(files, *, legacy=False, version2=False):
+def plan(files, *, legacy=False, version2=False, version3=False):
     hosts = [p for p in files if p != GW]
     if not hosts:
         raise ValueError('LastVN nginx host not found')
     return {**{p:website(files[p], i == 0, legacy=legacy) for i,p in enumerate(hosts)},
-            GW:gateway(files[GW], legacy=legacy, version2=version2)}
+            GW:gateway(files[GW], legacy=legacy, version2=version2, version3=version3)}
 
 
 def run(*cmd):
@@ -186,7 +244,8 @@ def install(action):
         for p in paths:
             safe_input(BACK/p.name)
         original = {p:(BACK/p.name).read_bytes() for p in paths}
-        if before not in (plan(original), plan(original, version2=True), plan(original, legacy=True)):
+        if not any(before == plan(original, **mode) for mode in
+                   ({}, dict(version3=True), dict(version2=True), dict(legacy=True))):
             raise ValueError('Configuration changed since installation')
     after = original if action == 'rollback' else plan(before)
     os.environ['XRAY_LOCATION_ASSET'] = '/usr/local/share/xray'

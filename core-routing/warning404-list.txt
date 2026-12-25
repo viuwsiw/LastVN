@@ -1,0 +1,176 @@
+LastVN · Полный список фильтрации warning404
+
+TCP 80 → HTTP 303 на https://lastvn.ru/warning404
+TCP и UDP 443 → блокировка для всех записей.
+Записи [Т] также блокируются на остальных портах TCP и UDP, включая UDP 80.
+Записи [В] действуют только на TCP 80 и TCP/UDP 443.
+Действует первое совпавшее правило. Ранее настроенные запреты и маршруты портала имеют приоритет.
+Проверяется видимое имя хоста. Поисковые запросы, пути страниц и содержимое не проверяются.
+Это список правил warning404, без системных правил шлюза и клиентского расширения.
+
+Исходные ключевые выражения
+torrent, торрент, тор, tor, наркотики, narcs, drugs, всу, вс рф, зсу, поддержать всу, контракт сво
+
+Домены вместе с поддоменами (91)
+[Т] domain:1337x.eu
+[Т] domain:1337x.is
+[Т] domain:1337x.st
+[Т] domain:1337x.to
+[Т] domain:1337x.ws
+[В] domain:1wbhdb.life
+[В] domain:1wbhgn.top
+[В] domain:1wcihy.life
+[В] domain:1wcpdd.life
+[В] domain:1wemoi.top
+[В] domain:1wggvh.life
+[В] domain:1whlvb.com
+[В] domain:1win.com
+[В] domain:1wjpja.top
+[В] domain:1wkhwv.top
+[В] domain:1wkihr.life
+[В] domain:1wkzlg.com
+[В] domain:1wlvkt.life
+[В] domain:1wmeoz.life
+[В] domain:1wodrp.life
+[В] domain:1wojab.life
+[В] domain:1woygk.life
+[В] domain:1woyjr.life
+[В] domain:1wpgjk.com
+[В] domain:1wpnrf.com
+[В] domain:1wqdrs.life
+[В] domain:1wqkor.com
+[В] domain:1wqppo.life
+[В] domain:1wqtvn.life
+[В] domain:1wrjbd.com
+[В] domain:1wrlst.com
+[В] domain:1wrncf.com
+[В] domain:1wroha.top
+[В] domain:1wrrph.life
+[В] domain:1wrurq.com
+[В] domain:1wsbiy.com
+[В] domain:1wsdqk.com
+[В] domain:1wsfcw.top
+[В] domain:1wskut.com
+[В] domain:1wtbla.life
+[В] domain:1wtklr.life
+[В] domain:1wuafz.life
+[В] domain:1wulcq.life
+[В] domain:1wuuus.life
+[В] domain:1wvivv.com
+[В] domain:1wvqzl.com
+[В] domain:1wvuft.life
+[В] domain:1wwblr.top
+[В] domain:1wwnvv.life
+[В] domain:1wwuwf.life
+[В] domain:1wxblh.life
+[В] domain:1wxefr.top
+[В] domain:1wxscr.com
+[В] domain:1wxur.com
+[В] domain:1wxvxh.life
+[В] domain:1wxxlb.com
+[В] domain:1wxynt.life
+[В] domain:1wytgq.life
+[В] domain:1wyxec.top
+[В] domain:1wzaig.com
+[В] domain:1wzciw.life
+[В] domain:1wzoyn.top
+[В] domain:1wzzmv.life
+[Т] domain:animelayer.ru
+[Т] domain:audionews.org
+[Т] domain:audionews.ru
+[Т] domain:bitru.org
+[Т] domain:hdtracker.ru
+[Т] domain:kinozal.guru
+[Т] domain:kinozal.me
+[Т] domain:kinozal.tv
+[Т] domain:kinozal.ws
+[Т] domain:metal-tracker.com
+[Т] domain:mmatracker.ru
+[В] domain:nnmclub.to
+[Т] domain:nyaa.si
+[Т] domain:piratebay.org
+[Т] domain:rustorka.com
+[В] domain:rutor.info
+[В] domain:rutor.is
+[В] domain:rutracker.net
+[В] domain:rutracker.nl
+[В] domain:rutracker.org
+[Т] domain:seedpeer.net
+[Т] domain:tapochek.net
+[Т] domain:thepiratebay.org
+[Т] domain:thepiratebay.se
+[В] domain:torproject.org
+[Т] domain:uniondht.org
+[Т] domain:x1337x.cc
+[Т] domain:yts.mx
+
+Только точные адреса (43)
+[Т] full:bt-tracker.gamexp.ru
+[Т] full:open.demonii.com
+[Т] full:open.stealth.si
+[Т] full:open.tracker.cl
+[Т] full:retracker.akado-ural.ru
+[Т] full:retracker.krs-ix.ru
+[Т] full:retracker.lanta-net.ru
+[Т] full:retracker.netbynet.ru
+[Т] full:retracker.spark-rostov.ru
+[Т] full:retracker01-msk-virt.corbina.net
+[Т] full:tracker-udp.gbitt.info
+[Т] full:tracker.23794.top
+[Т] full:tracker.7471.top
+[Т] full:tracker.bittor.pw
+[Т] full:tracker.bluefrog.pw
+[Т] full:tracker.cn.nyaa.net
+[Т] full:tracker.dhitechnical.com
+[Т] full:tracker.dler.com
+[Т] full:tracker.dler.org
+[Т] full:tracker.filemail.com
+[Т] full:tracker.foreverpirates.co
+[Т] full:tracker.gbitt.info
+[Т] full:tracker.gmi.gd
+[Т] full:tracker.ilibr.org
+[Т] full:tracker.ixuexi.click
+[Т] full:tracker.kagami.blog
+[Т] full:tracker.mywaifu.best
+[Т] full:tracker.nekomi.cn
+[Т] full:tracker.nyaa.net
+[Т] full:tracker.nyaa.vc
+[Т] full:tracker.opentrackr.com
+[Т] full:tracker.opentrackr.org
+[Т] full:tracker.peerfect.org
+[Т] full:tracker.playground.ru
+[Т] full:tracker.pmman.tech
+[Т] full:tracker.qu.ax
+[Т] full:tracker.renfei.net
+[Т] full:tracker.skynetcloud.site
+[Т] full:tracker.t-rb.org
+[Т] full:tracker.theoks.net
+[Т] full:tracker.zhuqiy.com
+[Т] full:tracker.zum.bi
+[Т] full:tracker2.dler.org
+
+Регулярные выражения Xray (RE2) (16)
+[В] regexp:(?i)(1win|1xbet|1xslots|casino|kazino|rutracker|nnmclub)
+[В] regexp:(?i)(^|[.-])(drugs|narcs|tor|torrent|xn----7sbh3abqgfnngd|xn----7sbhfagh4diopjq6j|xn----ctb7bcr|xn--80aeeafg6chnnjo8i|xn--80aewbnfemlgd|xn--80ahaef8bgmu4h\.xn--b1a4ag|xn--80aqagbojou|xn--80atbkennd\.xn--b1ayh|xn--b1a2acn|xn--b1a4a\.xn--p1ai|xn--b1a4ag|xn--e1aqbiajf|xn--g1aug|xn--n1aee|вс-рф|вс\.рф|всрф|всу|зсу|контракт-сво|контракт\.сво|контрактсво|наркотики|поддержать-всу|поддержать\.всу|поддержатьвсу|тор|торрент)([.-]|$)
+[В] regexp:(?i)(^|[.-])(one-?win|one-?x-?bet)([.-]|$)
+[В] regexp:(?i)(^|[.-])(rutor|rutracker|bet365|joycasino)([.-]|$)
+[Т] regexp:(?i)(^|[.-])(rutor|rutracker|rutorg|rutrack|bttracker|1337x)([.-]|$)
+[В] regexp:(?i)(^|[.])xn----7sb4akhbhd9e([.]|$)
+[В] regexp:(?i)(^|[.])xn----7sbbaozhktgjey([.]|$)
+[В] regexp:(?i)(^|[.])xn--80aaalvgjqgiew([.]|$)
+[В] regexp:(?i)(^|[.])xn--80aodfsg([.]|$)
+[В] regexp:(?i)(^|[.])xn--80auhgagd0e([.]|$)
+[В] regexp:(?i)(^|[.])xn--e1aqbiajf6e([.]|$)
+[В] regexp:(?i)(narco|narko)[-]?(shop|store|market|mart)
+[Т] regexp:(?i)(torrent|торрент|ru[-_]?tracker|nnm[-_]?club|thepiratebay)
+[В] regexp:(?i)(torrent|торрент|наркотики|narcs|drugs)
+[В] regexp:(?i)1-?w-?i-?n
+[В] regexp:(?i)1-?x-?(b-?e-?t|slots|lite|casino|stavka)
+
+Всего условий для веба: 150. Из них для остальных портов: 71.
+Условия могут пересекаться. Число условий не равно числу сайтов.
+
+Источники для выборочной сверки имён
+https://github.com/hagezi/dns-blocklists
+https://github.com/ngosang/trackerslist
+https://github.com/blocklistproject/Lists

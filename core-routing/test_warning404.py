@@ -5,6 +5,25 @@ import warning404 as w
 
 
 class Warning(unittest.TestCase):
+    def test_tracker_and_mirror_names(self):
+        def matches(host, entries):
+            for entry in entries:
+                kind, name = entry.split(':',1)
+                if kind == 'regexp' and re.search(name,host):
+                    return True
+                if kind == 'full' and host == name:
+                    return True
+                if kind == 'domain' and (host == name or host.endswith('.'+name)):
+                    return True
+            return False
+        for label in ('utorrent','itorrent','rutorrent','rutracker','ru-tracker'):
+            for zone in ('ru','com','net','org','info','xyz','su','top','co.uk'):
+                self.assertTrue(matches('www.'+label+'.'+zone,w.tracker_domains()))
+        for name in ('1-x-bet.example','1x-bet.example','1-win.example','1wxefr.top','1wxblh.life'):
+            self.assertTrue(matches(name,w.mirror_domains()))
+        for name in ('1world.example','1x.example','tracker.example','playground.ru','lastvn.ru'):
+            self.assertFalse(matches(name,w.tracker_domains()+w.mirror_domains()))
+
     def test_domain_list(self):
         def matches(host):
             name = host.encode('idna').decode('ascii').lower()
@@ -50,6 +69,8 @@ server {
         patched = w.plan(files)
         old = w.plan(files, legacy=True)
         v2 = w.plan(files, version2=True)
+        v3 = w.plan(files, version3=True)
+        self.assertEqual(patched, w.plan(v3))
         self.assertEqual(patched, w.plan(v2))
         self.assertEqual(v2['first'], patched['first'])
         self.assertEqual(v2['second'], patched['second'])
@@ -67,7 +88,10 @@ server {
             self.assertIn('domain:1wxefr.top',r['domain'])
         self.assertEqual([(r['network'],r['port'],r['outboundTag']) for r in routes[1:3]],
                          [('tcp','80',w.TAG),('tcp,udp','443','block')])
-        del routes[1:3]
+        self.assertEqual(routes[3]['outboundTag'], 'block')
+        self.assertNotIn('port',routes[3])
+        self.assertIn('full:tracker.opentrackr.org',routes[3]['domain'])
+        del routes[1:4]
         settings = updated['outbounds'].pop()['settings']
         self.assertEqual(settings['redirect'],w.DEST)
         self.assertEqual(settings['finalRules'], [
