@@ -18,6 +18,18 @@ DEST = '127.0.0.1:29445'
 URL = 'https://lastvn.ru/warning404'
 WORDS = ('torrent', 'торрент', 'тор', 'tor', 'наркотики', 'narcs', 'drugs',
          'всу', 'вс рф', 'зсу', 'поддержать всу', 'контракт сво')
+DOMAINS = ('1wxefr.top', '1win.com', 'rutracker.org', 'rutracker.net', 'rutracker.nl', 'rutor.info',
+           'rutor.is', 'nnmclub.to', 'thepiratebay.org', '1337x.to', 'torproject.org')
+
+
+def extra_domains():
+    names = ['domain:' + host for host in DOMAINS]
+    names += ['regexp:(?i)(1win|1xbet|1xslots|casino|kazino|rutracker|nnmclub)',
+              'regexp:(?i)(^|[.-])(rutor|rutracker|bet365|joycasino)([.-]|$)',
+              'regexp:(?i)(narco|narko)[-]?(shop|store|market|mart)']
+    for label in ('казино','наркошоп','наркомагазин','нарко-магазин','нарко-шоп','торренты'):
+        names.append('regexp:(?i)(^|[.])' + label.encode('idna').decode() + '([.]|$)')
+    return names
 
 
 def patterns():
@@ -33,7 +45,7 @@ def patterns():
             'regexp:(?i)(torrent|торрент|наркотики|narcs|drugs)']
 
 
-def gateway(body):
+def gateway(body, *, legacy=False):
     cfg = json.loads(body)
     rules = cfg['routing']['rules']
     outs = cfg['outbounds']
@@ -42,21 +54,28 @@ def gateway(body):
     if not any(r.get('outboundTag') == 'ru-v4' and 'domain:ru' in r.get('domain', []) for r in rules):
         raise ValueError('Unknown gateway')
     out = dict(tag=TAG, protocol='freedom', settings=dict(redirect=DEST))
-    pair = [dict(type='field', domain=patterns(), network=network, port=port, outboundTag=tag)
-            for network, port, tag in [('tcp', '80', TAG), ('tcp,udp', '443', 'block')]]
+    previous = [dict(type='field', domain=patterns(), network=network, port=port, outboundTag=tag)
+                for network, port, tag in [('tcp', '80', TAG), ('tcp,udp', '443', 'block')]]
+    names = patterns() + extra_domains()
+    pair = previous if legacy else [dict(rule, domain=names) for rule in previous]
     # Preserve portal pins and existing safety guards ahead of the first ordinary exit.
     i = next(i for i,r in enumerate(rules) if r.get('outboundTag') in ('direct','ru-v4',TAG))
     matches = [o for o in outs if o.get('tag') == TAG]
     if matches or any(r.get('outboundTag') == TAG for r in rules):
-        if matches == [out] and rules[i:i+2] == pair:
+        if matches != [out] or sum(r.get('outboundTag') == TAG for r in rules) != 1:
+            raise ValueError('Conflicting warning outbound')
+        if rules[i:i+2] == pair:
             return body
-        raise ValueError('Conflicting warning route')
-    rules[i:i] = pair
-    outs.append(out)
+        if rules[i:i+2] != previous:
+            raise ValueError('Conflicting warning route')
+        rules[i:i+2] = pair
+    else:
+        rules[i:i] = pair
+        outs.append(out)
     return (json.dumps(cfg, ensure_ascii=False, indent=2)+'\n').encode()
 
 
-def website(body, listener):
+def website(body, listener, *, legacy=False):
     html = (HERE.parent/'portal/warning404.html').read_text(encoding='utf-8')
     if any(c in html for c in ("'", '$', '\\')) or len(html.encode()) > 3600:
         raise ValueError('Page cannot be embedded in nginx')
@@ -83,6 +102,22 @@ server {
 }
 """ % (DEST, URL) if listener else ''
     text = body.decode()
+    http_redirect = '    location = /warning404 { return 303 ' + URL + '; }\n'
+    if not legacy:
+        # Standard managed plaintext vhost. Never touch the ACME challenge.
+        def patch_http(match):
+            block = match.group()
+            if (not re.search(r'(?m)^\s*listen\s+(?:[^;\s]+:)?80\s*;', block)
+                    or not re.search(r'(?m)^\s*server_name\s+lastvn\.ru\s*;', block)
+                    or http_redirect in block):
+                return block
+            if '/warning404' in block:
+                raise ValueError('Custom HTTP warning route')
+            marker = re.search(r'(?m)^[ \t]*location\s', block)
+            if not marker:
+                return block
+            return block[:marker.start()]+http_redirect+block[marker.start():]
+        text = re.sub(r'(?ms)^[ \t]*server\s*\{.*?(?=^[ \t]*server\s*\{|\Z)',patch_http,text)
     anchors = []
     for server_block in re.finditer(r'(?ms)^[ \t]*server\s*\{.*?(?=^[ \t]*server\s*\{|\Z)',text):
         block = server_block.group()
@@ -95,18 +130,19 @@ server {
     if len(anchors) != 1:
         raise ValueError('Unknown LastVN host')
     offset = anchors[0]
-    if '/warning404' in text or DEST in text:
+    if '/warning404' in text.replace(http_redirect,'') or DEST in text:
         if text[:offset].endswith(location) and text.endswith(server):
-            return body
+            return text.encode()
         raise ValueError('Conflicting nginx configuration')
     return (text[:offset]+location+text[offset:]+server).encode()
 
 
-def plan(files):
+def plan(files, *, legacy=False):
     hosts = [p for p in files if p != GW]
     if not hosts:
         raise ValueError('LastVN nginx host not found')
-    return {**{p:website(files[p], i == 0) for i,p in enumerate(hosts)}, GW:gateway(files[GW])}
+    return {**{p:website(files[p], i == 0, legacy=legacy) for i,p in enumerate(hosts)},
+            GW:gateway(files[GW], legacy=legacy)}
 
 
 def run(*cmd):
@@ -137,12 +173,16 @@ def install(action):
     before = {p:p.read_bytes() for p in paths}
     if BACK.is_symlink() or (BACK.exists() and (BACK.stat().st_uid or BACK.stat().st_mode & 0o077)):
         raise ValueError('Unsafe backup')
-    if action == 'rollback':
-        after = {p:(BACK/p.name).read_bytes() for p in paths}
-        if plan(after) != before:
+    if action == 'rollback' and not BACK.exists():
+        raise ValueError('No warning404 snapshot')
+    original = None
+    if BACK.exists():
+        for p in paths:
+            safe_input(BACK/p.name)
+        original = {p:(BACK/p.name).read_bytes() for p in paths}
+        if before not in (plan(original), plan(original, legacy=True)):
             raise ValueError('Configuration changed since installation')
-    else:
-        after = plan(before)
+    after = original if action == 'rollback' else plan(before)
     os.environ['XRAY_LOCATION_ASSET'] = '/usr/local/share/xray'
     validate(GW, after[GW])
     run('nginx','-t','-q')
@@ -154,13 +194,17 @@ def install(action):
         print('UNCHANGED')
         return
     if action != 'rollback':
-        if BACK.exists() or any(before[p] == after[p] for p in paths):
-            raise ValueError('Existing snapshot or partial installation')
-        if subprocess.check_output(['ss','-Hlt','sport = :29445']).strip():
-            raise ValueError('Port 29445 in use')
+        if original is None:
+            if any(before[p] == after[p] for p in paths):
+                raise ValueError('Partial installation without snapshot')
+            if subprocess.check_output(['ss','-Hlt','sport = :29445']).strip():
+                raise ValueError('Port 29445 in use')
+        else:
+            probe()
         if action == 'check':
             print('CHECK_OK')
             return
+    if action == 'apply' and original is None:
         with tempfile.TemporaryDirectory(dir=BACK.parent) as tmp:
             for p,b in before.items():
                 (Path(tmp)/p.name).write_bytes(b)
@@ -170,12 +214,15 @@ def install(action):
         for p in paths:
             if p.read_bytes() != before[p]:
                 raise ValueError('Concurrent update')
+            if before[p] == after[p]:
+                continue
             de.atomic(p, after[p])
             written.append(p)
         if any(p.read_bytes() != after[p] for p in paths):
             raise ValueError('Concurrent update')
-        run('nginx','-t','-q')
-        run('systemctl','reload','nginx')
+        if any(p in written for p in hosts):
+            run('nginx','-t','-q')
+            run('systemctl','reload','nginx')
         if action == 'apply':
             probe()
         de.restart([GW])
@@ -188,7 +235,7 @@ def install(action):
             run('systemctl','reload','nginx')
             if GW in written:
                 de.restart([GW])
-        if action == 'apply' and all(p.read_bytes()==before[p] for p in paths):
+        if action == 'apply' and original is None and all(p.read_bytes()==before[p] for p in paths):
             BACK.rename(str(BACK)+'.failed-'+os.urandom(5).hex())
         raise
     if action == 'rollback':
