@@ -85,6 +85,35 @@ def rebuild(cfg):
                 field('ru-v4', domain=ru_names), *new]
 
 
+def gateway_domains(path, body):
+    """Metered DE layout: edit only the existing gateway's RU domain list."""
+    if path != de.GW:
+        raise ValueError('Expected limits gateway')
+    cfg = json.loads(body)
+    if [o.get('protocol') for o in cfg['outbounds'] if o.get('tag') == 'ru-v4'] != ['socks']:
+        raise ValueError('Expected one ru-v4 SOCKS exit')
+    rules = cfg['routing']['rules']
+    targets = [i for i, r in enumerate(rules)
+               if r.get('outboundTag') == 'ru-v4' and 'domain:ru' in r.get('domain', [])]
+    if len(targets) != 1:
+        raise ValueError('Expected one RU domain rule')
+    pos = targets[0]
+    names = rules[pos]['domain']
+    if not isinstance(names, list) or rules[pos] != field('ru-v4', domain=names):
+        raise ValueError('Unexpected RU rule conditions')
+    if DOMAIN not in rules[pos+1:] or DOMAIN in rules[:pos]:
+        raise ValueError('Unexpected DE fallback order')
+    excluded = set(DE_NAMES + SITES['local'] + names)
+    for r in rules[:pos]:
+        excluded.update(r.get('domain', []))
+    additions = [d for d in SITES['DirectSites'] if d not in excluded]
+    print('RU_DOMAINS', len(names), 'ADD', len(additions))
+    if not additions:
+        return body
+    names.extend(additions)
+    return (json.dumps(cfg, indent=2, ensure_ascii=False)+'\n').encode()
+
+
 def transform(path, body):
     cfg = json.loads(body)
     if path == RU_PATH:
@@ -100,7 +129,10 @@ def transform(path, body):
 
 
 def health(role):
-    if role == 'de':
+    if role == 'de-domains':
+        if not de.ready(de.GW):
+            raise RuntimeError('Limits gateway unavailable')
+    elif role == 'de':
         if not all(de.ready(p) for p in de.UNITS):
             raise RuntimeError('DE services unavailable')
         for alternate in (False, True):
@@ -112,7 +144,9 @@ def health(role):
 
 
 def restart(role):
-    if role == 'de':
+    if role == 'de-domains':
+        de.restart([de.GW])
+    elif role == 'de':
         de.restart(de.UNITS)
     else:
         sp.run(['systemctl','restart',RU_SERVICE], check=True, timeout=60)
@@ -129,8 +163,12 @@ def safe_input(p):
 
 
 def install(role, action):
-    paths = list(de.UNITS) if role == 'de' else [RU_PATH]
-    backup = ROOT/('lastvn-split-v2-de' if role == 'de' else 'lastvn-split-v1-ru')
+    paths, folder, update = {
+        'de': (list(de.UNITS), 'lastvn-split-v2-de', transform),
+        'ru': ([RU_PATH], 'lastvn-split-v1-ru', transform),
+        'de-domains': ([de.GW], 'lastvn-de-domains-v1', gateway_domains),
+    }[role]
+    backup = ROOT/folder
     if backup.is_symlink() or (backup.exists() and (backup.stat().st_uid or backup.stat().st_mode & 0o077)):
         raise ValueError('Unsafe backup')
     for p in paths:
@@ -138,10 +176,10 @@ def install(role, action):
     before = {p:p.read_bytes() for p in paths}
     if action == 'rollback':
         after = {p:(backup/p.name).read_bytes() for p in paths}
-        if any(before[p] != transform(p, after[p]) for p in paths):
+        if any(before[p] != update(p, after[p]) for p in paths):
             raise ValueError('Refusing stale rollback')
     else:
-        after = {p:transform(p,b) for p,b in before.items()}
+        after = {p:update(p,b) for p,b in before.items()}
         if role == 'de':
             if web.domain_website(GEN, GEN.read_bytes()) != GEN.read_bytes():
                 raise ValueError('Unknown limits generator')
@@ -150,6 +188,8 @@ def install(role, action):
                         if not r['outboundTag'].startswith('lastos-limit-') and 'inboundTag' not in r and 'user' not in r]
             if shared(de.MAIN) != shared(de.GW):
                 raise ValueError('DE policy mismatch')
+    if role == 'de-domains':
+        os.environ['XRAY_LOCATION_ASSET'] = '/usr/local/share/xray'
     if role == 'ru':
         if not Path(de.XRAY).is_file():
             de.XRAY = '/usr/local/lib/lastvn-direct/xray'
@@ -198,7 +238,7 @@ def install(role, action):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('role',choices=['ru','de'])
+    parser.add_argument('role',choices=['ru','de','de-domains'])
     parser.add_argument('action',choices=['check','apply','rollback'])
     args = parser.parse_args()
     if os.geteuid():

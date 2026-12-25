@@ -1,6 +1,18 @@
 # LastVN DE–RU, раздел 3.8
 
-## Обновление доменов только на DE
+## DE с маршрутизацией только в lastos-limits
+
+Если основной Xray передаёт трафик в lastos-limits, а правило ru-v4 с domain:ru есть только в /etc/lastos-limits-egress.json, используйте отдельный режим из корня проекта от root.
+
+```sh
+python3 -IB core-routing/split_policy.py de-domains check &&
+python3 -IB core-routing/split_policy.py de-domains apply &&
+python3 -IB core-routing/split_policy.py de-domains check
+```
+
+Меняется только список имён в правиле ru-v4 шлюза. Снимок хранится в /root/lastvn-de-domains-v1. Перезапуск lastos-limits прервёт соединения через шлюз. Ожидаемый результат последней проверки — ADD 0 и de-domains UNCHANGED. Для отката после успешного применения используйте ту же версию и команду `python3 -IB core-routing/split_policy.py de-domains rollback`. Повторите проверку после пересоздания шлюза генератором лимитов.
+
+## DE с одинаковыми правилами в обоих конфигах
 
 Для действующей схемы split с настроенным выходом ru-v4 и уже применённым web-apply выполните от root из корня проекта на DE через консоль VPS.
 

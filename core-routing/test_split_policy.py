@@ -21,6 +21,58 @@ def fixture():
 
 
 class Policy(unittest.TestCase):
+    def test_gateway_only(self):
+        cfg = json.loads(s.transform(s.de.MAIN, fixture()))
+        rules = cfg['routing']['rules']
+        ru = rules[rules.index(s.WEB_DIRECT)+1]
+        ru['domain'] = ['domain:ru', 'domain:operator.example']
+        body = json.dumps(cfg).encode()
+        updated = s.gateway_domains(s.de.GW, body)
+        self.assertEqual(updated, s.gateway_domains(s.de.GW, updated))
+        after = json.loads(updated)
+        actual = after['routing']['rules'][rules.index(s.WEB_DIRECT)+1]
+        self.assertIn('domain:tochka.com', actual['domain'])
+        self.assertEqual(actual['domain'][:2], ru['domain'])
+        self.assertFalse(set(actual['domain']).intersection(s.DE_NAMES + s.SITES['local']))
+        actual['domain'] = ru['domain']
+        self.assertEqual(cfg, after)
+        with self.assertRaises(ValueError):
+            s.gateway_domains(s.de.MAIN, body)
+        rules.append(ru)
+        with self.assertRaises(ValueError):
+            s.gateway_domains(s.de.GW, json.dumps(cfg).encode())
+
+    def test_gateway_install(self):
+        cfg = json.loads(s.transform(s.de.MAIN, fixture()))
+        rules = cfg['routing']['rules']
+        rules[rules.index(s.WEB_DIRECT)+1]['domain'] = ['domain:ru']
+        old = json.dumps(cfg).encode()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root/'egress.json'
+            path.write_bytes(old)
+            with (patch.object(s.de, 'GW', path), patch.object(s, 'ROOT', root),
+                  patch.object(s.web, 'validate'), patch.object(s.de, 'ready', return_value=True),
+                  patch.object(s, 'safe_input'), patch.object(s.de, 'restart') as restart,
+                  patch.object(s.de, 'atomic', lambda p,b:p.write_bytes(b)),
+                  patch.dict(s.os.environ)):
+                s.install('de-domains','check')
+                self.assertEqual(path.read_bytes(), old)
+                s.install('de-domains','apply')
+                restart.assert_called_once_with([path])
+                self.assertIn(b'domain:tochka.com', path.read_bytes())
+                self.assertEqual((root/'lastvn-de-domains-v1'/path.name).read_bytes(), old)
+                # Model the root-owned snapshot for unprivileged test runners.
+                stat = Path.stat
+                def directory_stat(p, **kwargs):
+                    st = stat(p, **kwargs)
+                    if p == root/'lastvn-de-domains-v1' and (s.os.name == 'nt' or st.st_uid):
+                        return s.os.stat_result((0o40700, *st[1:4], 0, *st[5:]))
+                    return st
+                with patch.object(Path, 'stat', directory_stat):
+                    s.install('de-domains','rollback')
+                self.assertEqual(path.read_bytes(), old)
+
     def test_de(self):
         old = fixture()
         new = s.transform(s.de.MAIN,old)
