@@ -1,6 +1,8 @@
 """DE phishing protection. Exact DNS names only. No browsing data is sent upstream."""
 import argparse
+import gzip
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -10,7 +12,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from email.utils import parsedate_to_datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -71,12 +73,19 @@ def fetch(url, limit=16*1024*1024):
     return data, modified
 
 
-def regional(raw, checksum, modified, destroy, now):
+def database_names(raw, checksum, modified, now):
     digest = re.fullmatch(rb'([0-9a-f]{64})\s+\*?phishing-domains-ACTIVE\.txt',checksum.strip())
     if not digest or hashlib.sha256(raw).hexdigest() != digest[1].decode():
         raise ValueError('Phishing.Database checksum mismatch; retry later')
     if not modified or not -900 <= (now-parsedate_to_datetime(modified)).total_seconds() <= 72*3600:
         raise ValueError('Stale Phishing.Database feed')
+    database = raw.decode('utf-8').splitlines()
+    if not 10000 <= len(database) <= 1000000:
+        raise ValueError('Unexpected Phishing.Database count')
+    return select_names(database)
+
+
+def destroy_names(destroy, now):
     lines = destroy.decode('utf-8').splitlines()
     header = re.fullmatch(r'# Destroylist - Primary Active \| hosts \| ([\d,]+) domains \| (.+) UTC',
                           lines[0] if lines else '')
@@ -88,36 +97,94 @@ def regional(raw, checksum, modified, destroy, now):
     listed = [s[8:] for s in lines if s.startswith('0.0.0.0 ')]
     if not 10000 <= len(listed) == int(header[1].replace(',','')) <= 600000:
         raise ValueError('Unexpected PhishDestroy count')
-    database = raw.decode('utf-8').splitlines()
-    if not 10000 <= len(database) <= 1000000:
-        raise ValueError('Unexpected Phishing.Database count')
-    result = set()
-    for source in (listed, database):
-        names = set()
-        for line in source:
-            host = line.strip().lower()
-            if not (host.endswith(RU) or BRAND.search(host)) or not NAME.fullmatch(host):
-                continue
-            labels = host.split('.')
-            if host in PROTECTED or any('.'.join(labels[i:]) in OFFICIAL for i in range(len(labels)-1)):
-                continue
-            names.add(host)
-        if not 100 <= len(names) <= 50000:
-            raise ValueError('Unexpected regional count')
-        result.update(names)
-    return result
+    return select_names(listed)
 
 
-def download():
-    base = set(parse(fetch(SOURCE)[0], datetime.now(timezone.utc)))
-    raw,modified = fetch(DATABASE, 40*1024*1024)
+def select_names(source):
+    names = set()
+    for line in source:
+        host = line.strip().lower()
+        if not (host.endswith(RU) or BRAND.search(host)) or not NAME.fullmatch(host):
+            continue
+        labels = host.split('.')
+        if host in PROTECTED or any('.'.join(labels[i:]) in OFFICIAL for i in range(len(labels)-1)):
+            continue
+        names.add(host)
+    if not 100 <= len(names) <= 50000:
+        raise ValueError('Unexpected regional count')
+    return names
+
+
+SEED = Path(__file__).with_name('phishing-region.txt.gz')
+SEED_DATE = datetime(2026,12,25,20,30,23,tzinfo=timezone.utc)
+SEED_HASH = '101e0642196a29d308185f11bdf1679575d5cbcbc4a7e540e403e2e40d6fc2b3'
+SOURCE_HASH = '198354e9a5f750189bf767c375a676ee0d9d9f6c9eb02f643f3b3a5f82569ee6'
+
+
+def seed(now):
+    if not -900 <= (now-SEED_DATE).total_seconds() <= 7*86400:
+        return set()
+    with gzip.open(SEED,'rb') as f:
+        data = f.read(1024*1024)
+    if hashlib.sha256(data).hexdigest() != SEED_HASH:
+        raise ValueError('Bundled feed checksum mismatch')
+    return select_names(data.decode('ascii').splitlines())
+
+
+def supplement(key, now):
+    if key == 'destroy':
+        return destroy_names(fetch(DESTROY)[0],now)
     checksum,_ = fetch(CHECKSUM,1024)
-    destroy,_ = fetch(DESTROY)
-    added = regional(raw,checksum,modified,destroy,datetime.now(timezone.utc)) - base
-    hosts = base | added
-    print('ADDED',len(added),'RU',sum(h.endswith('.ru') for h in hosts),
+    if checksum.startswith(SOURCE_HASH.encode()+b' ') and now-SEED_DATE <= timedelta(hours=72):
+        names = seed(now)
+        if names:
+            print('DATABASE verified local copy')
+            return names
+    raw,modified = fetch(DATABASE, 40*1024*1024)
+    return database_names(raw,checksum,modified,now)
+
+
+def download(pending=None):
+    now = datetime.now(timezone.utc)
+    base = set(parse(fetch(SOURCE)[0],now))
+    hosts = base.copy()
+    for key in ('destroy','database'):
+        cache = BACK/(key+'.json')
+        try:
+            names = supplement(key,now)
+        except (OSError,ValueError,http.client.HTTPException) as exc:
+            reason = 'HTTP '+str(exc.code) if isinstance(exc,urllib.error.HTTPError) else type(exc).__name__
+            names = set()
+            origin = 'skipped'
+            if cache.is_file():
+                record = json.loads(cache.read_bytes())
+                if -900 <= now.timestamp()-record['time'] <= 7*86400:
+                    names = select_names(record['hosts'])
+                    origin = 'previous verified copy'
+            if not names and key == 'database' and not BACK.exists():
+                names = seed(now)
+                if names:
+                    origin = 'bundled 2026-12-25'
+                    if pending is not None:
+                        pending[key] = dict(time=SEED_DATE.timestamp(), hosts=sorted(names))
+            if not names and BACK.exists() and (cache.exists() or not (BACK/'feeds-v2').exists()):
+                raise ValueError(key+' unavailable, retaining installed database') from exc
+            print('WARNING',key,reason,origin,len(names))
+        else:
+            if pending is not None:
+                pending[key] = dict(time=now.timestamp(), hosts=sorted(names))
+        hosts.update(names)
+    print('ADDED',len(hosts-base),'RU',sum(h.endswith('.ru') for h in hosts),
           'RF',sum(h.endswith('.xn--p1ai') for h in hosts))
     return sorted(hosts)
+
+
+def save_cache(pending):
+    for key,record in pending.items():
+        with tempfile.NamedTemporaryFile(dir=BACK,delete=False) as f:
+            f.write(json.dumps(record).encode())
+        Path(f.name).replace(BACK/(key+'.json'))
+    (BACK/'feeds-v2').touch()
 
 
 def field(key, data):
@@ -189,7 +256,8 @@ def install(action):
     if action == 'rollback':
         new = None
     else:
-        hosts = download()
+        pending = {}
+        hosts = download(pending)
         new = geosite(hosts)
         if old and not len(old)*0.50 <= len(new) <= len(old)*2:
             raise ValueError('Unexpected feed size change')
@@ -210,6 +278,8 @@ def install(action):
         finally:
             os.environ['XRAY_LOCATION_ASSET'] = str(ASSETS)
         if old == new and before == after:
+            if action != 'check':
+                save_cache(pending)
             print('UNCHANGED')
             return
         if action == 'check':
@@ -246,6 +316,8 @@ def install(action):
     if action == 'rollback':
         asset.unlink()
         BACK.rename(str(BACK)+'.restored-'+os.urandom(5).hex())
+    else:
+        save_cache(pending)
     print('PHISHING',action,'OK')
 
 

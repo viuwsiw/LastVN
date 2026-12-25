@@ -25,13 +25,44 @@ class Phishing(unittest.TestCase):
         checksum = (p.hashlib.sha256(raw).hexdigest()+' *phishing-domains-ACTIVE.txt').encode()
         feed = ('# Destroylist - Primary Active | hosts | 10,000 domains | 2026-01-01 00:00 UTC\n'
                 + '\n'.join('0.0.0.0 '+x for x in names)).encode()
-        self.assertEqual(p.regional(raw,checksum,stamp,feed,when),
+        def combined(data, sha, date, other, now):
+            return p.database_names(data,sha,date,now) | p.destroy_names(other,now)
+        self.assertEqual(combined(raw,checksum,stamp,feed,when),
                          set(names) | {'fake.xn--p1ai','telegram-premium.example'})
         for bad in [(raw+b'x',checksum,stamp,feed),(raw,checksum,stamp,feed[:-40]),
                     (raw,checksum,stamp.replace('2026','2025'),feed),
                     (raw,checksum,stamp,feed.replace(b'2026-',b'2025-'))]:
             with self.assertRaises(ValueError):
-                p.regional(*bad,when)
+                combined(*bad,when)
+
+    def test_denied_source(self):
+        error = p.urllib.error.HTTPError(p.DATABASE,403,'Forbidden',{},None)
+        def fetch(url,*args):
+            if url == p.DATABASE:
+                raise error
+            return b'changed checksum', None
+        with (tempfile.TemporaryDirectory() as tmp,
+              patch.object(p,'BACK',Path(tmp)/'backup'),
+              patch.object(p,'fetch',side_effect=fetch),
+              patch.object(p,'parse',return_value=[p.TEST]),
+              patch.object(p,'destroy_names',return_value={'new.example.ru'}),
+              patch.object(p,'datetime') as clock):
+            clock.now.return_value = p.SEED_DATE + p.timedelta(hours=2)
+            pending = {}
+            hosts = p.download(pending)
+            self.assertEqual(set(hosts),p.seed(p.SEED_DATE) | {p.TEST,'new.example.ru'})
+            self.assertEqual(len(pending['database']['hosts']),6881)
+            p.BACK.mkdir()
+            p.save_cache(pending)
+            self.assertEqual(p.download(),hosts)
+            clock.now.return_value = p.SEED_DATE + p.timedelta(days=8)
+            with self.assertRaisesRegex(ValueError,'retaining installed'):
+                p.download()
+
+    def test_verified_seed(self):
+        with patch.object(p,'fetch',return_value=(p.SOURCE_HASH.encode()+b' *file',None)) as fetch:
+            self.assertEqual(len(p.supplement('database',p.SEED_DATE)),6881)
+            fetch.assert_called_once_with(p.CHECKSUM,1024)
 
     def test_exact(self):
         blob = p.geosite(['a.test'])
