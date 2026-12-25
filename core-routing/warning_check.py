@@ -30,6 +30,14 @@ def through_gateway(node):
     return False
 
 
+def verify_gateway(cfg):
+    nodes = [i for i in cfg['inbounds'] if str(i.get('port')) == '16099'
+             and i.get('protocol') == 'vless' and i.get('listen') == '127.0.0.1']
+    if len(nodes) != 1 or not through_gateway(nodes[0]):
+        raise RuntimeError('GATEWAY_HTTP_303 FAILED')
+    print('GATEWAY_HTTP_303 OK')
+
+
 def main():
     body = w.GW.read_bytes()
     cfg = json.loads(body)

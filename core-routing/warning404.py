@@ -45,7 +45,7 @@ def patterns():
             'regexp:(?i)(torrent|торрент|наркотики|narcs|drugs)']
 
 
-def gateway(body, *, legacy=False):
+def gateway(body, *, legacy=False, version2=False):
     cfg = json.loads(body)
     rules = cfg['routing']['rules']
     outs = cfg['outbounds']
@@ -53,7 +53,12 @@ def gateway(body, *, legacy=False):
         raise ValueError('Expected block outbound')
     if not any(r.get('outboundTag') == 'ru-v4' and 'domain:ru' in r.get('domain', []) for r in rules):
         raise ValueError('Unknown gateway')
-    out = dict(tag=TAG, protocol='freedom', settings=dict(redirect=DEST))
+    old_out = dict(tag=TAG, protocol='freedom', settings=dict(redirect=DEST))
+    # Xray applies freedom finalRules to the redirected endpoint. Restrict
+    # this dedicated outbound to exactly the local HTTP warning listener.
+    final = [dict(action='allow', network='tcp', ip=['127.0.0.1/32'], port=DEST.split(':')[1]),
+             dict(action='block', ip=['0.0.0.0/0','::/0'])]
+    out = old_out if legacy or version2 else dict(old_out,settings=dict(redirect=DEST,finalRules=final))
     previous = [dict(type='field', domain=patterns(), network=network, port=port, outboundTag=tag)
                 for network, port, tag in [('tcp', '80', TAG), ('tcp,udp', '443', 'block')]]
     names = patterns() + extra_domains()
@@ -62,12 +67,13 @@ def gateway(body, *, legacy=False):
     i = next(i for i,r in enumerate(rules) if r.get('outboundTag') in ('direct','ru-v4',TAG))
     matches = [o for o in outs if o.get('tag') == TAG]
     if matches or any(r.get('outboundTag') == TAG for r in rules):
-        if matches != [out] or sum(r.get('outboundTag') == TAG for r in rules) != 1:
+        if matches not in ([out],[old_out]) or sum(r.get('outboundTag') == TAG for r in rules) != 1:
             raise ValueError('Conflicting warning outbound')
-        if rules[i:i+2] == pair:
+        if rules[i:i+2] == pair and matches == [out]:
             return body
-        if rules[i:i+2] != previous:
+        if rules[i:i+2] not in (previous, pair):
             raise ValueError('Conflicting warning route')
+        outs[outs.index(matches[0])] = out
         rules[i:i+2] = pair
     else:
         rules[i:i] = pair
@@ -137,12 +143,12 @@ server {
     return (text[:offset]+location+text[offset:]+server).encode()
 
 
-def plan(files, *, legacy=False):
+def plan(files, *, legacy=False, version2=False):
     hosts = [p for p in files if p != GW]
     if not hosts:
         raise ValueError('LastVN nginx host not found')
     return {**{p:website(files[p], i == 0, legacy=legacy) for i,p in enumerate(hosts)},
-            GW:gateway(files[GW], legacy=legacy)}
+            GW:gateway(files[GW], legacy=legacy, version2=version2)}
 
 
 def run(*cmd):
@@ -180,7 +186,7 @@ def install(action):
         for p in paths:
             safe_input(BACK/p.name)
         original = {p:(BACK/p.name).read_bytes() for p in paths}
-        if before not in (plan(original), plan(original, legacy=True)):
+        if before not in (plan(original), plan(original, version2=True), plan(original, legacy=True)):
             raise ValueError('Configuration changed since installation')
     after = original if action == 'rollback' else plan(before)
     os.environ['XRAY_LOCATION_ASSET'] = '/usr/local/share/xray'
@@ -226,6 +232,9 @@ def install(action):
         if action == 'apply':
             probe()
         de.restart([GW])
+        if action == 'apply':
+            from warning_check import verify_gateway
+            verify_gateway(json.loads(after[GW]))
     except BaseException:
         for p in reversed(written):
             if p.read_bytes() == after[p]:

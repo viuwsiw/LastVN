@@ -49,6 +49,10 @@ server {
         files = {'first':nginx,'second':nginx.replace(b'/vpn ',b'/ '),w.GW:json.dumps(cfg).encode()}
         patched = w.plan(files)
         old = w.plan(files, legacy=True)
+        v2 = w.plan(files, version2=True)
+        self.assertEqual(patched, w.plan(v2))
+        self.assertEqual(v2['first'], patched['first'])
+        self.assertEqual(v2['second'], patched['second'])
         self.assertNotEqual(patched,old)
         self.assertEqual(patched,w.plan(old))
         self.assertIn(b'location = /warning404 { return 303 https://lastvn.ru/warning404;',patched['first'])
@@ -64,7 +68,11 @@ server {
         self.assertEqual([(r['network'],r['port'],r['outboundTag']) for r in routes[1:3]],
                          [('tcp','80',w.TAG),('tcp,udp','443','block')])
         del routes[1:3]
-        self.assertEqual(updated['outbounds'].pop()['settings']['redirect'],w.DEST)
+        settings = updated['outbounds'].pop()['settings']
+        self.assertEqual(settings['redirect'],w.DEST)
+        self.assertEqual(settings['finalRules'], [
+            dict(action='allow',network='tcp',ip=['127.0.0.1/32'],port='29445'),
+            dict(action='block',ip=['0.0.0.0/0','::/0'])])
         self.assertEqual(updated,cfg)
         with self.assertRaises(ValueError):
             w.website(nginx+nginx,True)
