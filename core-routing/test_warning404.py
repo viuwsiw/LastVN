@@ -71,6 +71,8 @@ server {
         v2 = w.plan(files, version2=True)
         v3 = w.plan(files, version3=True)
         v4 = w.plan(files, version4=True)
+        v5 = w.plan(files, version5=True)
+        self.assertEqual(patched, w.plan(v5))
         self.assertEqual(patched, w.plan(v4))
         self.assertEqual(patched, w.plan(v3))
         self.assertEqual(patched, w.plan(v2))
@@ -93,8 +95,13 @@ server {
             self.assertNotIn('domain:xn--p1ai',r['domain'])
             for name in ('gov.ua','ab3.army','lobbyx.army','azov.org.ua','azov.army'):
                 self.assertIn('domain:'+name, r['domain'])
-            for suffix in ('ua','org.ua','army','gosuslugi.ru','ru'):
+            for suffix in ('org.ua','army','gosuslugi.ru','ru'):
                 self.assertNotIn('domain:'+suffix, r['domain'])
+        for r in routes[1:4]:
+            self.assertIn('domain:ua', r['domain'])
+            self.assertIn('domain:xn--j1amh', r['domain'])
+        self.assertEqual(patched['first'],v5['first'])
+        self.assertEqual(patched['second'],v5['second'])
         self.assertEqual([(r['network'],r['port'],r['outboundTag']) for r in routes[1:3]],
                          [('tcp','80',w.TAG),('tcp,udp','443','block')])
         self.assertEqual(routes[3]['outboundTag'], 'block')

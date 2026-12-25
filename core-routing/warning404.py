@@ -104,7 +104,10 @@ WEB_HOSTS = (
 )
 
 
-def gateway(body, *, legacy=False, version2=False, version3=False, version4=False):
+UA_ZONES = ('domain:ua', 'domain:xn--j1amh')  # .ua and .укр
+
+
+def gateway(body, *, legacy=False, version2=False, version3=False, version4=False, version5=False):
     cfg = json.loads(body)
     rules = cfg['routing']['rules']
     outs = cfg['outbounds']
@@ -123,7 +126,7 @@ def gateway(body, *, legacy=False, version2=False, version3=False, version4=Fals
     names = patterns() + extra_domains()
     prior = [dict(rule, domain=names) for rule in previous]
     pair = previous if legacy else prior
-    v4 = None
+    v4 = v5 = None
     if not (legacy or version2 or version3):
         expanded = list(dict.fromkeys(names + tracker_domains() + mirror_domains()))
         pair = [dict(rule, domain=expanded) for rule in previous]
@@ -133,7 +136,11 @@ def gateway(body, *, legacy=False, version2=False, version3=False, version4=Fals
         v4 = pair
         if not version4:
             web = expanded + ['domain:' + host.encode('idna').decode('ascii') for host in WEB_HOSTS]
-            pair = [dict(rule, domain=web) for rule in previous] + [v4[2]]
+            v5 = [dict(rule, domain=web) for rule in previous] + [v4[2]]
+            pair = v5
+            if not version5:
+                # The redirect remains first, followed by 443 and all other ports.
+                pair = [dict(rule, domain=[*rule['domain'], *UA_ZONES]) for rule in v5]
     # Preserve portal pins and existing safety guards ahead of the first ordinary exit.
     i = next(i for i,r in enumerate(rules) if r.get('outboundTag') in ('direct','ru-v4',TAG))
     matches = [o for o in outs if o.get('tag') == TAG]
@@ -142,7 +149,7 @@ def gateway(body, *, legacy=False, version2=False, version3=False, version4=Fals
             raise ValueError('Conflicting warning outbound')
         if rules[i:i+len(pair)] == pair and matches == [out]:
             return body
-        if v4 and rules[i:i+3] == v4:
+        if rules[i:i+3] in (v4, v5):
             count = 3
         elif rules[i:i+2] in (previous, prior):
             count = 2
@@ -218,12 +225,13 @@ server {
     return (text[:offset]+location+text[offset:]+server).encode()
 
 
-def plan(files, *, legacy=False, version2=False, version3=False, version4=False):
+def plan(files, *, legacy=False, version2=False, version3=False, version4=False, version5=False):
     hosts = [p for p in files if p != GW]
     if not hosts:
         raise ValueError('LastVN nginx host not found')
     return {**{p:website(files[p], i == 0, legacy=legacy) for i,p in enumerate(hosts)},
-            GW:gateway(files[GW], legacy=legacy, version2=version2, version3=version3, version4=version4)}
+            GW:gateway(files[GW], legacy=legacy, version2=version2, version3=version3,
+                       version4=version4, version5=version5)}
 
 
 def run(*cmd):
@@ -262,7 +270,8 @@ def install(action):
             safe_input(BACK/p.name)
         original = {p:(BACK/p.name).read_bytes() for p in paths}
         if not any(before == plan(original, **mode) for mode in
-                   ({}, dict(version4=True), dict(version3=True), dict(version2=True), dict(legacy=True))):
+                   ({}, dict(version5=True), dict(version4=True), dict(version3=True),
+                    dict(version2=True), dict(legacy=True))):
             raise ValueError('Configuration changed since installation')
     after = original if action == 'rollback' else plan(before)
     os.environ['XRAY_LOCATION_ASSET'] = '/usr/local/share/xray'
