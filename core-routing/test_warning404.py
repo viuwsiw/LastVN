@@ -70,6 +70,8 @@ server {
         old = w.plan(files, legacy=True)
         v2 = w.plan(files, version2=True)
         v3 = w.plan(files, version3=True)
+        v4 = w.plan(files, version4=True)
+        self.assertEqual(patched, w.plan(v4))
         self.assertEqual(patched, w.plan(v3))
         self.assertEqual(patched, w.plan(v2))
         self.assertEqual(v2['first'], patched['first'])
@@ -86,6 +88,13 @@ server {
         routes = updated['routing']['rules']
         for r in routes[1:3]:
             self.assertIn('domain:1wxefr.top',r['domain'])
+            self.assertIn('domain:xn--80aneakq5ade5a9a.xn--p1ai',r['domain'])
+            self.assertIn('domain:xn----9sbdghb3btcbbvi1a0db.xn--p1ai',r['domain'])
+            self.assertNotIn('domain:xn--p1ai',r['domain'])
+            for name in ('gov.ua','ab3.army','lobbyx.army','azov.org.ua','azov.army'):
+                self.assertIn('domain:'+name, r['domain'])
+            for suffix in ('ua','org.ua','army','gosuslugi.ru','ru'):
+                self.assertNotIn('domain:'+suffix, r['domain'])
         self.assertEqual([(r['network'],r['port'],r['outboundTag']) for r in routes[1:3]],
                          [('tcp','80',w.TAG),('tcp,udp','443','block')])
         self.assertEqual(routes[3]['outboundTag'], 'block')

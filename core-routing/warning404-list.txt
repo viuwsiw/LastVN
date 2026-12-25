@@ -11,7 +11,7 @@ TCP и UDP 443 → блокировка для всех записей.
 Исходные ключевые выражения
 torrent, торрент, тор, tor, наркотики, narcs, drugs, всу, вс рф, зсу, поддержать всу, контракт сво
 
-Домены вместе с поддоменами (91)
+Домены вместе с поддоменами (106)
 [Т] domain:1337x.eu
 [Т] domain:1337x.is
 [Т] domain:1337x.st
@@ -75,15 +75,23 @@ torrent, торрент, тор, tor, наркотики, narcs, drugs, всу, 
 [В] domain:1wzciw.life
 [В] domain:1wzoyn.top
 [В] domain:1wzzmv.life
+[В] domain:ab3.army
 [Т] domain:animelayer.ru
 [Т] domain:audionews.org
 [Т] domain:audionews.ru
+[В] domain:azov.army
+[В] domain:azov.org.ua
 [Т] domain:bitru.org
+[В] domain:contract.gosuslugi.ru
+[В] domain:contract163.ru
+[В] domain:gov.ua
 [Т] domain:hdtracker.ru
 [Т] domain:kinozal.guru
 [Т] domain:kinozal.me
 [Т] domain:kinozal.tv
 [Т] domain:kinozal.ws
+[В] domain:kontrakt-ekb.ru
+[В] domain:lobbyx.army
 [Т] domain:metal-tracker.com
 [Т] domain:mmatracker.ru
 [В] domain:nnmclub.to
@@ -96,12 +104,19 @@ torrent, торрент, тор, tor, наркотики, narcs, drugs, всу, 
 [В] domain:rutracker.nl
 [В] domain:rutracker.org
 [Т] domain:seedpeer.net
+[В] domain:svo-mil.ru
 [Т] domain:tapochek.net
 [Т] domain:thepiratebay.org
 [Т] domain:thepiratebay.se
 [В] domain:torproject.org
 [Т] domain:uniondht.org
 [Т] domain:x1337x.cc
+[В] domain:xn-----7kcbzbotbczdm3ae0ade.xn--p1ai
+[В] domain:xn----9sbdghb3btcbbvi1a0db.xn--p1ai
+[В] domain:xn--48-6kc3bbqgrrd.xn--p1ai
+[В] domain:xn--59-6kc1agaow8b3d.xn--p1ai
+[В] domain:xn--80aabtwbbuivdtdd5k.xn--p1ai
+[В] domain:xn--80aneakq5ade5a9a.xn--p1ai
 [Т] domain:yts.mx
 
 Только точные адреса (43)
@@ -167,7 +182,7 @@ torrent, торрент, тор, tor, наркотики, narcs, drugs, всу, 
 [В] regexp:(?i)1-?w-?i-?n
 [В] regexp:(?i)1-?x-?(b-?e-?t|slots|lite|casino|stavka)
 
-Всего условий для веба: 150. Из них для остальных портов: 71.
+Всего условий для веба: 165. Из них для остальных портов: 71.
 Условия могут пересекаться. Число условий не равно числу сайтов.
 
 Источники для выборочной сверки имён
