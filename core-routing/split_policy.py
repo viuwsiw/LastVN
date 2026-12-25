@@ -74,7 +74,9 @@ def rebuild(cfg):
     if russian != field('ru-v4', domain=names) or 'domain:ru' not in names:
         raise ValueError('Custom RU domains')
     # Preserve operator additions, including domains absent from the bundled list.
-    ru_names = list(dict.fromkeys(names))
+    excluded = set(DE_NAMES + SITES['local'])
+    bundled = [d for d in SITES['DirectSites'] if d not in excluded]
+    ru_names = list(dict.fromkeys(names + bundled))
     old = [JITSI, DOMAIN, GEO, V6, V4, DENY]
     new = [JITSI, DOMAIN, FAKE, GEO, field('direct', ip=['2000::/3','0.0.0.0/0']), DENY]
     if rules[split+2:] not in (old, new):
@@ -128,7 +130,7 @@ def safe_input(p):
 
 def install(role, action):
     paths = list(de.UNITS) if role == 'de' else [RU_PATH]
-    backup = ROOT/('lastvn-split-v1-'+role)
+    backup = ROOT/('lastvn-split-v2-de' if role == 'de' else 'lastvn-split-v1-ru')
     if backup.is_symlink() or (backup.exists() and (backup.stat().st_uid or backup.stat().st_mode & 0o077)):
         raise ValueError('Unsafe backup')
     for p in paths:

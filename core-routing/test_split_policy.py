@@ -36,6 +36,40 @@ class Policy(unittest.TestCase):
         self.assertLess(rules.index(s.FAKE),rules.index(s.GEO))
         self.assertEqual(rules[-1],s.DENY)
 
+    def test_upgrade_domains(self):
+        cfg = json.loads(fixture())
+        rules = cfg['routing']['rules']
+        ru = rules[rules.index(s.WEB_DIRECT) + 1]
+        ru['domain'] = ['domain:ru', 'domain:operator.example']
+        body = s.transform(s.de.MAIN, json.dumps(cfg).encode())
+        self.assertEqual(body, s.transform(s.de.MAIN, body))
+        rules = json.loads(body)['routing']['rules']
+        ru = rules[rules.index(s.WEB_DIRECT) + 1]
+        self.assertEqual(ru['outboundTag'], 'ru-v4')
+        self.assertLess(rules.index(ru), rules.index(s.DOMAIN))
+        names = ru['domain']
+        self.assertEqual(len(names), len(set(names)))
+        self.assertFalse(set(names).intersection(s.DE_NAMES + s.SITES['local']))
+        self.assertIn('domain:operator.example', names)
+        suffixes = [n[7:] for n in names if n.startswith('domain:')]
+
+        def matches(host):
+            return any(host == d or host.endswith('.' + d) for d in suffixes)
+
+        for host in """
+            esia.gosuslugi.ru www.nalog.gov.ru lkfl2.nalog.ru kad.arbitr.ru
+            my.arbitr.ru ej.sudrf.ru vsrf.ru ksrf.ru mos-gorsud.ru fssp.gov.ru
+            sfr.gov.ru rosreestr.gov.ru kremlin.ru xn--80aebkobnwfcnsfk1e0h.xn--p1ai
+            emias.info moscowtransport.app magnit.com 5ka.ru perekrestok.ru
+            vkusvill.ru kuper.ru samokat.ru delivery-landing.okolo.app fix-price.com
+            sberbank.com online.vtb.ru tbank.ru anketa.alfabank.com tochka.com
+            delimobil.ru citydrive.ru belkacar.ru drive.yandex.ru citydriveone.onelink.me
+            vk.com team.vk.company ok.ru max.ru dzen.ru tamtam.chat
+        """.split():
+            self.assertTrue(matches(host), host)
+        for host in ('other.onelink.me', 'notmagnit.com', 'vk.com.example', 'apple.com', 'youtube.com'):
+            self.assertFalse(matches(host), host)
+
     def test_unknown(self):
         cfg = json.loads(fixture())
         cfg['routing']['rules'].insert(-1,s.field('direct',port='99'))
