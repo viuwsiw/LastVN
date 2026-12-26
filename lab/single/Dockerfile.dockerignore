@@ -1,0 +1,8 @@
+**
+!lastos*.py
+!qos/hq.py
+!qos/policy.json
+!lab/single/node.py
+!lab/single/test.py
+!lab/single/wheels/*.whl
+!lab/dual/requirements.txt

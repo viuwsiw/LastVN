@@ -1,0 +1,51 @@
+name: lastvn-single-lab
+x-node: &node
+  image: lastvn-single:stage
+  read_only: true
+  tmpfs: ["/tmp:size=8m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [private]
+  depends_on:
+    de-db: {condition: service_healthy}
+  healthcheck:
+    test: ["CMD", "test", "-s", "/tmp/plan.json"]
+    interval: 2s
+    timeout: 2s
+    retries: 20
+x-pg: &pg
+  PGHOST: de-db
+  PGDATABASE: lab
+services:
+  de-db:
+    image: lastvn-stage-pg:17
+    networks: [private]
+    environment:
+      POSTGRES_DB: lab
+      POSTGRES_PASSWORD: ${LAB_KEY:?use lab.sh}
+      RU_KEY: ${RU_KEY:?use lab.sh}
+    volumes:
+      - data:/var/lib/postgresql/data
+      - ../../database/schema.sql:/docker-entrypoint-initdb.d/10.sql:ro
+      - ./single.sql:/docker-entrypoint-initdb.d/20.sql:ro
+      - ./role.sql:/docker-entrypoint-initdb.d/30.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  de:
+    <<: *node
+    build:
+      context: ../..
+      dockerfile: lab/single/Dockerfile
+    environment: {<<: *pg, NODE: de, PGUSER: postgres, PGPASSWORD: "${LAB_KEY}", RU_KEY: "${RU_KEY}"}
+  ru:
+    <<: *node
+    environment: {<<: *pg, NODE: ru, PGUSER: lab_ru, PGPASSWORD: "${RU_KEY}"}
+    depends_on:
+      de: {condition: service_healthy}
+networks:
+  private: {internal: true}
+volumes:
+  data:
