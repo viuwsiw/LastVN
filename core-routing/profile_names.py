@@ -1,6 +1,5 @@
 """Install just the DE feed label filter, preserving the deployed generator."""
 import ast
-import fcntl
 import inspect
 import os
 from pathlib import Path
@@ -48,7 +47,7 @@ def _lastvn_names(generate):
             label = name[len(prefix):]
             if (label in ('WebSocket', 'WebSocket ⚡') and params.get('type') == ['ws']
                     and params.get('security') == ['tls']):
-                label = 'WebSocket 1 ⚡⚡' if port == 19450 else 'WebSocket 2 ⚡⚡'
+                label = 'WebSocket 1 ⚡⚡' if port == 19450 else 'WebSocket 2 ⚡⚡ (AdBlock YT)'
             elif (label in ('TCP + Reality', 'TCP + REALITY') and params.get('type',['tcp']) in (['tcp'],['raw'])
                   and params.get('security') == ['reality']):
                 label = 'TCP + Reality ⚡'
@@ -97,21 +96,41 @@ def restart():
     raise RuntimeError('SUBSCRIPTION_NOT_READY')
 
 
-def deploy(rollback):
+def rename_ws2(old):
+    source = old.decode()
+    before = "'WebSocket 2 ⚡⚡'"
+    after = "'WebSocket 2 ⚡⚡ (AdBlock YT)'"
+    if source.count('def _lastvn_names(') != 1 or source.count('branded_profile = _lastvn_names(branded_profile)') != 1:
+        raise RuntimeError('UNKNOWN_GENERATOR')
+    if source.count(before) + source.count(after) != 1:
+        raise RuntimeError('UNKNOWN_WS2_LABEL')
+    result = source.replace(before, after)
+    compile(result, 'subscription', 'exec')
+    return result.encode()
+
+
+def deploy(rollback, transform=patch):
     if SUB.is_symlink() or SUB.stat().st_uid != os.geteuid() or SUB.stat().st_mode & 0o022 or BACK.is_symlink():
         raise RuntimeError('UNSAFE_PATH')
     old=SUB.read_bytes()
     if rollback:
         new=(BACK/'original').read_bytes()
-        if patch(new)!=old:
+        expected = transform(new)
+        # A v1 backup can predate the optional WS2 suffix.
+        legacy = (transform is patch and
+                  expected.replace(b" (AdBlock YT)'", b"'", 1) == old)
+        if expected != old and not legacy:
             raise RuntimeError('LATER_CHANGE_PRESERVED')
     else:
+        new=transform(old)
+        if new == old:
+            print('NAMES_UNCHANGED')
+            return
         if BACK.exists():
             raise RuntimeError('NAMES_BACKUP_EXISTS')
         if not SOCKET.is_socket():
             raise RuntimeError('SUBSCRIPTION_SOCKET_MISSING')
         subprocess.run(['systemctl','is-active','--quiet',UNIT],check=True,timeout=5)
-        new=patch(old)
         with tempfile.TemporaryDirectory(dir=BACK.parent) as tmp:
             folder=Path(tmp)/'backup'
             folder.mkdir(mode=0o700)
@@ -134,9 +153,13 @@ def deploy(rollback):
 
 
 if __name__=='__main__':
-    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback']):
-        sys.exit('DE generator only: apply|rollback')
+    import fcntl
+    if os.geteuid() or not Path('/etc/lastvn-central-de').is_file() or sys.argv[1:] not in (['apply'],['rollback'],['ws2-apply'],['ws2-rollback']):
+        sys.exit('DE generator only: apply|rollback|ws2-apply|ws2-rollback')
+    ws2 = sys.argv[1].startswith('ws2-')
+    if ws2:
+        BACK = Path('/root/lastvn-names-ws2-yt')
     os.umask(0o077)
     with open('/run/lock/lastos-admin.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        deploy(sys.argv[1]=='rollback')
+        deploy(sys.argv[1].endswith('rollback'), rename_ws2 if ws2 else patch)

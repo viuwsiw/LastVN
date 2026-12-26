@@ -25,7 +25,15 @@ class Names(unittest.TestCase):
             self.assertEqual(out[i],lines[i])
         self.assertEqual([x.partition('#')[0] for x in lines],[x.partition('#')[0] for x in out])
         self.assertEqual([unquote(x.partition('#')[2]) for x in out[1:4]],
-                         ['LastVN | 🇩🇪 WebSocket 2 ⚡⚡','LastVN | 🇩🇪 TCP + Reality ⚡','LastVN | 🇩🇪 WebSocket 1 ⚡⚡'])
+                         ['LastVN | 🇩🇪 WebSocket 2 ⚡⚡ (AdBlock YT)','LastVN | 🇩🇪 TCP + Reality ⚡','LastVN | 🇩🇪 WebSocket 1 ⚡⚡'])
+
+    def test_existing_generator(self):
+        current = (Path(__file__).resolve().parents[1] / 'lastos-subscriptions.py').read_bytes()
+        old = current.replace(b' (AdBlock YT)', b'')
+        self.assertNotEqual(old, current)
+        self.assertEqual(n.rename_ws2(old), current)
+        self.assertEqual(n.rename_ws2(current), current)
+        self.assertRaises(RuntimeError, n.rename_ws2, b'unknown')
 
     def test_install(self):
         with tempfile.TemporaryDirectory() as d:

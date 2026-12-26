@@ -449,7 +449,7 @@ def _lastvn_names(generate):
             label = name[len(prefix):]
             if (label in ('WebSocket', 'WebSocket ⚡') and params.get('type') == ['ws']
                     and params.get('security') == ['tls']):
-                label = 'WebSocket 1 ⚡⚡' if port == 19450 else 'WebSocket 2 ⚡⚡'
+                label = 'WebSocket 1 ⚡⚡' if port == 19450 else 'WebSocket 2 ⚡⚡ (AdBlock YT)'
             elif (label in ('TCP + Reality', 'TCP + REALITY') and params.get('type',['tcp']) in (['tcp'],['raw'])
                   and params.get('security') == ['reality']):
                 label = 'TCP + Reality ⚡'
