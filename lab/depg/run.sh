@@ -48,10 +48,12 @@ SQL
 pid=$(docker inspect -f '{{.State.Pid}}' "$id")
 export CGROUP="/sys/fs/cgroup$(cut -d: -f3 /proc/"$pid"/cgroup)"
 test -r "$CGROUP/cpu.stat"
-for cpu in 0.75 1.25; do
-  if [[ $cpu != 0.75 ]]; then docker update --cpus "$cpu" "$id" >/dev/null; fi
+for cpu in 1.25 1.00 0.75; do
+  docker update --cpus "$cpu" "$id" >/dev/null
   echo "LIMIT $cpu $(cat "$CGROUP/cpu.max") $(cat "$CGROUP/memory.max")"
   python -Bu lab/depg/bench.py "$cpu"
 done
-sql lastvn_accounts -c '' </dev/null
+sql lastvn_accounts <<'SQL'
+SELECT 'CHECKPOINT_STATS',num_timed,num_requested FROM pg_stat_checkpointer;
+SQL
 echo DE_PG_LAB_OK

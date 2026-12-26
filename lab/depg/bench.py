@@ -48,6 +48,28 @@ def flush(cache, persistent=None):
         cache.execute("DELETE FROM vpn_outbox")
 
 
+class MeterWriter:
+    """Only for the serialized LastOS outbox. Never retry a stale snapshot."""
+    def __init__(self):
+        self.db = None
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+            self.db = None
+
+    def __call__(self, cache):
+        if not cache.execute("SELECT 1 FROM vpn_outbox LIMIT 1").fetchone():
+            return
+        if self.db is None:
+            self.db = connect("vpn_meter")
+        try:
+            flush(cache, self.db)
+        except psycopg.Error:
+            self.close()
+            raise
+
+
 def check(cache):
     cache.execute("INSERT INTO vpn_outbox VALUES ('lab1',12345678901,45)")
     cache.commit()
@@ -68,6 +90,39 @@ def check(cache):
         flush(cache)
         assert vpn_store.counters("lab1")[:2] == pair
     print("RETRY_RESET_BIGINT_OK")
+    with contextlib.closing(MeterWriter()) as writer:
+        cache.execute("INSERT INTO vpn_outbox VALUES ('lab1',12,34)")
+        cache.commit()
+        writer(cache)
+        with connect("vpn_meter") as killer:
+            assert killer.execute("SELECT pg_terminate_backend(%s,3000)",
+                                  (writer.db.info.backend_pid,)).fetchone()[0]
+        cache.execute("INSERT INTO vpn_outbox VALUES ('lab1',56,78)")
+        cache.commit()
+        try:
+            writer(cache)
+        except psycopg.Error:
+            assert writer.db is None
+        else:
+            raise AssertionError("Lost connection was ignored")
+        assert cache.execute("SELECT d,u FROM vpn_outbox").fetchone() == (56,78)
+        cache.execute("UPDATE vpn_outbox SET d=90,u=112")
+        cache.commit()
+        writer(cache)
+        assert vpn_store.counters("lab1")[:2] == (90,112)
+        cache.executemany("INSERT INTO vpn_outbox VALUES (?,?,?)",
+                          [("lab1",111,222),("lab2",-1,222)])
+        cache.commit()
+        try:
+            writer(cache)
+        except psycopg.errors.CheckViolation:
+            assert cache.execute("SELECT count(*) FROM vpn_outbox").fetchone()[0] == 2
+        else:
+            raise AssertionError("Invalid batch accepted")
+        assert vpn_store.counters("lab1")[:2] == (90,112)
+        cache.execute("DELETE FROM vpn_outbox")
+        cache.commit()
+    print("DISCONNECT_LATEST_ATOMIC_OK")
 
 
 def read_portal(n):
@@ -86,8 +141,8 @@ def stats():
 
 def run(cache, pool, mode, size, offset):
     with contextlib.ExitStack() as stack:
-        persistent = stack.enter_context(connect("vpn_meter")) if mode == "reuse" else None
-        writer = vpn_store.replay if mode == "base" else lambda q: flush(q,persistent)
+        writer = {"base": vpn_store.replay, "batch": flush,
+                  "reuse": stack.enter_context(contextlib.closing(MeterWriter()))}[mode]
         samples, reads, memory = [], [], []
         for i in range(-2, ROUNDS):
             items = [("lab"+str(n), offset+i+100+n, n+i+10) for n in range(1,size+1)]
@@ -118,11 +173,13 @@ def run(cache, pool, mode, size, offset):
                   (after["throttled_usec"]-before["throttled_usec"])/1000,
                   max(memory)/2**20,wall*1000]
         print("DEPG",sys.argv[1],size,mode,*(round(x,2) for x in fields))
+        for key, values in (("write", samples), ("read", reads)):
+            print("OBS",sys.argv[1],size,mode,key,*(round(x,3) for x in values))
 
 
 with contextlib.closing(sqlite3.connect(":memory:")) as cache, ThreadPoolExecutor(1) as pool:
     cache.execute("CREATE TABLE vpn_outbox(nick TEXT PRIMARY KEY,d INTEGER,u INTEGER)")
     check(cache)
     for size in (17,100,500):
-        for j,mode in enumerate(("base","batch","reuse","reuse","batch","base")):
+        for j,mode in enumerate(("reuse","batch","base","base","batch","reuse")):
             run(cache, pool, mode, size, 1000*j)
