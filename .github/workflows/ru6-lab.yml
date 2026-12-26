@@ -2,7 +2,7 @@ name: Isolated WG over WSS
 on:
   push:
     branches: [rollout/lastos-single-de]
-    paths: ['lab/ru6/**', 'core-routing/ru6-ws.py', '.github/workflows/ru6-lab.yml']
+    paths: ['lab/ru6/**', 'core-routing/ru6-ws.py', 'core-routing/test_ru6_pump.py', '.github/workflows/ru6-lab.yml']
 permissions:
   contents: read
 jobs:
@@ -16,6 +16,7 @@ jobs:
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
+      - run: /usr/bin/python3 -B core-routing/test_ru6_pump.py
       - run: sudo bash lab/ru6/linux.sh relay
       - name: Linux QoS regression
         if: always()
