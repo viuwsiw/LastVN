@@ -1,0 +1,81 @@
+#!/bin/bash
+# Reserved for disposable CI machines. No changes to host network settings.
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+dir=$(mktemp -d)
+de="lvde$$"
+ru="lvru$$"
+cleanup() {
+  set +e
+  for ns in "$de" "$ru"; do
+    ip netns pids "$ns" 2>/dev/null | xargs -r kill
+    ip netns del "$ns" 2>/dev/null
+  done
+  rm -f "$dir"/{cert,key,de,ru,de.pub,ru.pub}
+  rmdir "$dir"
+}
+trap cleanup EXIT
+D() { ip netns exec "$de" "$@"; }
+R() { ip netns exec "$ru" "$@"; }
+ip netns add "$de"
+ip netns add "$ru"
+ip link add edge netns "$de" type veth peer name edge netns "$ru"
+for ns in "$de" "$ru"; do
+  ip -n "$ns" link set lo up
+  ip -n "$ns" link set edge up
+  ip -n "$ns" link add wg0 type wireguard
+done
+for role in de ru; do
+  wg genkey > "$dir/$role"
+  wg pubkey < "$dir/$role" > "$dir/$role.pub"
+done
+D ip -6 addr add fd12::1/64 dev edge nodad
+R ip -6 addr add fd12::2/64 dev edge nodad
+D ip -6 addr add fd13::1/64 dev wg0 nodad
+R ip -6 addr add fd13::2/64 dev wg0 nodad
+R wg set wg0 private-key "$dir/ru" listen-port 51877 peer "$(cat "$dir/de.pub")" allowed-ips fd13::1/128
+D wg set wg0 private-key "$dir/de" listen-port 51877 peer "$(cat "$dir/ru.pub")" allowed-ips fd13::2/128 endpoint 127.0.0.1:51878
+D ip link set wg0 mtu 1280 up
+R ip link set wg0 mtu 1280 up
+R tc qdisc replace dev edge root netem delay 20ms
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab -addext 'subjectAltName=IP:fd12::2' -out "$dir/cert" -keyout "$dir/key" 2>/dev/null
+ip netns exec "$ru" /usr/bin/python3 -B link.py ru "$dir" &
+sleep 1
+connect() {
+  ip netns exec "$de" /usr/bin/python3 -B link.py de "$dir" &
+  client=$!
+  sleep 1
+  D ping -6 -c 1 -w 10 fd13::2 >/dev/null
+}
+run_case() {
+  connect
+  D ping -6 -M do -s "$(($2-48))" -c 3 -i .2 -W 2 fd13::2 | tail -2
+  if D ping -6 -M do -s "$(($2-47))" -c 1 -W 1 fd13::2 >/dev/null 2>&1; then exit 1; fi
+  echo "BOUNDARY_OK $2"
+  D /usr/bin/python3 -B link.py load "$1" "$2"
+  kill "$client"
+  wait "$client" || true
+}
+D sysctl -qw net.ipv4.tcp_congestion_control=cubic
+run_case cubic 1280
+D tc qdisc replace dev edge root fq
+run_case cubic_fq 1280
+modprobe tcp_bbr || true
+if D sysctl -qw net.ipv4.tcp_congestion_control=bbr; then
+  run_case bbr_fq 1280
+else
+  echo NO_BBR
+fi
+D ip link set wg0 mtu 1400
+R ip link set wg0 mtu 1400
+run_case mtu_trial 1400
+D ip link set wg0 mtu 1280
+R ip link set wg0 mtu 1280
+D sysctl -qw net.ipv4.tcp_rmem="4096 131072 16777216" net.ipv4.tcp_wmem="4096 16384 16777216"
+run_case buffers 1280
+start=$(date +%s%3N)
+sleep 2
+connect
+echo "RECOVERY_WITH_2S_RESTART_MS $(( $(date +%s%3N) - start ))"
+echo WG_WSS_OK
