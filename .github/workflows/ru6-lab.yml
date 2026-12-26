@@ -25,7 +25,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx python3-venv
           for v in 3.13.3 3.14.5; do
             python -m venv "$RUNNER_TEMP/relay-$v"
-            "$RUNNER_TEMP/relay-$v/bin/python" -m pip install --only-binary=:all: "aiohttp==$v"
+            "$RUNNER_TEMP/relay-$v/bin/python" -m pip install --only-binary=:all: "aiohttp==$v" multidict==6.9.1
             "$RUNNER_TEMP/relay-$v/bin/python" -m pip freeze | grep -vi '^aiohttp==' > "$RUNNER_TEMP/deps-$v"
           done
           diff -u "$RUNNER_TEMP/deps-3.13.3" "$RUNNER_TEMP/deps-3.14.5"
