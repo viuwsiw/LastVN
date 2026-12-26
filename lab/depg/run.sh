@@ -53,6 +53,7 @@ for cpu in 1.25 1.00 0.75; do
   echo "LIMIT $cpu $(cat "$CGROUP/cpu.max") $(cat "$CGROUP/memory.max")"
   python -Bu lab/depg/bench.py "$cpu"
 done
+python -B lab/depg/test_cpu.py "$id"
 sql lastvn_accounts <<'SQL'
 SELECT 'CHECKPOINT_STATS',num_timed,num_requested FROM pg_stat_checkpointer;
 SQL

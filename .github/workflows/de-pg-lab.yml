@@ -2,7 +2,7 @@ name: Isolated DE PostgreSQL
 on:
   push:
     branches: [rollout/lastos-single-de]
-    paths: ['lab/depg/**', '.github/workflows/de-pg-lab.yml']
+    paths: ['lab/depg/**', '.github/workflows/de-pg-lab.yml', 'database/vpn/pg_*.py']
 permissions:
   contents: read
 jobs:
@@ -17,4 +17,5 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/pgbench"
           source "$RUNNER_TEMP/pgbench/bin/activate"
           pip install --only-binary=:all: 'psycopg[binary]==3.3.3'
+          sudo /usr/bin/python3 -IB lab/depg/test_install.py
           bash lab/depg/run.sh

@@ -26,15 +26,13 @@ def connect(role):
 vpn_store.connect = connect
 
 
-def write(db, rows):
-    names, down, up = map(list, zip(*rows))
-    db.execute("""INSERT INTO lastvn.identities SELECT unnest(%s::text[])
-                  ON CONFLICT DO NOTHING""", (names,))
-    db.execute("""INSERT INTO lastvn.traffic AS t(name,downloaded,uploaded)
-                  SELECT * FROM unnest(%s::text[], %s::bigint[], %s::bigint[])
-                  ON CONFLICT(name) DO UPDATE SET downloaded=excluded.downloaded,
-                    uploaded=excluded.uploaded WHERE (t.downloaded,t.uploaded)
-                    IS DISTINCT FROM (excluded.downloaded,excluded.uploaded)""", (names, down, up))
+import pg_rollout
+import types
+
+candidate = types.ModuleType("candidate")
+exec(pg_rollout.candidate(), candidate.__dict__)
+candidate.connect = connect
+write = candidate.write
 
 
 def flush(cache, persistent=None):
@@ -46,28 +44,6 @@ def flush(cache, persistent=None):
             write(db, rows)
     with cache:
         cache.execute("DELETE FROM vpn_outbox")
-
-
-class MeterWriter:
-    """Only for the serialized LastOS outbox. Never retry a stale snapshot."""
-    def __init__(self):
-        self.db = None
-
-    def close(self):
-        if self.db is not None:
-            self.db.close()
-            self.db = None
-
-    def __call__(self, cache):
-        if not cache.execute("SELECT 1 FROM vpn_outbox LIMIT 1").fetchone():
-            return
-        if self.db is None:
-            self.db = connect("vpn_meter")
-        try:
-            flush(cache, self.db)
-        except psycopg.Error:
-            self.close()
-            raise
 
 
 def check(cache):
@@ -90,7 +66,7 @@ def check(cache):
         flush(cache)
         assert vpn_store.counters("lab1")[:2] == pair
     print("RETRY_RESET_BIGINT_OK")
-    with contextlib.closing(MeterWriter()) as writer:
+    with contextlib.closing(candidate.MeterWriter(connect)) as writer:
         cache.execute("INSERT INTO vpn_outbox VALUES ('lab1',12,34)")
         cache.commit()
         writer(cache)
@@ -142,7 +118,7 @@ def stats():
 def run(cache, pool, mode, size, offset):
     with contextlib.ExitStack() as stack:
         writer = {"base": vpn_store.replay, "batch": flush,
-                  "reuse": stack.enter_context(contextlib.closing(MeterWriter()))}[mode]
+                  "reuse": candidate.replay}[mode]
         samples, reads, memory = [], [], []
         for i in range(-2, ROUNDS):
             items = [("lab"+str(n), offset+i+100+n, n+i+10) for n in range(1,size+1)]
@@ -162,6 +138,7 @@ def run(cache, pool, mode, size, offset):
                 memory.append(int((CG/"memory.current").read_text()))
         wall = time.perf_counter()-started
         after = stats()
+        candidate.replay.close()
         with connect("vpn_reader") as db:
             saved = dict((n,(d,u)) for n,d,u in db.execute("SELECT * FROM lastvn.traffic"))
             assert all(saved[n] == (d,u) for n,d,u in items)
