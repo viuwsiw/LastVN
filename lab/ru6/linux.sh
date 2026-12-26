@@ -12,7 +12,7 @@ cleanup() {
     ip netns pids "$ns" 2>/dev/null | xargs -r kill
     ip netns del "$ns" 2>/dev/null
   done
-  rm -f "$dir"/{cert,key,de,ru,de.pub,ru.pub}
+  rm -f "$dir"/{cert,key,de,ru,de.pub,ru.pub,nginx.pid,nginx.conf}
   rmdir "$dir"
 }
 trap cleanup EXIT
@@ -40,9 +40,6 @@ D ip link set wg0 mtu 1280 up
 R ip link set wg0 mtu 1280 up
 R tc qdisc replace dev edge root netem delay 20ms
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab -addext 'subjectAltName=IP:fd12::2' -out "$dir/cert" -keyout "$dir/key" 2>/dev/null
-ip netns exec "$ru" /usr/bin/python3 -B link.py ru "$dir" &
-server=$!
-sleep 1
 connect() {
   ip netns exec "$de" /usr/bin/python3 -B link.py de "$dir" &
   client=$!
@@ -64,6 +61,25 @@ run_case() {
   wait "$client" || true
 }
 D sysctl -qw net.ipv4.tcp_congestion_control=cubic
+if [[ ${1:-} == relay ]]; then
+  export PROXY_LAB=1
+  ip netns exec "$ru" /usr/bin/python3 -B link.py echo &
+  cp nginx.conf "$dir/"
+  ip netns exec "$ru" nginx -p "$dir/" -c nginx.conf -g 'daemon off;' &
+  for mode in asyncio uvloop uvloop asyncio; do
+    ip netns exec "$ru" env LASTVN_RU_LOOP="$mode" /usr/bin/python3 -B ../../core-routing/ru6-ws.py ru &
+    server=$!
+    sleep 1
+    run_case "$mode" 1280
+    kill "$server"
+    wait "$server" || true
+  done
+  echo RELAY_AB_OK
+  exit
+fi
+ip netns exec "$ru" /usr/bin/python3 -B link.py ru "$dir" &
+server=$!
+sleep 1
 run_case cubic 1280
 D tc qdisc replace dev edge root fq
 run_case cubic_fq 1280

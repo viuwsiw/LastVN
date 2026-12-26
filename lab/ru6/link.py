@@ -30,6 +30,10 @@ async def serve(folder):
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "fd12::2", 19450, ssl_context=ctx).start()
+    await echo_server()
+
+
+async def echo_server():
     listener = await asyncio.start_server(echo, "fd13::2", 9090, backlog=256)
     await listener.serve_forever()
 
@@ -37,7 +41,8 @@ async def serve(folder):
 async def client(folder):
     ctx = ssl.create_default_context(cafile=str(folder / "cert"))
     async with ClientSession() as session:
-        async with session.ws_connect("wss://[fd12::2]:19450/wire", ssl=ctx,
+        path = relay["PATH"] if os.getenv("PROXY_LAB") else "/wire"
+        async with session.ws_connect("wss://[fd12::2]:19450" + path, ssl=ctx,
                                       compress=0, heartbeat=20, max_msg_size=65535) as ws:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
                 udp.bind(("127.0.0.1", 51878))
@@ -70,7 +75,9 @@ async def load(profile, mtu, count):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "load":
+    if sys.argv[1] == "echo":
+        asyncio.run(echo_server())
+    elif sys.argv[1] == "load":
         for clients in (10, 50, 100):
             asyncio.run(load(sys.argv[2], sys.argv[3], clients))
     else:

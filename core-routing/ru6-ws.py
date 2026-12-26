@@ -1,5 +1,6 @@
 """One persistent WSS connection per WireGuard peer, one datagram per binary message."""
 import asyncio
+import os
 import socket
 import ssl
 import sys
@@ -74,6 +75,11 @@ if __name__ == "__main__":
     if sys.argv[1] == "ru":
         app = web.Application()
         app.router.add_get(PATH, server)
-        web.run_app(app, host="127.0.0.1", port=19451, access_log=None)
+        loop = None
+        if os.environ.get("LASTVN_RU_LOOP") == "uvloop":
+            import uvloop
+            loop = uvloop.new_event_loop()
+            print("RU_LOOP", type(loop).__module__, flush=True)
+        web.run_app(app, host="127.0.0.1", port=19451, access_log=None, loop=loop)
     else:
         asyncio.run(client())
