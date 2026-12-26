@@ -4,5 +4,7 @@
 !qos/policy.json
 !lab/single/node.py
 !lab/single/test.py
+!lab/single/bench.py
+!lab/single/paths.py
 !lab/single/wheels/*.whl
 !lab/dual/requirements.txt

@@ -21,5 +21,6 @@ case "${1:-}" in
   de|ru) node=$1; shift; dc exec -T "$node" lastos --lab "$@" ;;
   test) dc exec -T de python -B test.py ;;
   bench) dc exec -T de python -B bench.py ;;
+  paths) dc exec -T de python -B paths.py ;;
   *) dc "$@" ;;
 esac

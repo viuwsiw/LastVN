@@ -4,7 +4,7 @@ RUN --mount=type=bind,target=/src cd /src && \
 WORKDIR /app/lab/single
 COPY lastos*.py /app/
 COPY qos/hq.py qos/policy.json /app/qos/
-COPY lab/single/node.py lab/single/test.py lab/single/bench.py ./
+COPY lab/single/node.py lab/single/test.py lab/single/bench.py lab/single/paths.py ./
 RUN chmod 644 /app/*.py /app/qos/* ./*.py && chmod 755 /app/lastos.py && ln -s /app/lastos.py /usr/local/bin/lastos
 ENV PYTHONPATH=/app/lab/single PYTHONDONTWRITEBYTECODE=1
 USER 65534
