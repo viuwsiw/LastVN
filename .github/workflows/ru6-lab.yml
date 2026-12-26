@@ -17,3 +17,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping
       - run: sudo bash lab/ru6/linux.sh
+      - name: Linux QoS regression
+        if: always()
+        working-directory: qos
+        run: /usr/bin/python3 -B -m unittest test_policy test_rates test_governor

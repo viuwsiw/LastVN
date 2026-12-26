@@ -41,6 +41,7 @@ R ip link set wg0 mtu 1280 up
 R tc qdisc replace dev edge root netem delay 20ms
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab -addext 'subjectAltName=IP:fd12::2' -out "$dir/cert" -keyout "$dir/key" 2>/dev/null
 ip netns exec "$ru" /usr/bin/python3 -B link.py ru "$dir" &
+server=$!
 sleep 1
 connect() {
   ip netns exec "$de" /usr/bin/python3 -B link.py de "$dir" &
@@ -50,10 +51,15 @@ connect() {
 }
 run_case() {
   connect
+  # Outer WSS keeps its congestion control. Keep new inner flows on CUBIC.
+  D sysctl -qw net.ipv4.tcp_congestion_control=cubic
+  D ss -Htin state established '( dport = :19450 )' | awk 'NR==2 {print "OUTER", $1}'
   D ping -6 -M do -s "$(($2-48))" -c 3 -i .2 -W 2 fd13::2 | tail -2
   if D ping -6 -M do -s "$(($2-47))" -c 1 -W 1 fd13::2 >/dev/null 2>&1; then exit 1; fi
   echo "BOUNDARY_OK $2"
-  D /usr/bin/python3 -B link.py load "$1" "$2"
+  for repeat in 1 2 3; do
+    D /usr/bin/python3 -B link.py load "$1" "$2" "$server"
+  done
   kill "$client"
   wait "$client" || true
 }
@@ -67,6 +73,7 @@ if D sysctl -qw net.ipv4.tcp_congestion_control=bbr; then
 else
   echo NO_BBR
 fi
+# Compare the next two changes against cubic_fq.
 D ip link set wg0 mtu 1400
 R ip link set wg0 mtu 1400
 run_case mtu_trial 1400

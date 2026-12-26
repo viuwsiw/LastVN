@@ -1,5 +1,6 @@
 """WG datagrams over a verified synthetic TLS WebSocket. No production endpoints."""
 import asyncio
+import os
 import runpy
 import socket
 import ssl
@@ -45,6 +46,9 @@ async def client(folder):
 
 
 async def load(profile, mtu, count):
+    def cpu():
+        fields = Path(f"/proc/{sys.argv[4]}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
     data = bytes(range(256)) * 256
     async def one():
         reader, writer = await asyncio.open_connection("fd13::2", 9090)
@@ -56,11 +60,13 @@ async def load(profile, mtu, count):
         finally:
             writer.close()
             await writer.wait_closed()
+    before = cpu()
     start = time.monotonic()
     await asyncio.wait_for(asyncio.gather(*(one() for _ in range(count))), 25)
     elapsed = time.monotonic() - start
     print("RESULT", profile, mtu, count, round(elapsed * 1000, 1),
-          round(count * len(data) * 8 / elapsed / 1e6, 2), "Mbps_each", flush=True)
+          round(count * len(data) * 8 / elapsed / 1e6, 2), "Mbps_each",
+          "RU_worker_cpu_ms", round((cpu()-before)*1000), flush=True)
 
 
 if __name__ == "__main__":
