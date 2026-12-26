@@ -1,0 +1,58 @@
+name: lastvn-dual-lab
+x-db: &db
+  image: lastvn-stage-pg:17
+  environment:
+    POSTGRES_DB: lab
+    POSTGRES_PASSWORD: ${LAB_KEY:?use lab.sh}
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab"]
+    interval: 1s
+    timeout: 2s
+    retries: 30
+x-node: &node
+  image: lastvn-dual-lab:stage
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+services:
+  de-db:
+    <<: *db
+    networks: [de]
+    volumes:
+      - de-data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/10.sql:ro
+      - ./de.sql:/docker-entrypoint-initdb.d/20.sql:ro
+  ru-db:
+    <<: *db
+    networks: [ru]
+    volumes:
+      - ru-data:/var/lib/postgresql/data
+      - ./ru.sql:/docker-entrypoint-initdb.d/10.sql:ro
+  de:
+    <<: *node
+    build:
+      context: ../..
+      dockerfile: lab/dual/Dockerfile
+    environment: {NODE: de, PGPASSWORD: "${LAB_KEY}"}
+    networks: [de]
+    depends_on:
+      de-db: {condition: service_healthy}
+  ru:
+    <<: *node
+    environment: {NODE: ru, PGPASSWORD: "${LAB_KEY}"}
+    networks: [ru]
+    depends_on:
+      ru-db: {condition: service_healthy}
+  sync:
+    <<: *node
+    environment: {NODE: sync, PGPASSWORD: "${LAB_KEY}"}
+    networks: [de, ru]
+    depends_on:
+      de-db: {condition: service_healthy}
+      ru-db: {condition: service_healthy}
+networks:
+  de: {internal: true}
+  ru: {internal: true}
+volumes:
+  de-data:
+  ru-data:

@@ -1,0 +1,5 @@
+**
+!lastos*.py
+!lab/dual/node.py
+!lab/dual/wheels/*.whl
+!lab/dual/requirements.txt

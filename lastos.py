@@ -492,6 +492,9 @@ class LastOS:
 
 
 def main():
+    if sys.argv[1:2] == ["--lab"] and os.environ.get("NODE") in ("de", "ru"):
+        from node import cli
+        return cli(sys.argv[2:])
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         sys.exit("Запусти LastOS из интерактивной консоли VNC или SSH.")
     try:

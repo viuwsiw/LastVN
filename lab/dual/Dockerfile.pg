@@ -1,0 +1,6 @@
+FROM postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325 AS pg
+FROM scratch
+COPY --from=pg --exclude=usr/lib/llvm* --exclude=usr/lib/libLLVM* --exclude=usr/lib/libclang* --exclude=usr/local/lib/postgresql/bitcode --exclude=usr/local/share/doc / /
+ENV LANG=en_US.utf8 PG_MAJOR=17 PGDATA=/var/lib/postgresql/data
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["postgres","-c","jit=off"]
