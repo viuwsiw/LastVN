@@ -164,6 +164,7 @@ def duplex(s):
         verify(updated)
         return updated
     if digest(old) not in {
+        '00d74dfb42099c7324d9fa81f506845926ac02354d429e36f5748d7f2dfc8020',
         'cc5a3df337c4fc7d48bb7c15d48443a4c2f07e4daea1acc821b2909c75813bd5',
         '08e55e35b967b99590762c510bc1d3158e4967b233e9157e8e77d69f560b15bc',
         'd26a83946f409171472691ffb1ed95abc25bbe28319d046cd41d8698efd36edf',

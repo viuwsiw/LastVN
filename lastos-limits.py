@@ -493,9 +493,30 @@ class Meter:
         yielded = 0
         while not self.blocked and not self.exhausted():
             if not pending:
-                pending = memoryview(await read())
-                if not pending:
+                data = await read()
+                if not data:
                     return True
+                # A policy change can arrive while awaiting the read. With no
+                # pacing or quota the write and debit cannot interleave.
+                if self.blocked:
+                    return False
+                if not self.rate and not self.quota:
+                    writer.write(data)
+                    n = len(data)
+                    if up:
+                        self.uploaded += n
+                        progress[0] += n
+                    else:
+                        self.used += n
+                    del data
+                    await writer.drain()
+                    yielded += n
+                    if yielded >= 262144:
+                        yielded = 0
+                        await asyncio.sleep(0)
+                    continue
+                pending = memoryview(data)
+                del data
             async with self.locks[up]:
                 while True:
                     if self.blocked or self.exhausted():
