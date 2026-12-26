@@ -24,7 +24,41 @@ def fixture():
                     dict(type='field', domain=['domain:ru'], outboundTag='ru-v4')]))
 
 
+def ws_fixture():
+    cfg = fixture()
+    cfg['outbounds'].pop()
+    cfg['routing']['rules'].pop()
+    cfg['inbounds'] = [dict(listen='127.0.0.1', port=19449, protocol='vless',
+        settings=dict(decryption='none', clients=[dict(id='10000000-0000-4000-8000-000000000001')]),
+        streamSettings=dict(network='ws', wsSettings=dict(path='/test')))]
+    return cfg
+
+
 class Tests(unittest.TestCase):
+    def test_ws_roundtrip(self):
+        for existing in (True, False):
+            cfg = ws_fixture()
+            if existing:
+                cfg['inbounds'][0]['sniffing'] = yt.SNIFF
+            data = yt.transform_ws(json.dumps(cfg))
+            self.assertEqual(yt.transform_ws(data), data)
+            self.assertEqual(json.loads(yt.transform_ws(data, True)), cfg)
+
+    def test_ws_conflict(self):
+        cfg = json.loads(yt.transform_ws(json.dumps(ws_fixture())))
+        cfg['inbounds'][0]['sniffing']['routeOnly'] = False
+        with self.assertRaises(RuntimeError):
+            yt.transform_ws(json.dumps(cfg), True)
+        with self.assertRaises(RuntimeError):
+            yt.transform_ws(json.dumps(fixture()))
+
+    @unittest.skipUnless(os.getenv('TEST_XRAY'), 'set TEST_XRAY for WS config test')
+    def test_ws_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'config.json'
+            path.write_bytes(yt.transform_ws(json.dumps(ws_fixture())))
+            subprocess.run([os.environ['TEST_XRAY'], 'run', '-test', '-c', path], check=True)
+
     def test_roundtrip(self):
         data = yt.transform(json.dumps(fixture()))
         self.assertEqual(yt.transform(data), data)
