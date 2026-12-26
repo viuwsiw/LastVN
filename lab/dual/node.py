@@ -20,46 +20,97 @@ def connect(side):
                            options="-c statement_timeout=5000 -c idle_in_transaction_session_timeout=10000")
 
 
-def reconcile(de, ru, name):
-    # All writers take the local user lock. Only the bridge locks both, DE first.
+BATCH = 128
+PENDING = "SELECT name,generation FROM sync_pending ORDER BY generation LIMIT %s"
+ACK = """DELETE FROM sync_pending p USING unnest(%s::text[],%s::bigint[]) AS a(name,g)
+         WHERE p.name=a.name AND p.generation=a.g"""
+MERGE = """UPDATE lastvn.traffic t SET downloaded=v.d, uploaded=v.u
+           FROM unnest(%s::text[],%s::bigint[],%s::bigint[]) AS v(name,d,u)
+           WHERE t.name=v.name AND (t.downloaded,t.uploaded) IS DISTINCT FROM (v.d,v.u)"""
+PUSH = """INSERT INTO mirror(name,rev,mbps,quota_bytes,denied,enabled,expires,downloaded,uploaded)
+          SELECT name,rev,mbps,quota_bytes,denied,enabled,now()+interval '5 seconds',downloaded,uploaded
+          FROM jsonb_populate_recordset(NULL::mirror,%s::jsonb)
+          ON CONFLICT(name) DO UPDATE SET
+          (rev,mbps,quota_bytes,denied,enabled,expires,downloaded,uploaded)=
+          (excluded.rev,excluded.mbps,excluded.quota_bytes,excluded.denied,
+           excluded.enabled,excluded.expires,excluded.downloaded,excluded.uploaded)
+          WHERE (mirror.rev,mirror.mbps,mirror.quota_bytes,mirror.denied,
+                 mirror.enabled,mirror.downloaded,mirror.uploaded)
+             IS DISTINCT FROM (excluded.rev,excluded.mbps,excluded.quota_bytes,
+                 excluded.denied,excluded.enabled,excluded.downloaded,excluded.uploaded)
+             OR (mirror.enabled AND mirror.expires <= now()+interval '2 seconds')"""
+
+
+def install(db):
+    with db.transaction():
+        db.execute("SELECT pg_advisory_xact_lock(931638)")
+        if not db.execute("SELECT to_regclass('public.sync_pending') AS t").fetchone()["t"]:
+            db.execute(Path(__file__).with_name("pending.sql").read_text())
+    # Only these dedicated bridge connections suppress echoing imported usage.
+    db.execute("SET lab.sync = 'yes'")
+
+
+def ack(db, records):
+    if records:
+        db.execute(ACK, ([p["name"] for p in records], [p["generation"] for p in records]))
+
+
+def reconcile(de, ru):
+    outgoing = de.execute(PENDING, (BATCH,)).fetchall()
+    incoming = ru.execute(PENDING, (BATCH,)).fetchall()
+    due = ru.execute("""SELECT name FROM mirror WHERE enabled
+                        AND expires <= now()+interval '2 seconds' ORDER BY expires LIMIT %s""",
+                     (BATCH,)).fetchall()
+    names = sorted({r["name"] for r in outgoing + incoming + due})
+    if not names:
+        return 0
+
     with de.transaction():
-        de.execute("SELECT FROM route WHERE name=%s FOR UPDATE", (name,))
-        p = de.execute("SELECT * FROM policy WHERE name=%s", (name,)).fetchone()
+        # Same lock order as the local writers. A fresh snapshot after acquiring
+        # route locks includes any transfers that completed while waiting.
+        de.execute("SELECT name FROM route WHERE name=ANY(%s) ORDER BY name FOR UPDATE", (names,))
+        policies = de.execute("SELECT * FROM policy WHERE name=ANY(%s)", (names,)).fetchall()
+        if len(policies) != len(names):
+            raise RuntimeError("INCOMPLETE_POLICY")
         with ru.transaction():
-            old = ru.execute("SELECT * FROM mirror WHERE name=%s FOR UPDATE", (name,)).fetchone()
-            if old and old["rev"] > p["rev"]:
-                raise RuntimeError("STALE_DE")
-            if p["owner"] == "ru" and old:
-                # Single writer, monotone lifetime counters. Replaying a committed
-                # RU snapshot after losing the DE commit must never add it twice.
-                de.execute("""UPDATE lastvn.traffic SET downloaded=greatest(downloaded,%s),
-                              uploaded=greatest(uploaded,%s) WHERE name=%s""",
-                           (old["downloaded"], old["uploaded"], name))
-                p = de.execute("SELECT * FROM policy WHERE name=%s", (name,)).fetchone()
-            p["enabled"] = p["owner"] == p["desired"] == "ru"
-            ru.execute("""INSERT INTO mirror VALUES
-                (%(name)s,%(rev)s,%(mbps)s,%(quota_bytes)s,%(denied)s,%(enabled)s,
-                 now()+interval '5 seconds',%(downloaded)s,%(uploaded)s)
-                ON CONFLICT(name) DO UPDATE SET
-                (rev,mbps,quota_bytes,denied,enabled,expires,downloaded,uploaded)=
-                (excluded.rev,excluded.mbps,excluded.quota_bytes,excluded.denied,
-                 excluded.enabled,excluded.expires,excluded.downloaded,excluded.uploaded)""", p)
-        # RU is disabled before DE can take over. In reverse, RU can only
-        # enable on the NEXT pass after DE durably relinquishes ownership.
-        if p["owner"] != p["desired"]:
-            de.execute("UPDATE route SET owner=desired WHERE name=%s", (name,))
+            old = {r["name"]: r for r in ru.execute(
+                """SELECT name,rev,downloaded,uploaded FROM mirror
+                   WHERE name=ANY(%s) ORDER BY name FOR UPDATE""", (names,))}
+            changes = []
+            for p in policies:
+                prev = old.get(p["name"])
+                if prev and prev["rev"] > p["rev"]:
+                    raise RuntimeError("STALE_DE")
+                if p["owner"] == "ru":
+                    if not prev:
+                        raise RuntimeError("MISSING_RU_COUNTERS")
+                    for key in ("downloaded", "uploaded"):
+                        p[key] = max(p[key], prev[key])
+                    changes.append((p["name"], p["downloaded"], p["uploaded"]))
+                p["enabled"] = p["owner"] == p["desired"] == "ru"
+            if changes:
+                de.execute(MERGE, tuple(map(list, zip(*changes))))
+            ru.execute(PUSH, (json.dumps(policies),))
+        # RU commits disabled before DE takes ownership. In reverse, the route
+        # trigger enqueues another pass so RU enables only after the DE commit.
+        ack(de, outgoing)
+        de.execute("UPDATE route SET owner=desired WHERE name=ANY(%s) AND owner<>desired", (names,))
+    # A crash here leaves a safe replay. Never acknowledge a newer RU write.
+    ack(ru, incoming)
+    return max(len(outgoing), len(incoming), len(due))
 
 
 def bridge():
     while True:
         try:
             with connect("de") as de, connect("ru") as ru:
+                install(de)
+                install(ru)
                 while True:
-                    for row in de.execute("SELECT name FROM route ORDER BY name"):
-                        reconcile(de, ru, row["name"])
-                    time.sleep(.25)
+                    if reconcile(de, ru) < BATCH:
+                        time.sleep(.25)
         except psycopg.Error as error:
-            print("SYNC_RETRY", type(error).__name__)
+            print("SYNC_RETRY", type(error).__name__, error.sqlstate)
             time.sleep(1)
 
 

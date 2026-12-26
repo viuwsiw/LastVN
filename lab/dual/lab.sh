@@ -18,6 +18,7 @@ case "${1:-}" in
     dc up -d --wait --pull never
     ;;
   de|ru) node=$1; shift; dc exec -T "$node" lastos --lab "$@" ;;
+  batch-test) dc exec -T sync python -B - "$(cat ../../database/schema.sql de.sql)" "$(cat ru.sql)" <test_batch.py ;;
   test) python3 -E test.py ;;
   *) dc "$@" ;;
 esac
