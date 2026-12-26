@@ -1,6 +1,5 @@
 """One persistent WSS connection per WireGuard peer, one datagram per binary message."""
 import asyncio
-import os
 import socket
 import ssl
 import sys
@@ -26,44 +25,11 @@ class RUResolver(AbstractResolver):
         pass
 
 
-async def pump_udp(ws, udp, loop):
-    """Keep the reader registered across bursts, pause under WS backpressure."""
-    fd = udp.fileno()
-    ready = asyncio.Event()
-    watching = False
-
-    def readable():
-        nonlocal watching
-        if ready.is_set():
-            loop.remove_reader(fd)
-            watching = False
-        ready.set()
-
-    try:
-        while True:
-            if not watching:
-                loop.add_reader(fd, readable)
-                watching = True
-            await ready.wait()
-            ready.clear()
-            for _ in range(32):
-                try:
-                    packet = udp.recv(65535)
-                except BlockingIOError:
-                    break
-                await ws.send_bytes(packet)
-    finally:
-        if watching:
-            loop.remove_reader(fd)
-
-
-async def bridge(ws, udp, fast=False):
+async def bridge(ws, udp):
     loop = asyncio.get_running_loop()
     udp.setblocking(False)
 
     async def upload():
-        if fast:
-            return await pump_udp(ws, udp, loop)
         while True:
             await ws.send_bytes(await loop.sock_recv(udp, 65535))
 
@@ -71,15 +37,6 @@ async def bridge(ws, udp, fast=False):
         async for message in ws:
             if message.type != WSMsgType.BINARY:
                 break
-            if fast:
-                try:
-                    sent = udp.send(message.data)
-                except BlockingIOError:
-                    pass
-                else:
-                    if sent != len(message.data):
-                        raise OSError("Short UDP send")
-                    continue
             await loop.sock_sendall(udp, message.data)
 
     tasks = [asyncio.create_task(fn()) for fn in (upload, download)]
@@ -98,7 +55,7 @@ async def server(req):
     await ws.prepare(req)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.connect(("127.0.0.1", WG))
-        await bridge(ws, udp, fast=os.environ.get("LASTVN_RU_LOOP") == "burst")
+        await bridge(ws, udp)
     return ws
 
 

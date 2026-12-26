@@ -66,8 +66,13 @@ if [[ ${1:-} == relay ]]; then
   ip netns exec "$ru" /usr/bin/python3 -B link.py echo &
   cp nginx.conf "$dir/"
   ip netns exec "$ru" nginx -p "$dir/" -c nginx.conf -g 'daemon off;' &
-  for mode in asyncio burst burst asyncio; do
-    ip netns exec "$ru" env LASTVN_RU_LOOP="$mode" /usr/bin/python3 -B ../../core-routing/ru6-ws.py ru &
+  modes=(system isolated isolated system)
+  if [[ ${3:-abba} == baab ]]; then modes=(isolated system system isolated); fi
+  for mode in "${modes[@]}"; do
+    py=/usr/bin/python3
+    if [[ $mode == isolated ]]; then py=$2; fi
+    "$py" -B -c 'import aiohttp; print("RU_AIOHTTP",aiohttp.__version__)'
+    ip netns exec "$ru" "$py" -B ../../core-routing/ru6-ws.py ru &
     server=$!
     sleep 1
     run_case "$mode" 1280
