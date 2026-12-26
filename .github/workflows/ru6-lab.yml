@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping python3-uvloop nginx
+          sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
       - run: sudo bash lab/ru6/linux.sh relay
       - name: Linux QoS regression
         if: always()

@@ -66,7 +66,7 @@ if [[ ${1:-} == relay ]]; then
   ip netns exec "$ru" /usr/bin/python3 -B link.py echo &
   cp nginx.conf "$dir/"
   ip netns exec "$ru" nginx -p "$dir/" -c nginx.conf -g 'daemon off;' &
-  for mode in asyncio uvloop uvloop asyncio; do
+  for mode in asyncio burst burst asyncio; do
     ip netns exec "$ru" env LASTVN_RU_LOOP="$mode" /usr/bin/python3 -B ../../core-routing/ru6-ws.py ru &
     server=$!
     sleep 1
