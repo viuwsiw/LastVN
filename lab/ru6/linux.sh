@@ -69,9 +69,9 @@ if [[ ${1:-} == relay ]]; then
   modes=(system isolated isolated system)
   if [[ ${3:-abba} == baab ]]; then modes=(isolated system system isolated); fi
   for mode in "${modes[@]}"; do
-    py=/usr/bin/python3
+    py=${4:-/usr/bin/python3}
     if [[ $mode == isolated ]]; then py=$2; fi
-    "$py" -B -c 'import aiohttp; print("RU_AIOHTTP",aiohttp.__version__)'
+    "$py" -B -c 'import aiohttp,platform; print("RU_AIOHTTP",aiohttp.__version__,platform.python_version())'
     ip netns exec "$ru" "$py" -B ../../core-routing/ru6-ws.py ru &
     server=$!
     sleep 1

@@ -17,12 +17,19 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.14.4'
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx python3-venv
-          /usr/bin/python3 -m venv "$RUNNER_TEMP/relay"
-          "$RUNNER_TEMP/relay/bin/pip" install --only-binary=:all: aiohttp==3.14.5
-      - run: sudo bash lab/ru6/linux.sh relay "$RUNNER_TEMP/relay/bin/python" ${{ matrix.order }}
+          for v in 3.13.3 3.14.5; do
+            python -m venv "$RUNNER_TEMP/relay-$v"
+            "$RUNNER_TEMP/relay-$v/bin/python" -m pip install --only-binary=:all: "aiohttp==$v"
+            "$RUNNER_TEMP/relay-$v/bin/python" -m pip freeze | grep -vi '^aiohttp==' > "$RUNNER_TEMP/deps-$v"
+          done
+          diff -u "$RUNNER_TEMP/deps-3.13.3" "$RUNNER_TEMP/deps-3.14.5"
+      - run: sudo bash lab/ru6/linux.sh relay "$RUNNER_TEMP/relay-3.14.5/bin/python" ${{ matrix.order }} "$RUNNER_TEMP/relay-3.13.3/bin/python"
       - name: Linux QoS regression
         if: always()
         working-directory: qos
