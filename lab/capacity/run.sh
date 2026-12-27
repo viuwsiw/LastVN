@@ -43,8 +43,14 @@ echo WG_CONFIG_OK
 D ip link set wg0 mtu 1280 up
 R ip link set wg0 mtu 1280 up
 modprobe tcp_bbr || true
+relay=stability.py
+extra=()
+if [[ ${4:-} == verify || ${4:-} == loss ]]; then
+  relay=../capacity/fixed.py
+  if [[ $4 == loss ]]; then extra=(loss random 0.05%); fi
+fi
 for ns in "$de" "$ru"; do
-  ip netns exec "$ns" tc qdisc add dev edge root netem delay "${1}ms" limit 20000
+  ip netns exec "$ns" tc qdisc add dev edge root netem delay "${1}ms" limit 20000 "${extra[@]}"
   ip netns exec "$ns" sysctl -w net.ipv4.tcp_congestion_control=bbr
   if [[ ${3:-} == profile ]]; then
     # Apply only the TCP parameters of lastvn.sh scoped to this namespace.
@@ -74,6 +80,10 @@ if [[ ${3:-} == stress || ${3:-} == profile ]]; then
     if [[ $2 == reverse ]]; then modes=(b32768 b16384 b8192 w8192 b1280 w1280); fi
   fi
 fi
+if [[ $relay == ../capacity/fixed.py ]]; then
+  modes=(w1280 w16384 b16384 b16384 w16384 w1280)
+  if [[ $2 == reverse ]]; then modes=(b16384 w16384 w1280 w1280 w16384 b16384); fi
+fi
 for mode in "${modes[@]}"; do
   pids=()
   dst=fd13::2
@@ -89,10 +99,10 @@ for mode in "${modes[@]}"; do
       tuning=base
       if [[ $mode == b* ]]; then tuning=both; fi
       endpoint=127.0.0.1:51878
-      ip netns exec "$ru" /usr/bin/python3 -B -u stability.py server "$tuning" "$dir" &
+      ip netns exec "$ru" /usr/bin/python3 -B -u "$relay" server "$tuning" "$dir" &
       server=$!
       sleep .3
-      ip netns exec "$de" /usr/bin/python3 -B -u stability.py client "$tuning" "$dir" &
+      ip netns exec "$de" /usr/bin/python3 -B -u "$relay" client "$tuning" "$dir" &
       client=$!
       pids=("$client" "$server" "$worker")
       sleep .6
@@ -104,6 +114,11 @@ for mode in "${modes[@]}"; do
     R wg set wg0 peer "$(cat "$keys/de.pub")" allowed-ips fd13::1/128
     D wg set wg0 peer "$(cat "$keys/ru.pub")" allowed-ips fd13::2/128 endpoint "$endpoint"
     D ping -6 -M do -s "$((mtu-48))" -c 1 -w 10 "$dst" >/dev/null
+    if D ping -6 -M do -s "$((mtu-47))" -c 1 -W 1 "$dst" >/dev/null 2>&1; then exit 1; fi
+    if [[ $mode != wg ]]; then
+      D wg show wg0 endpoints | grep -q '127.0.0.1:51878$'
+      R wg show wg0 endpoints | grep -q '127.0.0.1:'
+    fi
   fi
   D ping -6 -c 2 -i .1 -w 5 "$dst" | tail -2
   for repeat in 1 2 3; do

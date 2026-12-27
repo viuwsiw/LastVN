@@ -14,6 +14,7 @@ jobs:
       matrix:
         delay: [10, 25]
         order: [forward, reverse]
+        channel: [verify, loss]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -26,4 +27,4 @@ jobs:
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
           /usr/bin/python3 -c 'import aiohttp,platform; print("RUNTIME",platform.python_version(),aiohttp.__version__)'
           nginx -v
-      - run: sudo bash lab/capacity/run.sh ${{ matrix.delay }} ${{ matrix.order }} profile
+      - run: sudo bash lab/capacity/run.sh ${{ matrix.delay }} ${{ matrix.order }} profile ${{ matrix.channel }}
