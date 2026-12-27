@@ -20,7 +20,26 @@ if [[ ${4:-buffers} == burst ]]; then
   modes=(base iw4 iw6 iw4rx iw6rx both)
   if [[ ${3:-abba} == baab ]]; then modes=(both iw6rx iw4rx iw6 iw4 base); fi
 fi
+if [[ ${4:-buffers} == pacing ]]; then
+  export SINGLE_TEST=1
+  modes=(base fq pace100 pace150 pace200)
+  if [[ ${3:-abba} == baab ]]; then modes=(pace200 pace150 pace100 fq base); fi
+fi
 for mode in "${modes[@]}"; do
+  if [[ ${4:-buffers} == pacing ]]; then
+    # This link has one lab peer. Never apply the synthetic bandwidth to a VPS.
+    if [[ $mode == base ]]; then
+      if ! D tc qdisc show dev wg0 | grep -q noqueue; then D tc qdisc del dev wg0 root; fi
+    elif [[ $mode == fq ]]; then
+      D tc qdisc replace dev wg0 root fq
+    else
+      rate="${mode#pace}mbit"
+      D tc qdisc replace dev wg0 root handle 1: htb default 1
+      D tc class replace dev wg0 parent 1: classid 1:1 htb rate "$rate" ceil "$rate" burst 16k cburst 16k quantum 1500
+      D tc qdisc replace dev wg0 parent 1:1 handle 10: fq_codel
+    fi
+    D tc qdisc show dev wg0
+  fi
   if [[ ${4:-buffers} == burst ]]; then
     win=10
     case "$mode" in
@@ -56,6 +75,7 @@ for mode in "${modes[@]}"; do
   R awk 'NR>1 {print "RU_SOCKET_DROPS",$2,$NF}' /proc/net/udp
   D awk 'NR>1 {print "DE_SOCKET_DROPS",$2,$NF}' /proc/net/udp
   R tc -s qdisc show dev edge
+  D tc -s qdisc show dev wg0
   D "$py" -B stability.py recover "$mode" "$dir"
   if [[ ${4:-buffers} == recovery ]]; then D "$py" -B stability.py recover "$mode" "$dir"; fi
   kill "$client" "$server" "$nginx"
