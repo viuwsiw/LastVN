@@ -1,0 +1,20 @@
+name: Lab DE WSS startup
+on:
+  push:
+    branches: [lab/de-ru-stability]
+    paths: ['lab/de_wss/**', '.github/workflows/de-wss-start.yml']
+permissions:
+  contents: read
+jobs:
+  ws:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx iptables iproute2
+          python3 -B -c 'import runpy, os, pathlib; runpy.run_path("core-routing/stable_core.py")["fetch"](pathlib.Path(os.environ["RUNNER_TEMP"]))'
+          sudo bash lab/de_wss/linux.sh "$RUNNER_TEMP/xray"

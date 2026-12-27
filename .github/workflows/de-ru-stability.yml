@@ -2,7 +2,7 @@ name: DE RU isolated stability
 on:
   push:
     branches: [lab/de-ru-stability]
-    paths: ['lab/ru6/**', 'lab/de_wss/**', '.github/workflows/de-ru-stability.yml']
+    paths: ['lab/ru6/**', '.github/workflows/de-ru-stability.yml']
 permissions:
   contents: read
 jobs:
