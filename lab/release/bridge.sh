@@ -80,7 +80,7 @@ printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n' > "
 systemctl daemon-reload
 systemctl start wg-quick@lv-ru6.service
 D /usr/bin/python3 -B - <<'PY'
-import link_pace as p
+import link_pace as p, time, subprocess
 from unittest.mock import patch
 p.verify(True)
 p.tc('qdisc', 'add', 'root', 'fq')
@@ -92,12 +92,34 @@ else:
     raise AssertionError('overwrote prior qdisc')
 assert p.queues()[0]['kind'] == 'fq'
 p.tc('qdisc', 'del', 'root')
+tc = p.tc
+def reject_leaf(kind, op, *args):
+    if 'fq_codel' in args:
+        raise RuntimeError('simulated unavailable leaf')
+    return tc(kind, op, *args)
+with patch.object(p, 'tc', reject_leaf):
+    try:
+        p.shape(100)
+    except RuntimeError as err:
+        print('PARTIAL', err, p.queues())
+        assert str(err) == 'simulated unavailable leaf' and p.unused(p.queues())
+    else:
+        raise AssertionError('injection failed')
 p.trial()
 if not p.installed():
     p.persist(p.target([p.sample('LIFECYCLE_ONLY')]))
 p.trial()
+p_id = lambda: p.run('systemctl', 'show', '-p', 'InvocationID', '--value', p.UNIT.name)
+prior = p_id()
 p.run('systemctl', 'restart', 'wg-quick@lv-ru6.service')
-assert p.own(p.queues())
+for _ in range(100):
+    if (p_id() != prior and p.own(p.queues()) and
+            p.run('systemctl', 'show', '-p', 'ActiveState', '--value', p.UNIT.name) == 'active'):
+        break
+    time.sleep(.1)
+else:
+    subprocess.run(['journalctl', '-u', p.UNIT.name, '--no-pager'])
+    raise AssertionError(p.queues())
 p.remove()
 assert p.unused(p.queues())
 assert not p.EXE.exists() and not p.UNIT.exists()

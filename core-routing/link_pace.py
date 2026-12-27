@@ -206,7 +206,11 @@ def unused(rows):
 
 def own(rows, partial=False):
     expected = {('htb', ROOT, None), ('fq_codel', LEAF, CLASS)}
-    found = {(q['kind'], q['handle'], q.get('parent')) for q in rows}
+    # Between creating our HTB class and attaching FQ-CoDel Linux can expose
+    # its implicit FIFO. Accept that zero-handle leaf only during setup recovery.
+    found = {(q['kind'], q['handle'], q.get('parent')) for q in rows
+             if not (partial and q.get('parent') == CLASS and q.get('handle') == '0:'
+                     and q.get('kind') in ('pfifo', 'bfifo', 'pfifo_fast'))}
     return (found == expected or partial and found == {('htb', ROOT, None)}) and any(
         q.get('root') and q['handle'] == ROOT for q in rows)
 
