@@ -32,6 +32,11 @@ def nic():
     return dev
 
 
+def ifindex(dev):
+    row, = json.loads(run('ip', '-j', 'link', 'show', 'dev', dev))
+    return row['ifindex']
+
+
 def queues(dev):
     rows = json.loads(run('tc', '-j', 'qdisc', 'show', 'dev', dev))
     return [q for q in rows if q.get('kind') not in ('ingress', 'clsact')]
@@ -118,7 +123,7 @@ def restore():
         return
     state = json.loads(STATE.read_text())
     dev = state['dev']
-    need(int(Path('/sys/class/net', dev, 'ifindex').read_text()) == state['index'],
+    need(ifindex(dev) == state['index'],
          'CHECK_INTERFACE_ID')
     pending = []
     for change in reversed(state['changes']):
@@ -140,7 +145,7 @@ def configure(dev, apply):
     print('WAN', dev, 'queues', sorted({q['kind'] for q in rows}), flush=True)
     if STATE.exists():
         state = json.loads(STATE.read_text())
-        need(dev == state['dev'] and state.get('complete') and
+        need(dev == state['dev'] and ifindex(dev) == state['index'] and state.get('complete') and
              all(managed(item(dev, c), c) for c in state['changes']), 'CHECK_DE_QUEUE_STATE')
         print('DE_QUEUE_ACTIVE')
         return False
@@ -151,7 +156,7 @@ def configure(dev, apply):
     if not apply:
         print('DE_QUEUE_READY', len(changes))
         return True
-    state = dict(dev=dev, index=int(Path('/sys/class/net', dev, 'ifindex').read_text()), changes=[])
+    state = dict(dev=dev, index=ifindex(dev), changes=[])
     try:
         for c in changes:
             q = item(dev, c)

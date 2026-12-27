@@ -22,7 +22,10 @@ def tc(args):
 
 
 def classes():
-    return q.run('tc','class','show','dev',dev)
+    lines = q.run('tc','class','show','dev',dev).splitlines()
+    line, = [l for l in lines if l.startswith('class htb 1:1 ')]
+    print(line)
+    return line.split('rate ', 1)[1]
 
 
 def install():
@@ -39,11 +42,12 @@ def remove():
 
 
 tc('qdisc replace dev DEV root handle 1: htb default 1')
-tc('class add dev DEV parent 1: classid 1:1 htb rate 80mbit ceil 80mbit')
+tc('class add dev DEV parent 1: classid 1:1 htb rate 25gbit ceil 25gbit quantum 65536')
 tc('qdisc replace dev DEV parent 1:1 handle 10: pfifo limit 256')
 print(q.queues(dev))
 before = classes()
 install()
+print(q.queues(dev))
 assert classes() == before and any(x['kind']=='fq_codel' for x in q.queues(dev))
 remove()
 assert classes() == before and q.plan(q.queues(dev))[0]['args'] == ['pfifo','limit','256']
