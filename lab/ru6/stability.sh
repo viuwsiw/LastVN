@@ -28,11 +28,9 @@ fi
 for mode in "${modes[@]}"; do
   if [[ ${4:-buffers} == pacing ]]; then
     # This link has one lab peer. Never apply the synthetic bandwidth to a VPS.
-    if [[ $mode == base ]]; then
-      if ! D tc qdisc show dev wg0 | grep -q noqueue; then D tc qdisc del dev wg0 root; fi
-    elif [[ $mode == fq ]]; then
+    if [[ $mode == fq ]]; then
       D tc qdisc replace dev wg0 root fq
-    else
+    elif [[ $mode != base ]]; then
       rate="${mode#pace}mbit"
       D tc qdisc replace dev wg0 root handle 1: htb default 1
       D tc class replace dev wg0 parent 1: classid 1:1 htb rate "$rate" ceil "$rate" burst 16k cburst 16k quantum 1500
@@ -82,5 +80,8 @@ for mode in "${modes[@]}"; do
   wait "$client" || true
   wait "$server" || true
   wait "$nginx" || true
+  if [[ ${4:-buffers} == pacing && $mode != base ]]; then
+    D tc qdisc del dev wg0 root
+  fi
 done
 echo STABILITY_LAB_OK
