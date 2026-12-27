@@ -7,13 +7,38 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'core-routing'))
 import de_queue as q
 
-dev = 'eth99'
+dev = 'net0'
 assert not json.loads(q.run('ip','-j','route','show','default'))
 assert not any(p.exists() for p in (q.STATE, q.BIN, q.UNIT))
 q.run('ip','link','add',dev,'numtxqueues','2','type','veth','peer','name','testpeer')
 q.run('ip','link','set',dev,'up')
 q.run('ip','link','set','testpeer','up')
 q.run('ip','route','add','default','dev',dev)
+def rejected(fn):
+    try:
+        fn()
+    except RuntimeError as err:
+        assert str(err).startswith('CHECK_DE_WAN'), err
+    else:
+        raise AssertionError('unsafe WAN accepted')
+
+
+# Real veth named net0 must be refused. Model a native guest NIC only for
+# link classification. Route lookup and subsequent tc operations stay real.
+rejected(q.nic)
+for name in ('net0', 'ens3', 'eth0', 'wan0'):
+    native = dict(ifname=name, link_type='ether', flags=['UP', 'LOWER_UP'])
+    q.ethernet(name, native)
+    for fields in [dict(master='docker0'), dict(link_type='none'), dict(flags=[]),
+                   *(dict(linkinfo=dict(info_kind=k)) for k in
+                     ('bridge','wireguard','tun','veth','vxlan','vlan','macvlan','dummy'))]:
+        rejected(lambda: q.ethernet(name, dict(native, **fields)))
+print('WAN_GUARDS_OK')
+original = q.ethernet
+def guest(name, row):
+    assert name == dev and row['linkinfo']['info_kind'] == 'veth'
+    original(name, dict(row, linkinfo={}))
+q.ethernet = guest
 assert q.nic() == dev
 
 

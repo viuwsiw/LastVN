@@ -23,12 +23,25 @@ def run(*cmd):
     return sp.check_output(cmd, timeout=20, text=True).strip()
 
 
+def ethernet(dev, row):
+    # Virtio NICs may be renamed (net0 on the DE host profile). Do not
+    # accept a bridge, Docker endpoint or tunnel just because of its name.
+    kind = row.get('linkinfo', {}).get('info_kind')
+    need(row.get('ifname') == dev and row.get('link_type') == 'ether'
+         and not kind and not row.get('master')
+         and 'UP' in row.get('flags', []) and 'LOOPBACK' not in row['flags'],
+         f'CHECK_DE_WAN dev={dev} type={row.get("link_type")} kind={kind or "native"}')
+
+
 def nic():
     routes = json.loads(run('ip', '-j', '-4', 'route', 'show', 'default'))
     devs = {r.get('dev') for r in routes}
     need(len(devs) == 1, 'AMBIGUOUS_DEFAULT_ROUTE')
     dev = devs.pop()
-    need(dev and re.fullmatch(r'(?:eth|en|ens|eno|enp)[a-zA-Z0-9_.-]+', dev), 'CHECK_DE_WAN')
+    need(dev and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', dev),
+         'CHECK_DE_WAN invalid interface name')
+    row, = json.loads(run('ip', '-j', '-d', 'link', 'show', 'dev', dev))
+    ethernet(dev, row)
     return dev
 
 
@@ -151,7 +164,10 @@ def configure(dev, apply):
         return False
     changes = plan(rows)
     if not changes:
-        print('DE_QUEUE_SKIPPED baseline preserved')
+        print('DE_QUEUE_SKIPPED', 'already fq_codel' if
+              any(q['kind'] == 'fq_codel' for q in rows) and
+              all(q['kind'] in ('htb', 'mq', 'fq_codel') for q in rows)
+              else 'unsupported or custom layout preserved')
         return False
     if not apply:
         print('DE_QUEUE_READY', len(changes))
@@ -251,4 +267,7 @@ if __name__ == '__main__':
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     with open('/run/lastvn-de-queue.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        deploy(sys.argv[1:])
+        try:
+            deploy(sys.argv[1:])
+        except RuntimeError as err:
+            sys.exit(str(err))
