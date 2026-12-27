@@ -54,6 +54,10 @@ D ip -6 route add fd42:4c56:72::1/128 dev lv-ru6
 R ip -6 route add fd42:4c56:72::3/128 dev lv-ru6
 R tc qdisc replace dev edge root netem delay 20ms
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab.invalid -addext 'subjectAltName=DNS:lab.invalid' -out "$dir/cert" -keyout "$dir/key" 2>/dev/null
+if [[ ${1:-} == wss ]]; then
+  source ../lab/release/wss.sh
+  exit
+fi
 cp ../lab/ru6/nginx.conf "$dir/nginx.conf"
 R nginx -p "$dir/" -c nginx.conf
 ip netns exec "$ru" /usr/bin/python3 -IB ru6-ws.py ru &
