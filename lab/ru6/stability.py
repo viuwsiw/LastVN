@@ -14,16 +14,7 @@ from link import relay
 from reconnect import reconnect
 
 
-def server(trial):
-    # Only vary the receiver for the RU-side datagrams from WG. No host sysctls.
-    bridge = relay['bridge']
-    async def buffered(ws, udp):
-        base = udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF)
-        if trial and base < 524288:
-            udp.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,524288)
-        print('RU_RCVBUF',base,udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF),flush=True)
-        await bridge(ws,udp)
-    relay['server'].__globals__['bridge'] = buffered
+def server():
     app = web.Application()
     app.router.add_get(relay['PATH'],relay['server'])
     web.run_app(app,host='127.0.0.1',port=19451,access_log=None)
@@ -79,8 +70,8 @@ async def recover(mode):
         w.close()
 
 
-async def bench(mode,pid):
-    def cpu():
+async def bench(mode,pid,worker):
+    def cpu(pid):
         ticks = Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()
         return sum(map(int,ticks[11:13]))*1000/os.sysconf('SC_CLK_TCK')
     async def transfer(i):
@@ -91,7 +82,8 @@ async def bench(mode,pid):
             w.close()
     r,w = await connect()
     await probe(r,w,b'warm')
-    before = cpu()
+    before = cpu(pid)
+    nginx = cpu(worker)
     start = time.monotonic()
     bulk = a.gather(*(transfer(i) for i in range(100)))
     times = []
@@ -102,9 +94,11 @@ async def bench(mode,pid):
             times.append(1000*(time.monotonic()-t))
         await bulk
         duration = time.monotonic()-start
-        print('LOAD',mode,'Mbps',round(100*65536*8/1e6/duration,2),'cpu_ms',round(cpu()-before),
+        print('LOAD',mode,'Mbps',round(100*65536*8/1e6/duration,2),'cpu_ms',round(cpu(pid)-before),
+              'nginx_ms',round(cpu(worker)-nginx),
               'samples',len(times),'median_ms',round(statistics.median(times),1),
               'max_ms',round(max(times),1),flush=True)
+        print('PROBES',mode,*(round(v,1) for v in times),flush=True)
     finally:
         w.close()
         bulk.cancel()
@@ -113,11 +107,11 @@ async def bench(mode,pid):
 if __name__ == '__main__':
     cmd,mode,directory = sys.argv[1:4]
     if cmd == 'server':
-        server(mode=='trial')
+        server()
     elif cmd == 'client':
-        a.run(client(mode=='trial',Path(directory)))
+        a.run(client(mode!='stock',Path(directory)))
     else:
         async def main():
-            op = recover(mode) if cmd=='recover' else bench(mode,sys.argv[4])
+            op = recover(mode) if cmd=='recover' else bench(mode,sys.argv[4],sys.argv[5])
             await a.wait_for(op,25)
         a.run(main())
