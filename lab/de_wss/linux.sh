@@ -35,11 +35,14 @@ python3 -IB bench.py config "$work" 200
 D nginx -p "$work/" -c nginx.conf -g 'daemon off;' &
 D python3 -IB -u bench.py meter &
 C env SSL_CERT_FILE="$work/cert" "$1" run -c "$work/client.json" &
-for delay in 200 75; do
+for delay in 200 75 100; do
   D python3 -IB bench.py config "$work" "$delay"
-  D "$1" run -c "$work/server.json" &
+  ip netns exec "$de" "$1" run -c "$work/server.json" &
   server=$!
   sleep 1
+  kill -0 "$server"
+  [[ $(D ss -Hlnpt 'sport = :19449' | wc -l) == 1 ]]
+  D ss -Hlnpt 'sport = :19449' | grep -q "pid=$server,"
   C python3 -IB bench.py run "$delay" normal
   D ip6tables -A OUTPUT -d 2001:db8::1 -p tcp --dport 9090 --syn -j DROP
   C python3 -IB bench.py run "$delay" stalled
@@ -47,6 +50,7 @@ for delay in 200 75; do
   D ip6tables -F OUTPUT
   kill "$server"
   wait "$server" || true
+  [[ -z $(D ss -Hlnpt 'sport = :19449') ]]
 done
 D tc -s qdisc show dev edge
 echo DE_WSS_OK
