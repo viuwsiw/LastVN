@@ -15,7 +15,21 @@ if [[ ${4:-buffers} == de-queue ]]; then
   modes=(base de2 de4 de8 de16 both)
   if [[ ${3:-abba} == baab ]]; then modes=(both de16 de8 de4 de2 base); fi
 fi
+if [[ ${4:-buffers} == burst ]]; then
+  export SINGLE_TEST=1
+  modes=(base iw4 iw6 iw4rx iw6rx both)
+  if [[ ${3:-abba} == baab ]]; then modes=(both iw6rx iw4rx iw6 iw4 base); fi
+fi
 for mode in "${modes[@]}"; do
+  if [[ ${4:-buffers} == burst ]]; then
+    win=10
+    case "$mode" in
+      iw4*) win=4 ;;
+      iw6*) win=6 ;;
+    esac
+    D ip -6 route replace fd13::2/128 dev wg0 initcwnd "$win"
+    D ip -6 route show exact fd13::2/128
+  fi
   cp nginx.conf "$dir/"
   if [[ $mode == wide ]]; then
     sed -i '/proxy_buffering off;/a\            proxy_buffer_size 64k;\n            proxy_buffers 4 64k;' "$dir/nginx.conf"

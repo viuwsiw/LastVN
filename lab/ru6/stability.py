@@ -16,9 +16,10 @@ from reconnect import reconnect
 
 def capacity(udp, mode, role):
     baseline = udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF)
-    target = {'de2':2, 'de4':4, 'de8':8, 'de16':16, 'both':8}.get(mode, 0)
+    target = {'de2':2, 'de4':4, 'de8':8, 'de16':16, 'both':8,
+              'iw4rx':2, 'iw6rx':2}.get(mode, 0)
     if role == 'RU':
-        target = 2 if mode in ('rx','both') else 0
+        target = 2 if mode in ('rx','both','iw4rx','iw6rx') else 0
     if target*1048576 > baseline:
         # Linux doubles this request and may clamp at the current host cap.
         udp.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,target*524288)
@@ -100,6 +101,10 @@ async def bench(mode,pid,worker):
             await probe(r,w,bytes([i])*65536)
         finally:
             w.close()
+    if os.environ.get('SINGLE_TEST'):
+        start = time.monotonic()
+        await transfer(0)
+        print('SINGLE_MS',mode,round((time.monotonic()-start)*1000,1))
     r,w = await connect()
     await probe(r,w,b'warm')
     before = cpu(pid)
