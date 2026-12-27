@@ -216,8 +216,8 @@ def reset(partial=False):
     if unused(rows):
         return
     need(own(rows, partial), 'CUSTOM_QUEUE_PRESERVED')
-    classes = json.loads(run('tc', '-j', 'class', 'show', 'dev', IFACE))
-    need(all(c.get('handle') == CLASS for c in classes if c['kind'] == 'htb'),
+    classes = run('tc', 'class', 'show', 'dev', IFACE).splitlines()
+    need(all(c.split()[2] == CLASS for c in classes if c.startswith('class htb ')),
          'CUSTOM_CLASS_PRESERVED')
     tc('qdisc', 'del', 'root', 'handle', ROOT)
     need(unused(queues()), 'CHECK_DEFAULT_QUEUE')
