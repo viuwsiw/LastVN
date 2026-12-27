@@ -26,4 +26,4 @@ jobs:
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
           /usr/bin/python3 -c 'import aiohttp,platform; print("RUNTIME",platform.python_version(),aiohttp.__version__)'
           nginx -v
-      - run: sudo bash lab/capacity/run.sh ${{ matrix.delay }} ${{ matrix.order }}
+      - run: sudo bash lab/capacity/run.sh ${{ matrix.delay }} ${{ matrix.order }} stress

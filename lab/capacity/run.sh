@@ -56,6 +56,13 @@ sleep 0.6
 worker=$(pgrep -P "$nginx" -x nginx)
 modes=(plain wg w1280 w4096 w8192 w16384 w1280)
 if [[ $2 == reverse ]]; then modes=(w1280 w16384 w8192 w4096 w1280 wg plain); fi
+if [[ ${3:-} == stress ]]; then
+  # One echo responder on the synthetic origin. Keep the same channels
+  # alive for the shared burst and the outer-WSS reset test.
+  ip netns exec "$ru" /usr/bin/python3 -B link.py echo &
+  modes=(w1280 w8192 w16384 w32768 b16384)
+  if [[ $2 == reverse ]]; then modes=(b16384 w32768 w16384 w8192 w1280); fi
+fi
 for mode in "${modes[@]}"; do
   pids=()
   dst=fd13::2
@@ -67,12 +74,14 @@ for mode in "${modes[@]}"; do
     mtu=1280
     endpoint='[fd12::2]:51877'
     if [[ $mode != wg ]]; then
-      mtu=${mode#w}
+      mtu=${mode:1}
+      tuning=base
+      if [[ $mode == b* ]]; then tuning=both; fi
       endpoint=127.0.0.1:51878
-      ip netns exec "$ru" /usr/bin/python3 -B stability.py server base "$dir" &
+      ip netns exec "$ru" /usr/bin/python3 -B -u stability.py server "$tuning" "$dir" &
       server=$!
       sleep .3
-      ip netns exec "$de" /usr/bin/python3 -B stability.py client base "$dir" &
+      ip netns exec "$de" /usr/bin/python3 -B -u stability.py client "$tuning" "$dir" &
       client=$!
       pids=("$client" "$server" "$worker")
       sleep .6
@@ -91,6 +100,18 @@ for mode in "${modes[@]}"; do
   done
   D /usr/bin/python3 -IB ../capacity/speed.py "$dst" "$mode" long "${pids[@]}"
   R /usr/bin/python3 -IB ../capacity/speed.py "$src" "$mode" reverse "${pids[@]}"
+  if [[ ${3:-} == stress ]]; then
+    for repeat in 1 2 3; do
+      D /usr/bin/python3 -IB ../capacity/speed.py "$dst" "$mode" duplex_de "${pids[@]}" &
+      up=$!
+      R /usr/bin/python3 -IB ../capacity/speed.py "$src" "$mode" duplex_ru "${pids[@]}" &
+      down=$!
+      wait "$up"
+      wait "$down"
+      D /usr/bin/python3 -B stability.py bench "$mode" "$dir" "$server" "$worker"
+    done
+    D /usr/bin/python3 -B stability.py recover "$mode" "$dir"
+  fi
   if (( ${#pids[@]} )); then
     D awk 'NR>1 {print "DE_SOCKET_DROPS",$2,$NF}' /proc/net/udp
     R awk 'NR>1 {print "RU_SOCKET_DROPS",$2,$NF}' /proc/net/udp

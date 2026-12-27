@@ -45,11 +45,15 @@ def counters(pids):
     lines = Path('/proc/net/snmp').read_text().splitlines()
     for keys, values in zip(lines[::2], lines[1::2]):
         out.update(dict(zip(keys.split()[1:], map(int, values.split()[1:]))))
-    return cpu + [out['RcvbufErrors'], out['RetransSegs'], out['OutDatagrams']]
+    # Kernel WireGuard delivery can increment the socket counter without
+    # updating UdpRcvbufErrors. Only read the isolated IPv4 loopback relay.
+    lost = sum(int(row.split()[-1]) for row in Path('/proc/net/udp').read_text().splitlines()[1:]
+               if row.split()[1].startswith('0100007F:'))
+    return cpu + [out['RcvbufErrors'], out['RetransSegs'], lost]
 
 
 async def test(host, label, workload, pids):
-    n = {'short':64, 'long':256, 'reverse':128}[workload]
+    n = {'short':64, 'long':256, 'reverse':128, 'duplex_de':256, 'duplex_ru':256}[workload]
     async def stream():
         r, w = await a.open_connection(host, PORT)
         try:
@@ -87,7 +91,7 @@ async def test(host, label, workload, pids):
     print('SPEED', json.dumps(dict(path=label,work=workload,
         mbps=round(4*n*len(BLOCK)*8/elapsed/1e6,2), idle=round(idle,2),
         median=round(statistics.median(times),2), worst=round(max(times),2), samples=len(times),
-        cpu_ms=[round(x*1000) for x in diff[:-3]], drops=diff[-3], retrans=diff[-2], udp=diff[-1])), flush=True)
+        cpu_ms=[round(x*1000) for x in diff[:-3]], drops=diff[-3], retrans=diff[-2], sockdrop=diff[-1])), flush=True)
 
 
 if __name__ == '__main__':
