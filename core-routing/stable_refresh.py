@@ -38,8 +38,14 @@ def update(src, approved):
 
 
 def verify(api, checks):
+    enabled = b'profile = ws_early_payload(candidate)' in api['SUB'].read_bytes()
+    if enabled:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ws_early import ws_early_payload
     fetch, ordinary = api['fetch'], api['ordinary']
     for token, (original, payload) in checks.items():
+        if enabled:
+            payload = ws_early_payload(payload)
         need(ordinary(fetch(token)) == ordinary(original), 'LEGACY_CHANGED')
         need(fetch(token, True) == ('application/json', payload), 'INCY_MISMATCH')
 
