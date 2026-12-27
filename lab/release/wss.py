@@ -47,47 +47,39 @@ import wss_mtu as m
 import wss_rollout as r
 
 p = r.profile
-process = None
+ns = sys.argv[4]
+assert ns.startswith('lv' + role) and ns[4:].isdigit()
+p.UNIT = 'wss-lab-' + ns + '.service'
 rmem = '212992'
 nginx = ('nginx', '-p', str(root)+'/', '-c', 'nginx.conf')
 
 
-def stop():
-    if process is not None:
-        process.terminate()
-        try:
-            process.wait(timeout=25)
-        except sp.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
-            raise
+def pid():
+    return int(m.run('systemctl', 'show', '-p', 'MainPID', '--value', p.UNIT))
 
 
-def restart():
-    global process
-    stop()
-    process = sp.Popen([sys.executable, '-IB', __file__, role, directory, 'relay', p.BRIDGE])
+def start():
+    m.run('systemd-run', '--unit='+p.UNIT, '--collect', '--service-type=exec',
+          '-p', 'NetworkNamespacePath=/run/netns/'+ns, '-p', 'RuntimeMaxSec=200',
+          '-p', 'Restart=always', '-p', 'RestartSec=2', '-p', 'TimeoutStopSec=10',
+          sys.executable, '-IB', str(Path(__file__).resolve()), role, directory, 'relay', str(p.BRIDGE))
     time.sleep(.4)
-    assert process.poll() is None
+    assert pid() > 1
 
 
 def run(*cmd):
     global rmem
+    if cmd[0] == 'systemctl' and cmd[-1] == p.UNIT:
+        return m.run(*cmd)
     if cmd[:2] == ('systemctl', 'is-active'):
-        if cmd[2] == 'nginx':
-            os.kill(int((root / 'nginx.pid').read_text()), 0)
-        else:
-            assert cmd[2] == m.BRIDGE and process.poll() is None
+        assert cmd[2] == 'nginx'
+        os.kill(int((root / 'nginx.pid').read_text()), 0)
         return 'active'
-    if cmd == ('systemctl', 'restart', m.BRIDGE):
-        restart()
-        return ''
     if cmd == ('systemctl', 'reload', 'nginx'):
         return m.run(*nginx, '-s', 'reload')
     if cmd[0] == 'systemctl' and 'MainPID' in cmd:
-        if cmd[-1] == 'nginx':
-            return (root / 'nginx.pid').read_text().strip()
-        return str(process.pid)
+        assert cmd[-1] == 'nginx'
+        return (root / 'nginx.pid').read_text().strip()
     if cmd == ('sysctl', '-n', 'net.core.rmem_max'):
         return rmem
     if cmd[:2] == ('sysctl', '-w') and cmd[2].startswith('net.core.rmem_max='):
@@ -137,7 +129,7 @@ async def exercise():
     old_site = p.SITE.read_bytes()
     old_relay = p.BRIDGE.read_bytes()
     old_tcp = run('sysctl', '-n', 'net.ipv4.tcp_wmem').split()
-    original = process.pid
+    original = pid()
     measure = r.probe.measure
     accept = r.probe.accept
     calls = 0
@@ -176,7 +168,7 @@ async def exercise():
         r.restore(de)
     if not de:
         await notifier
-    assert process.pid != original
+    assert pid() != original
     assert p.BRIDGE.read_bytes() == old_relay
     if not de:
         assert p.SITE.read_bytes() == old_site
@@ -197,14 +189,17 @@ with tempfile.TemporaryDirectory(dir=root) as scratch:
     p.DROP = folder / 'sysctl.conf'
     p.run = run
     p.check_unit = lambda side: None
-    m.services = lambda side: process.pid
+    m.services = lambda side: pid()
     r.STATE = folder / 'state'
     r.arm = r.disarm = lambda side, token: None
     body = (core / 'ru6-ws.py').read_bytes()
     p.BRIDGE.write_bytes(link_release.bridge(body) if de else body)
     p.BRIDGE.chmod(0o755)
     try:
-        restart()
+        start()
         asyncio.run(exercise())
+    except BaseException:
+        sp.run(['journalctl', '-u', p.UNIT, '-n', '30', '--no-pager'])
+        raise
     finally:
-        stop()
+        sp.run(['systemctl', 'stop', p.UNIT], timeout=20)

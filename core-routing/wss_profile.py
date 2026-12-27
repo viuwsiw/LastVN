@@ -7,6 +7,7 @@ from base64 import b64decode, b64encode
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import tempfile
 import time
@@ -197,8 +198,35 @@ def reload_nginx():
 
 
 def restart():
-    run('systemctl', 'restart', UNIT)
-    active(UNIT)
+    # Existing RU aiohttp waits for a connected peer during SIGTERM. Bound
+    # that wait without changing unit defaults or ever signalling a reused PID.
+    def show(key):
+        return run('systemctl', 'show', '-p', key, '--value', UNIT)
+
+    old = int(show('MainPID'))
+    pin = os.pidfd_open(old) if old > 1 else None
+    try:
+        run('systemctl', '--no-block', 'restart', UNIT)
+        started = time.monotonic()
+        forced = False
+        while time.monotonic() - started < 18:
+            time.sleep(.2)
+            pid = int(show('MainPID'))
+            if pid > 1 and pid != old and show('ActiveState') == 'active':
+                return
+            if (not forced and pin is not None and pid == old and
+                    time.monotonic() - started >= 4 and show('ActiveState') == 'deactivating'
+                    and int(show('MainPID')) == old):
+                try:
+                    signal.pidfd_send_signal(pin, signal.SIGKILL)
+                    print('WSS_OLD_RELAY_STOP_TIMEOUT', flush=True)
+                except ProcessLookupError:
+                    pass
+                forced = True
+        raise RuntimeError('WSS_RESTART_FAILED')
+    finally:
+        if pin is not None:
+            os.close(pin)
 
 
 def apply(state):

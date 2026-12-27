@@ -283,6 +283,9 @@ async def client():
             await send(w, b'TRY')
             await wait(r, b'ARMED')
             await send(w, b'APPLY')
+            # RU has seen the request before the WSS carrying it goes away.
+            await wait(r, b'ROTATE')
+            await a.sleep(.7)
             advance(True, token)
             await healthy(True, plan)
             await wait(r, b'TEST', 90)
@@ -336,6 +339,7 @@ async def server():
             with transaction(False, plan) as token:
                 await send(w, b'ARMED')
                 await wait(r, b'APPLY')
+                await send(w, b'ROTATE')
                 advance(False, token)
                 await healthy(False, plan)
                 async with probe.serving():
