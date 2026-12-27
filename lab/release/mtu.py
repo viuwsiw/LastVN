@@ -30,7 +30,7 @@ if action == 'socks':
 
 if action == 'retire':
     import retire_nl as n
-    n.BACK = m.BACK
+    n.BACK = Path(folder) / 'nl.bak'
     live = n.peers()
     peer = live[n.GERMANY]
 else:
@@ -65,7 +65,7 @@ if action == 'retire':
             raise AssertionError('unsafe NL removal accepted')
     m.CONF.write_bytes(before)
     n.retire('check')
-    assert n.peers() == live and n.route() and not m.BACK.exists()
+    assert n.peers() == live and n.route() and not n.BACK.exists()
     real = m.inspect_link
     m.inspect_link = lambda de: None
     try:
@@ -82,7 +82,19 @@ if action == 'retire':
     n.retire('rollback')
     assert n.peers() == live and n.route() and m.private(m.CONF) == before
     n.retire('apply')
-    m.BACK.unlink()
+    n.BACK.unlink()
+    for disk_only in (True, False):
+        if disk_only:
+            m.CONF.write_bytes(before)
+        else:
+            m.run('wg', 'set', m.IFACE, 'peer', nl, 'allowed-ips', n.NL)
+        n.retire('apply')
+        assert n.peers() == {n.GERMANY: peer} and m.private(m.CONF) == original
+        n.retire('rollback')
+        assert (n.NL in n.peers()) != disk_only
+        assert m.private(m.CONF) == (before if disk_only else original)
+        n.retire('apply')
+        n.BACK.unlink()
     print('NL_RETIRE_ROLLBACK_OK')
     sys.exit()
 

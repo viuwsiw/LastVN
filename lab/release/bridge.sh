@@ -24,7 +24,7 @@ cleanup() {
     ip netns del "$ns"
   done
   rm -f "$dir"/{cert,key,nginx.pid,nginx.conf,relay.py} "$keys"/{de.key,ru.key,de.pub,ru.pub}
-  rm -f "$dir"/{de,ru}.{conf,bak}
+  rm -f "$dir"/{de,ru}.{conf,bak} "$dir/nl.bak"
   rmdir "$dir" "$keys"
 }
 trap cleanup EXIT
