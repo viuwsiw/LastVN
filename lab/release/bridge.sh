@@ -13,15 +13,18 @@ de=lvde$$
 ru=lvru$$
 cleanup() {
   set +e
-  systemctl stop lastvn-link-echo.service wg-quick@lv-ru6.service
-  rm -f "$mock" "$drop/lab.conf"
-  rmdir "$drop"
-  systemctl daemon-reload
+  if [[ ${1:-} != mtu && -e $mock ]]; then
+    systemctl stop lastvn-link-echo.service wg-quick@lv-ru6.service
+    rm -f "$mock" "$drop/lab.conf"
+    rmdir "$drop"
+    systemctl daemon-reload
+  fi
   for ns in "$de" "$ru"; do
     ip netns pids "$ns" | xargs -r kill
     ip netns del "$ns"
   done
   rm -f "$dir"/{cert,key,nginx.pid,nginx.conf,relay.py} "$keys"/{de.key,ru.key,de.pub,ru.pub}
+  rm -f "$dir"/{de,ru}.{conf,bak}
   rmdir "$dir" "$keys"
 }
 trap cleanup EXIT
@@ -54,6 +57,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab.invalid -addext 
 cp ../lab/ru6/nginx.conf "$dir/nginx.conf"
 R nginx -p "$dir/" -c nginx.conf
 ip netns exec "$ru" /usr/bin/python3 -IB ru6-ws.py ru &
+ru_pid=$!
 /usr/bin/python3 -B - "$dir" <<'PY'
 from pathlib import Path
 import sys, link_release as r
@@ -62,8 +66,13 @@ body = body.replace('2a14:a084:20ad::2', 'fd12::2').replace('193-233-250-22.ssli
 Path(sys.argv[1], 'relay.py').write_text(body)
 PY
 ip netns exec "$de" env SSL_CERT_FILE="$dir/cert" /usr/bin/python3 -IB "$dir/relay.py" de &
+de_pid=$!
 sleep 1
 D ping -6 -c 1 -w 10 fd42:4c56:72::1
+if [[ ${1:-} == mtu ]]; then
+  source ../lab/release/mtu.sh
+  exit
+fi
 R /usr/bin/python3 -B - "$ru" <<'PY'
 import link_pace as p, sys
 run = p.run
