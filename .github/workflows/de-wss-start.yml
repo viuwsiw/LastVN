@@ -7,14 +7,19 @@ permissions:
   contents: read
 jobs:
   ws:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "OS $PRETTY_NAME kernel $(uname -r)"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nginx iptables iproute2
+          /usr/bin/python3 -V
+          nginx -v
           python3 -B -c 'import runpy, os, pathlib; runpy.run_path("core-routing/stable_core.py")["fetch"](pathlib.Path(os.environ["RUNNER_TEMP"]))'
           sudo bash lab/de_wss/linux.sh "$RUNNER_TEMP/xray"

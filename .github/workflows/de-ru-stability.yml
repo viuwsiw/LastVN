@@ -7,8 +7,8 @@ permissions:
   contents: read
 jobs:
   bridge:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -17,14 +17,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
-        with:
-          python-version: '3.14.4'
       - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "OS $PRETTY_NAME kernel $(uname -r)"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
-          python -m pip install --only-binary=:all: aiohttp==3.13.3 multidict==6.9.1
-      - run: sudo env PATH="$PATH" bash lab/ru6/linux.sh stability "$(which python)" ${{ matrix.order }}
+          /usr/bin/python3 -c 'import aiohttp,platform; print("RUNTIME",platform.python_version(),aiohttp.__version__)'
+          nginx -v
+          wg --version
+      - run: sudo bash lab/ru6/linux.sh stability /usr/bin/python3 ${{ matrix.order }} recovery
+      - run: sudo bash lab/ru6/linux.sh stability /usr/bin/python3 ${{ matrix.order }} receiver
+      - run: sudo bash lab/ru6/linux.sh stability /usr/bin/python3 ${{ matrix.order }} buffers
       - name: Meter and QoS
         if: always()
         working-directory: qos

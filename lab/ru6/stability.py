@@ -14,7 +14,15 @@ from link import relay
 from reconnect import reconnect
 
 
-def server():
+def server(mode):
+    bridge = relay['bridge']
+    async def buffered(ws, udp):
+        baseline = udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF)
+        if mode == 'rx' and baseline < 2097152:
+            udp.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1048576)
+        print('RU_RCVBUF',baseline,udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF),flush=True)
+        await bridge(ws,udp)
+    relay['server'].__globals__['bridge'] = buffered
     app = web.Application()
     app.router.add_get(relay['PATH'],relay['server'])
     web.run_app(app,host='127.0.0.1',port=19451,access_log=None)
@@ -107,7 +115,7 @@ async def bench(mode,pid,worker):
 if __name__ == '__main__':
     cmd,mode,directory = sys.argv[1:4]
     if cmd == 'server':
-        server()
+        server(mode)
     elif cmd == 'client':
         a.run(client(mode!='stock',Path(directory)))
     else:

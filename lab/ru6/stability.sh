@@ -7,6 +7,10 @@ if [[ ${4:-buffers} == recovery ]]; then
   modes=(stock trial trial stock)
   if [[ ${3:-abba} == baab ]]; then modes=(trial stock stock trial); fi
 fi
+if [[ ${4:-buffers} == receiver ]]; then
+  modes=(base rx rx base)
+  if [[ ${3:-abba} == baab ]]; then modes=(rx base base rx); fi
+fi
 for mode in "${modes[@]}"; do
   cp nginx.conf "$dir/"
   if [[ $mode == wide ]]; then
@@ -24,13 +28,18 @@ for mode in "${modes[@]}"; do
   echo "MODE $mode"
   R awk '/^Udp6RcvbufErrors/ {print "BEFORE_RU",$2}' /proc/net/snmp6
   R awk '/^Udp:/{print "UDP_BEFORE",$0}' /proc/net/snmp
+  D awk '/^Udp:/{print "DE_BEFORE",$0}' /proc/net/snmp
   worker=$(pgrep -P "$nginx" -x nginx)
   for i in 1 2 3 4 5; do
     D "$py" -B stability.py bench "$mode" "$dir" "$server" "$worker"
   done
   R awk '/^Udp:/{print "UDP_AFTER",$0}' /proc/net/snmp
+  D awk '/^Udp:/{print "DE_AFTER",$0}' /proc/net/snmp
+  R awk 'NR>1 {print "RU_SOCKET_DROPS",$2,$NF}' /proc/net/udp
+  D awk 'NR>1 {print "DE_SOCKET_DROPS",$2,$NF}' /proc/net/udp
   R tc -s qdisc show dev edge
   D "$py" -B stability.py recover "$mode" "$dir"
+  if [[ ${4:-buffers} == recovery ]]; then D "$py" -B stability.py recover "$mode" "$dir"; fi
   kill "$client" "$server" "$nginx"
   wait "$client" || true
   wait "$server" || true
