@@ -98,6 +98,16 @@ async def meter():
         family = int(':' in w.get_extra_info('sockname')[0])
         counts[family] += 1
         try:
+            if len(sys.argv) > 2 and sys.argv[2] == 'load':
+                header = await r.readuntil(b'\r\n\r\n')
+                if header.startswith(b'GET /bulk '):
+                    for _ in range(96):
+                        w.write(b'z'*65536)
+                        await w.drain()
+                    return
+                w.write(header)
+                await w.drain()
+                return
             while chunk := await r.read(65536):
                 w.write(chunk)
                 await w.drain()
