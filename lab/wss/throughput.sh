@@ -7,6 +7,8 @@ case $2 in
   cba) series="c b a a b c" ;;
   low20|low50) series="a d p q q p d a"; delay=${2#low} ;;
   reverse20|reverse50) series="q p d a a d p q"; delay=${2#reverse} ;;
+  window) series="d w n n w d"; delay=50 ;;
+  mirror) series="n w d d w n"; delay=50 ;;
   *) exit 2 ;;
 esac
 echo "RTT_MS $delay"
@@ -19,14 +21,16 @@ R iperf3 -s -6 -D
 ip netns exec "$ru" /usr/bin/python3 -IB "$lab/burst.py" ru &
 sleep .25
 D /usr/bin/python3 -IB "$lab/bulk.py" raw fd12::2
-cp ../lab/ru6/nginx.conf "$dir/nginx.conf"
-R nginx -p "$dir/" -c nginx.conf
-worker=$(pgrep -P "$(cat "$dir/nginx.pid")")
 for mode in $series; do
   echo "MODE $mode"
   D ip tcp_metrics flush all
   R ip tcp_metrics flush all
   for ns in "$de" "$ru"; do
+    if [[ $2 == window || $2 == mirror ]]; then
+      limit=4194304
+      if [[ $mode == w || $mode == n ]]; then limit=16777216; fi
+      ip netns exec "$ns" sysctl -w net.ipv4.tcp_wmem="4096 16384 $limit"
+    fi
     if ip netns exec "$ns" tc qdisc show dev lv-ru6 | grep -q '^qdisc fq '; then
       ip netns exec "$ns" tc qdisc del dev lv-ru6 root
     fi
@@ -35,6 +39,14 @@ for mode in $series; do
     fi
     ip netns exec "$ns" tc qdisc show dev lv-ru6
   done
+  cp ../lab/ru6/nginx.conf "$dir/nginx.conf"
+  if [[ $mode == n ]]; then
+    sed -i '/proxy_buffering off;/a\            proxy_buffer_size 64k;\n            proxy_buffers 4 64k;' "$dir/nginx.conf"
+  fi
+  ip netns exec "$ru" nginx -p "$dir/" -c nginx.conf -g 'daemon off;' &
+  master=$!
+  sleep .2
+  worker=$(pgrep -P "$master")
   if [[ $mode == c ]]; then
     relay=("$RUNNER_TEMP/relay")
     extra=()
@@ -56,8 +68,9 @@ for mode in $series; do
   R tc -s qdisc show dev edge
   D tc -s qdisc show dev lv-ru6
   R tc -s qdisc show dev lv-ru6
-  kill "$client" "$server"
+  kill "$client" "$server" "$master"
   wait "$client" || true
   wait "$server" || true
+  wait "$master"
 done
 echo WSS_MATRIX_OK

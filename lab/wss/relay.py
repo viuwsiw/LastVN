@@ -19,7 +19,7 @@ bridge = scope['bridge']
 
 
 async def run(ws, udp):
-    desired = {'b': 8, 'd': 2, 'q': 2}.get(variant)
+    desired = {'b': 8, 'd': 2, 'q': 2, 'w': 2, 'n': 2}.get(variant)
     if desired:
         # Use the per-socket override only inside disposable runner namespaces.
         udp.setsockopt(socket.SOL_SOCKET, 33, desired << 19)  # Linux SO_RCVBUFFORCE
