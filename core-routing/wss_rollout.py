@@ -230,19 +230,22 @@ def transaction(de, plan):
 
 
 async def healthy(de, plan):
-    async with a.timeout(45):
-        while True:
-            try:
-                if not de:
-                    # First real DE request refreshes the ephemeral RU endpoint.
-                    check_link(False)
-                else:
-                    await socks()
-                    check_link(True)
-                profile.verify_active(plan)
-                return
-            except (OSError, EOFError, RuntimeError, sp.SubprocessError):
-                await a.sleep(.5)
+    last = 'WG_OR_SOCKS_UNAVAILABLE'
+    try:
+        async with a.timeout(45):
+            while True:
+                try:
+                    if de:
+                        # The first real DE request refreshes the RU WG endpoint.
+                        await socks()
+                    check_link(de)
+                    profile.verify_active(plan)
+                    return
+                except (OSError, EOFError, RuntimeError, sp.SubprocessError) as err:
+                    last = reason(err)
+                    await a.sleep(.5)
+    except TimeoutError:
+        raise RuntimeError('WSS_HEALTH_FAILED ' + last) from None
 
 
 async def send(w, code):
@@ -370,6 +373,8 @@ def preflight(de):
         print('WSS_ALREADY_ACTIVE', role(de))
         return False
     need(not item or item['status'] == 'restored', 'PENDING_WSS_USE_ROLLBACK')
+    if item:
+        print('WSS_RESTORED', role(de))
     plan = profile.plan(de)
     for name, pair in plan['params'].items():
         print(name, pair[0], '->', pair[1])

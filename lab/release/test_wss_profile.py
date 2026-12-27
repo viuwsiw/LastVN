@@ -106,6 +106,15 @@ class Profile(unittest.TestCase):
         self.assertEqual(self.params, self.old)
         self.assertEqual(p.SITE.read_bytes(), SITE)
 
+    def test_boot_autotune_does_not_invalidate_active_profile(self):
+        state = p.plan(False)
+        p.apply(state)
+        self.params[p.WMEM] = '4096 32768 67108864'
+        p.verify_active(state)
+        self.params[p.WMEM] = '4096 32768 4194304'
+        with self.assertRaisesRegex(RuntimeError, 'PARAMETER_CHANGED'):
+            p.verify_active(state)
+
     def test_preserve_later_edits(self):
         state = p.plan(False)
         p.apply(state)

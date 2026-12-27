@@ -54,8 +54,13 @@ nginx = ('nginx', '-p', str(root)+'/', '-c', 'nginx.conf')
 
 def stop():
     if process is not None:
-        process.kill()
-        process.wait(timeout=5)
+        process.terminate()
+        try:
+            process.wait(timeout=25)
+        except sp.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+            raise
 
 
 def restart():

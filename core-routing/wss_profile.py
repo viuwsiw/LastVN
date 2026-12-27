@@ -168,7 +168,13 @@ def verify_state(state, index):
     for name, pair in state['files'].items():
         need(snapshot(paths()[name]) == pair[index], 'FILE_CHANGED ' + name)
     for key, pair in state['params'].items():
-        need(parameter(key) == pair[index], 'PARAMETER_CHANGED ' + key)
+        current = parameter(key)
+        if index == 1:
+            # lastvn-perf may select a different ceiling after boot.
+            minimum = (1 << 20) if key == RMEM else (16 << 20)
+            need(int(current.split()[-1]) >= minimum, 'PARAMETER_CHANGED ' + key)
+        else:
+            need(current == pair[0], 'PARAMETER_CHANGED ' + key)
 
 
 def workers():
@@ -256,9 +262,20 @@ def restore(state):
         if parameter(key) != old:
             change_parameter(key, new, old)
 
+    def restore_nginx():
+        try:
+            active('nginx')
+        except Exception:
+            # A reboot during staging may have left nginx unable to start.
+            run('nginx', '-t', '-q')
+            run('systemctl', 'start', 'nginx')
+            active('nginx')
+        else:
+            reload_nginx()
+
     for name, (old, new) in state['files'].items():
         if old != new and attempt(name, undo_file, name, old, new) and name == 'site':
-            attempt('nginx', reload_nginx)
+            attempt('nginx', restore_nginx)
     for key, (old, new) in state['params'].items():
         if old != new:
             attempt(key, undo_parameter, key, old, new)

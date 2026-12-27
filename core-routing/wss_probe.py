@@ -164,6 +164,7 @@ async def measure(label):
 
 def accept(before, after):
     gains = []
+    latency_ok = True
     for name in DIRECTIONS:
         x, y = (row[name + '_mbps'] for row in (before, after))
         p, q = (row[name + '_p95_ms'] for row in (before, after))
@@ -172,9 +173,9 @@ def accept(before, after):
               (x, y, p, q), flush=True)
         if q > p + max(10., p * .2):
             print('REJECT_LATENCY', name.upper(), flush=True)
-            return False
+            latency_ok = False
         gains.append(y / x)
     if min(gains) < .9 or max(gains) < 1.1:
         print('REJECT_SPEED', flush=True)
         return False
-    return True
+    return latency_ok
