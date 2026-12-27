@@ -2,7 +2,7 @@ name: LastVN DE RU production checks
 on:
   push:
     branches: [rollout/lastos-single-de]
-    paths: ['core-routing/link_*.py', 'core-routing/wss_mtu.py', 'lab/release/**', '.github/workflows/link-release.yml']
+    paths: ['core-routing/link_*.py', 'core-routing/wss_mtu.py', 'core-routing/retire_nl.py', 'lab/release/**', '.github/workflows/link-release.yml']
 permissions:
   contents: read
 jobs:

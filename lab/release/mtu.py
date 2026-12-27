@@ -28,7 +28,13 @@ if action == 'socks':
     asyncio.run(socks())
     sys.exit()
 
-peer = m.run('wg', 'show', m.IFACE, 'peers')
+if action == 'retire':
+    import retire_nl as n
+    n.BACK = m.BACK
+    live = n.peers()
+    peer = live[n.GERMANY]
+else:
+    peer = m.run('wg', 'show', m.IFACE, 'peers')
 original = f"""[Interface]
 Address = {m.DE if de else m.RU}/128
 ListenPort = 51877
@@ -42,6 +48,43 @@ AllowedIPs = {m.RU if de else m.DE}/128
 if de:
     original += 'Endpoint = 127.0.0.1:51878\n'
 original = original.encode()
+
+if action == 'retire':
+    nl = live[n.NL]
+    block = f'[Peer]\nPublicKey = {nl}\nAllowedIPs = {n.NL}\n'.encode()
+    before = original.replace(b'[Peer]', block + b'[Peer]')
+    assert n.clean(original + block, peer) == (original, nl)
+    for bad in (before + block, before.replace(nl.encode(), peer.encode()),
+                before.replace(n.NL.encode(), b'fd42:4c56:72::4/128'),
+                before.replace(n.NL.encode(), n.NL.encode() + b', ::/0')):
+        try:
+            n.clean(bad, peer)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('unsafe NL removal accepted')
+    m.CONF.write_bytes(before)
+    n.retire('check')
+    assert n.peers() == live and n.route() and not m.BACK.exists()
+    real = m.inspect_link
+    m.inspect_link = lambda de: None
+    try:
+        n.retire('apply')
+    except RuntimeError as err:
+        assert str(err) == 'DE_LINK_CHANGED'
+    else:
+        raise AssertionError('missing failure')
+    m.inspect_link = real
+    assert n.peers() == live and n.route() and m.private(m.CONF) == before
+    n.retire('apply')
+    n.retire('apply')
+    assert m.private(m.CONF) == original and m.preflight(False)
+    n.retire('rollback')
+    assert n.peers() == live and n.route() and m.private(m.CONF) == before
+    n.retire('apply')
+    m.BACK.unlink()
+    print('NL_RETIRE_ROLLBACK_OK')
+    sys.exit()
 
 if action == 'rollback':
     m.rollback(de)
