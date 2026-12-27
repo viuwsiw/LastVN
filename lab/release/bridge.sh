@@ -73,6 +73,10 @@ ip netns exec "$de" env SSL_CERT_FILE="$dir/cert" /usr/bin/python3 -IB "$dir/rel
 de_pid=$!
 sleep 1
 D ping -6 -c 1 -w 10 fd42:4c56:72::1
+if [[ ${1:-} == over50 ]]; then
+  source ../lab/release/over50.sh
+  exit
+fi
 if [[ ${1:-} == mtu ]]; then
   source ../lab/release/mtu.sh
   exit
