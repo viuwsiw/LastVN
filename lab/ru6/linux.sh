@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
 dir=$(mktemp -d)
+keys=$(mktemp -d /etc/wireguard/lv-lab.XXXXXXXX)
 de="lvde$$"
 ru="lvru$$"
 cleanup() {
@@ -12,8 +13,8 @@ cleanup() {
     ip netns pids "$ns" 2>/dev/null | xargs -r kill
     ip netns del "$ns" 2>/dev/null
   done
-  rm -f "$dir"/{cert,key,de,ru,de.pub,ru.pub,nginx.pid,nginx.conf}
-  rmdir "$dir"
+  rm -f "$dir"/{cert,key,nginx.pid,nginx.conf} "$keys"/{de.key,ru.key,de.pub,ru.pub}
+  rmdir "$dir" "$keys"
 }
 trap cleanup EXIT
 D() { ip netns exec "$de" "$@"; }
@@ -26,16 +27,19 @@ for ns in "$de" "$ru"; do
   ip -n "$ns" link set edge up
   ip -n "$ns" link add wg0 type wireguard
 done
+echo WG_KEYS
 for role in de ru; do
-  wg genkey > "$dir/$role"
-  wg pubkey < "$dir/$role" > "$dir/$role.pub"
+  wg genkey > "$keys/$role.key"
+  wg pubkey < "$keys/$role.key" > "$keys/$role.pub"
 done
 D ip -6 addr add fd12::1/64 dev edge nodad
 R ip -6 addr add fd12::2/64 dev edge nodad
 D ip -6 addr add fd13::1/64 dev wg0 nodad
 R ip -6 addr add fd13::2/64 dev wg0 nodad
-R wg set wg0 private-key "$dir/ru" listen-port 51877 peer "$(cat "$dir/de.pub")" allowed-ips fd13::1/128
-D wg set wg0 private-key "$dir/de" listen-port 51877 peer "$(cat "$dir/ru.pub")" allowed-ips fd13::2/128 endpoint 127.0.0.1:51878
+echo WG_CONFIG
+R wg set wg0 private-key "$keys/ru.key" listen-port 51877 peer "$(cat "$keys/de.pub")" allowed-ips fd13::1/128
+D wg set wg0 private-key "$keys/de.key" listen-port 51877 peer "$(cat "$keys/ru.pub")" allowed-ips fd13::2/128 endpoint 127.0.0.1:51878
+echo WG_CONFIG_OK
 D ip link set wg0 mtu 1280 up
 R ip link set wg0 mtu 1280 up
 R tc qdisc replace dev edge root netem delay 20ms
