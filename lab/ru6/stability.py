@@ -14,13 +14,24 @@ from link import relay
 from reconnect import reconnect
 
 
+def capacity(udp, mode, role):
+    baseline = udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF)
+    target = {'de2':2, 'de4':4, 'de8':8, 'de16':16, 'both':8}.get(mode, 0)
+    if role == 'RU':
+        target = 2 if mode in ('rx','both') else 0
+    if target*1048576 > baseline:
+        # Linux doubles this request and may clamp at the current host cap.
+        udp.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,target*524288)
+    actual = udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF)
+    if actual < baseline:
+        raise RuntimeError('unexpected receive cap')
+    print(role+'_RCVBUF',mode,baseline,actual,flush=True)
+
+
 def server(mode):
     bridge = relay['bridge']
     async def buffered(ws, udp):
-        baseline = udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF)
-        if mode == 'rx' and baseline < 2097152:
-            udp.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1048576)
-        print('RU_RCVBUF',baseline,udp.getsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF),flush=True)
+        capacity(udp,mode,'RU')
         await bridge(ws,udp)
     relay['server'].__globals__['bridge'] = buffered
     app = web.Application()
@@ -28,17 +39,18 @@ def server(mode):
     web.run_app(app,host='127.0.0.1',port=19451,access_log=None)
 
 
-async def client(trial,folder):
+async def client(mode,folder):
     context = ssl.create_default_context(cafile=str(folder/'cert'))
     async def once():
         async with ClientSession(timeout=ClientTimeout(total=10,sock_connect=5)) as session:
             async with session.ws_connect('wss://[fd12::2]:19450'+relay['PATH'],
                     ssl=context,heartbeat=20,compress=0,max_msg_size=65535) as ws:
                 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+                    capacity(udp,mode,'DE')
                     udp.bind(('127.0.0.1',51878))
                     udp.connect(('127.0.0.1',51877))
                     await relay['bridge'](ws,udp)
-    if trial:
+    if mode != 'stock':
         await reconnect(once)
     else:
         # Model the configured RestartSec=2 without process startup overhead.
@@ -117,7 +129,7 @@ if __name__ == '__main__':
     if cmd == 'server':
         server(mode)
     elif cmd == 'client':
-        a.run(client(mode!='stock',Path(directory)))
+        a.run(client(mode,Path(directory)))
     else:
         async def main():
             op = recover(mode) if cmd=='recover' else bench(mode,sys.argv[4],sys.argv[5])

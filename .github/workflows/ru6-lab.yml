@@ -2,7 +2,7 @@ name: Isolated WG over WSS
 on:
   push:
     branches: [rollout/lastos-single-de, lab/de-ru-stability]
-    paths: ['lab/ru6/**', 'core-routing/ru6-ws.py', '.github/workflows/ru6-lab.yml']
+    paths: ['lab/ru6/link.py', 'lab/ru6/linux.sh', 'lab/ru6/nginx.conf', 'core-routing/ru6-ws.py', '.github/workflows/ru6-lab.yml']
 permissions:
   contents: read
 jobs:

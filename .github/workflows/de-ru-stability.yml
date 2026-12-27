@@ -26,9 +26,7 @@ jobs:
           /usr/bin/python3 -c 'import aiohttp,platform; print("RUNTIME",platform.python_version(),aiohttp.__version__)'
           nginx -v
           wg --version
-      - run: sudo bash lab/ru6/linux.sh stability /usr/bin/python3 ${{ matrix.order }} recovery
-      - run: sudo bash lab/ru6/linux.sh stability /usr/bin/python3 ${{ matrix.order }} receiver
-      - run: sudo bash lab/ru6/linux.sh stability /usr/bin/python3 ${{ matrix.order }} buffers
+      - run: sudo bash lab/ru6/linux.sh stability /usr/bin/python3 ${{ matrix.order }} de-queue
       - name: Meter and QoS
         if: always()
         working-directory: qos

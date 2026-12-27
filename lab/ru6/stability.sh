@@ -11,6 +11,10 @@ if [[ ${4:-buffers} == receiver ]]; then
   modes=(base rx rx base)
   if [[ ${3:-abba} == baab ]]; then modes=(rx base base rx); fi
 fi
+if [[ ${4:-buffers} == de-queue ]]; then
+  modes=(base de2 de4 de8 de16 both)
+  if [[ ${3:-abba} == baab ]]; then modes=(both de16 de8 de4 de2 base); fi
+fi
 for mode in "${modes[@]}"; do
   cp nginx.conf "$dir/"
   if [[ $mode == wide ]]; then
