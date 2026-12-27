@@ -1,0 +1,27 @@
+name: LastVN DE RU production checks
+on:
+  push:
+    branches: [rollout/lastos-single-de]
+    paths: ['core-routing/link_*.py', 'lab/release/**', '.github/workflows/link-release.yml']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
+      - run: sudo /usr/bin/python3 -IB lab/release/test_release.py -v
+      - run: sudo env RUNNER_TEMP="$RUNNER_TEMP" bash lab/release/bridge.sh
+      - name: Meter and QoS
+        if: always()
+        working-directory: qos
+        run: /usr/bin/python3 -B -m unittest test_duplex_limits test_policy test_rates test_governor
