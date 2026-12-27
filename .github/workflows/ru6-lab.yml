@@ -1,7 +1,7 @@
 name: Isolated WG over WSS
 on:
   push:
-    branches: [rollout/lastos-single-de]
+    branches: [rollout/lastos-single-de, lab/de-ru-stability]
     paths: ['lab/ru6/**', 'core-routing/ru6-ws.py', '.github/workflows/ru6-lab.yml']
 permissions:
   contents: read
@@ -11,20 +11,20 @@ jobs:
       fail-fast: false
       matrix:
         order: [abba, baab]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
-        with:
-          python-version: '3.14.4'
       - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "OS $PRETTY_NAME kernel $(uname -r)"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx python3-venv
           for v in 3.13.3 3.14.5; do
-            python -m venv "$RUNNER_TEMP/relay-$v"
+            /usr/bin/python3 -m venv "$RUNNER_TEMP/relay-$v"
             "$RUNNER_TEMP/relay-$v/bin/python" -m pip install --only-binary=:all: "aiohttp==$v" multidict==6.9.1
             "$RUNNER_TEMP/relay-$v/bin/python" -m pip freeze | grep -vi '^aiohttp==' > "$RUNNER_TEMP/deps-$v"
           done
