@@ -19,13 +19,14 @@ bridge = scope['bridge']
 
 
 async def run(ws, udp):
-    if variant == 'b':
+    desired = {'b': 8, 'd': 2, 'q': 2}.get(variant)
+    if desired:
         # Use the per-socket override only inside disposable runner namespaces.
-        udp.setsockopt(socket.SOL_SOCKET, 33, 4 << 20)  # Linux SO_RCVBUFFORCE
+        udp.setsockopt(socket.SOL_SOCKET, 33, desired << 19)  # Linux SO_RCVBUFFORCE
     size = udp.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
     print('UDP_BUFFER', role, variant, size, flush=True)
-    if variant == 'b':
-        assert size == 8 << 20
+    if desired:
+        assert size == desired << 20
     await bridge(ws, udp)
 
 

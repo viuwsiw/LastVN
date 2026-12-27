@@ -1,12 +1,16 @@
 # Sourced in the disposable bridge fixture before it starts either relay.
 lab=../lab/wss
 export LC_ALL=C
+delay=20
 case $2 in
   abc) series="a b c c b a" ;;
   cba) series="c b a a b c" ;;
+  low20|low50) series="a d p q q p d a"; delay=${2#low} ;;
+  reverse20|reverse50) series="q p d a a d p q"; delay=${2#reverse} ;;
   *) exit 2 ;;
 esac
-R tc qdisc replace dev edge root netem delay 20ms limit 10000
+echo "RTT_MS $delay"
+R tc qdisc replace dev edge root netem delay "${delay}ms" limit 10000
 for ns in "$de" "$ru"; do
   ip -n "$ns" link set lv-ru6 mtu 16384
   ip netns exec "$ns" sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem
@@ -22,6 +26,15 @@ for mode in $series; do
   echo "MODE $mode"
   D ip tcp_metrics flush all
   R ip tcp_metrics flush all
+  for ns in "$de" "$ru"; do
+    if ip netns exec "$ns" tc qdisc show dev lv-ru6 | grep -q '^qdisc fq '; then
+      ip netns exec "$ns" tc qdisc del dev lv-ru6 root
+    fi
+    if [[ $mode == p || $mode == q ]]; then
+      ip netns exec "$ns" tc qdisc add dev lv-ru6 root fq
+    fi
+    ip netns exec "$ns" tc qdisc show dev lv-ru6
+  done
   if [[ $mode == c ]]; then
     relay=("$RUNNER_TEMP/relay")
     extra=()
@@ -41,6 +54,8 @@ for mode in $series; do
   D ss -Htin state established '( dport = :19450 )'
   R ss -Htin state established '( sport = :19450 )'
   R tc -s qdisc show dev edge
+  D tc -s qdisc show dev lv-ru6
+  R tc -s qdisc show dev lv-ru6
   kill "$client" "$server"
   wait "$client" || true
   wait "$server" || true
