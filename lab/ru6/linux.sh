@@ -40,6 +40,10 @@ D ip link set wg0 mtu 1280 up
 R ip link set wg0 mtu 1280 up
 R tc qdisc replace dev edge root netem delay 20ms
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab -addext 'subjectAltName=IP:fd12::2' -out "$dir/cert" -keyout "$dir/key" 2>/dev/null
+if [[ ${1:-} == stability ]]; then
+  source stability.sh
+  exit
+fi
 connect() {
   ip netns exec "$de" /usr/bin/python3 -B link.py de "$dir" &
   client=$!

@@ -1,0 +1,31 @@
+name: DE RU isolated stability
+on:
+  push:
+    branches: [lab/de-ru-stability]
+    paths: ['lab/ru6/**', 'lab/de_wss/**', '.github/workflows/de-ru-stability.yml']
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [abba, baab]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.14.4'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
+          python -m pip install --only-binary=:all: aiohttp==3.13.3 multidict==6.9.1
+      - run: sudo env PATH="$PATH" bash lab/ru6/linux.sh stability "$(which python)" ${{ matrix.order }}
+      - name: Meter and QoS
+        if: always()
+        working-directory: qos
+        run: /usr/bin/python3 -B -m unittest test_duplex_limits test_policy test_rates test_governor
