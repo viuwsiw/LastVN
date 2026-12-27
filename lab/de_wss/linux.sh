@@ -21,6 +21,10 @@ D() { ip netns exec "$de" "$@"; }
 C() { ip netns exec "$client" "$@"; }
 ip netns add "$client"
 ip netns add "$de"
+if [[ ${4:-} == bbr ]]; then
+  modprobe tcp_bbr || true
+  D sysctl -qw net.ipv4.tcp_congestion_control=bbr
+fi
 if [[ ${2:-} == downstream ]]; then
   ip netns add "$link"
   ip link add edge netns "$client" type veth peer name out netns "$link"
@@ -69,6 +73,7 @@ if [[ $kind == load || $kind == downstream ]]; then
         plain) D tc qdisc del dev edge root 2>/dev/null || true
                D tc qdisc show dev edge | grep 'qdisc noqueue' ;;
         fq_codel) D tc qdisc replace dev edge root handle 2: fq_codel ;;
+        fq) D tc qdisc replace dev edge root handle 5: fq ;;
         pace) D tc qdisc replace dev edge root handle 3: htb default 1
               D tc class add dev edge parent 3: classid 3:1 htb rate 76mbit ceil 76mbit burst 16k cburst 16k quantum 1500
               D tc qdisc replace dev edge parent 3:1 handle 4: fq_codel ;;
