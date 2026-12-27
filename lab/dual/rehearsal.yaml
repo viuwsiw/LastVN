@@ -1,0 +1,32 @@
+services:
+  pg:
+    image: ${PG_IMAGE:-lastvn-stage-pg:17}
+    environment:
+      POSTGRES_DB: lastvn_accounts
+      POSTGRES_PASSWORD: ${FRESH_PASSWORD:?}
+    networks: [private]
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lastvn_accounts"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  trial:
+    image: ${LAB_IMAGE:-lastvn-dual-lab:stage}
+    entrypoint: ["python", "-Bu", "/fixture/trial.py"]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [private]
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${FIXTURE:?}:/fixture:ro
+    environment:
+      PGPASSWORD: ${FRESH_PASSWORD:?}
+      REHEARSAL: isolated
+    depends_on:
+      pg: {condition: service_healthy}
+networks:
+  private: {internal: true}
