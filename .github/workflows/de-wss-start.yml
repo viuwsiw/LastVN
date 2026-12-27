@@ -1,4 +1,4 @@
-name: Lab DE WSS startup
+name: Lab DE WSS downloads
 on:
   push:
     branches: [lab/de-ru-stability]
@@ -12,7 +12,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        order: ['pfifo fq_codel fq pfifo fq fq_codel', 'fq_codel fq pfifo fq fq_codel pfifo']
+        include:
+          - test: downstream
+            order: 'plain fq_codel pace plain pace fq_codel'
+          - test: downstream
+            order: 'fq_codel pace plain pace fq_codel plain'
+          - test: load
+            order: 'pfifo fq_codel fq pfifo fq fq_codel'
+          - test: load
+            order: 'fq_codel fq pfifo fq fq_codel pfifo'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -26,4 +34,4 @@ jobs:
           /usr/bin/python3 -V
           nginx -v
           python3 -B -c 'import runpy, os, pathlib; runpy.run_path("core-routing/stable_core.py")["fetch"](pathlib.Path(os.environ["RUNNER_TEMP"]))'
-          sudo bash lab/de_wss/linux.sh "$RUNNER_TEMP/xray" load '${{ matrix.order }}'
+          sudo bash lab/de_wss/linux.sh "$RUNNER_TEMP/xray" '${{ matrix.test }}' '${{ matrix.order }}'
