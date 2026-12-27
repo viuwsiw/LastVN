@@ -18,7 +18,7 @@ PROFILES = [(1,19450,19449,'WebSocket 1 ⚡⚡'),(2,443,16201,'WebSocket 2 ⚡�
 
 
 def state():
-    return dict(log=dict(loglevel='warning'),inbounds=[],outbounds=[dict(tag='deny',protocol='blackhole')],
+    return dict(log=dict(loglevel='warning',access='none'),inbounds=[],outbounds=[dict(tag='deny',protocol='blackhole')],
                 routing=dict(rules=[]))
 
 
@@ -62,6 +62,8 @@ def config(work,delay):
             outbound = dict(tag=tag,protocol='vless',
                             settings=dict(address='10.77.0.2',port=port,id=uid,encryption='none'),
                             streamSettings=dict(network='ws',security='tls',tlsSettings=dict(serverName=WEB,
+                                disableSystemRoot=True,certificates=[dict(usage='verify',
+                                    certificate=(work/'cert').read_text().splitlines())],
                                 alpn=['http/1.1']),wsSettings=dict(host=WEB,path=path)))
             if early:
                 doc = early_data([dict(remarks='LastVN | 🇩🇪 '+label,outbounds=[outbound])])[0]
