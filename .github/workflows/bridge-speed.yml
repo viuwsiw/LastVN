@@ -1,0 +1,29 @@
+name: LastVN WG capacity
+on:
+  push:
+    branches: [lab/de-ru-stability]
+    paths: ['lab/capacity/**', '.github/workflows/bridge-speed.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        delay: [10, 25]
+        order: [forward, reverse]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r) CPUs $(nproc)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping nginx
+          /usr/bin/python3 -c 'import aiohttp,platform; print("RUNTIME",platform.python_version(),aiohttp.__version__)'
+          nginx -v
+      - run: sudo bash lab/capacity/run.sh ${{ matrix.delay }} ${{ matrix.order }}

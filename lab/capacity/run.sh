@@ -1,0 +1,104 @@
+#!/bin/bash
+# Reserved for disposable CI machines. No changes to host network settings.
+set -euo pipefail
+cd "$(dirname "$0")/../ru6"
+umask 077
+dir=$(mktemp -d)
+keys=$(mktemp -d /etc/wireguard/lv-lab.XXXXXXXX)
+de="lvde$$"
+ru="lvru$$"
+cleanup() {
+  set +e
+  for ns in "$de" "$ru"; do
+    ip netns pids "$ns" 2>/dev/null | xargs -r kill
+    ip netns del "$ns" 2>/dev/null
+  done
+  rm -f "$dir"/{cert,key,nginx.pid,nginx.conf} "$keys"/{de.key,ru.key,de.pub,ru.pub}
+  rmdir "$dir" "$keys"
+}
+trap cleanup EXIT
+D() { ip netns exec "$de" "$@"; }
+R() { ip netns exec "$ru" "$@"; }
+ip netns add "$de"
+ip netns add "$ru"
+ip link add edge netns "$de" type veth peer name edge netns "$ru"
+for ns in "$de" "$ru"; do
+  ip -n "$ns" link set lo up
+  ip -n "$ns" link set edge up
+  ip -n "$ns" link add wg0 type wireguard
+done
+echo WG_KEYS
+for role in de ru; do
+  wg genkey > "$keys/$role.key"
+  wg pubkey < "$keys/$role.key" > "$keys/$role.pub"
+done
+D ip -6 addr add fd12::1/64 dev edge nodad
+R ip -6 addr add fd12::2/64 dev edge nodad
+D ip -6 addr add fd13::1/64 dev wg0 nodad
+R ip -6 addr add fd13::2/64 dev wg0 nodad
+echo WG_CONFIG
+R wg set wg0 private-key "$keys/ru.key" listen-port 51877 peer "$(cat "$keys/de.pub")" allowed-ips fd13::1/128
+D wg set wg0 private-key "$keys/de.key" listen-port 51877 peer "$(cat "$keys/ru.pub")" allowed-ips fd13::2/128 endpoint 127.0.0.1:51878
+echo WG_CONFIG_OK
+D ip link set wg0 mtu 1280 up
+R ip link set wg0 mtu 1280 up
+modprobe tcp_bbr || true
+for ns in "$de" "$ru"; do
+  ip netns exec "$ns" tc qdisc add dev edge root netem delay "${1}ms" limit 20000
+  ip netns exec "$ns" sysctl -w net.ipv4.tcp_congestion_control=bbr
+  ip netns exec "$ns" /usr/bin/python3 -IB ../capacity/speed.py server &
+done
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab -addext 'subjectAltName=IP:fd12::2' -out "$dir/cert" -keyout "$dir/key" 2>/dev/null
+cp nginx.conf "$dir/"
+ip netns exec "$ru" nginx -p "$dir/" -c nginx.conf -g 'daemon off;' &
+nginx=$!
+sleep 0.6
+worker=$(pgrep -P "$nginx" -x nginx)
+modes=(plain wg w1280 w4096 w8192 w16384 w1280)
+if [[ $2 == reverse ]]; then modes=(w1280 w16384 w8192 w4096 w1280 wg plain); fi
+for mode in "${modes[@]}"; do
+  pids=()
+  dst=fd13::2
+  src=fd13::1
+  if [[ $mode == plain ]]; then
+    dst=fd12::2
+    src=fd12::1
+  else
+    mtu=1280
+    endpoint='[fd12::2]:51877'
+    if [[ $mode != wg ]]; then
+      mtu=${mode#w}
+      endpoint=127.0.0.1:51878
+      ip netns exec "$ru" /usr/bin/python3 -B stability.py server base "$dir" &
+      server=$!
+      sleep .3
+      ip netns exec "$de" /usr/bin/python3 -B stability.py client base "$dir" &
+      client=$!
+      pids=("$client" "$server" "$worker")
+      sleep .6
+    fi
+    D ip link set wg0 mtu "$mtu"
+    R ip link set wg0 mtu "$mtu"
+    D wg set wg0 peer "$(cat "$keys/ru.pub")" remove
+    R wg set wg0 peer "$(cat "$keys/de.pub")" remove
+    R wg set wg0 peer "$(cat "$keys/de.pub")" allowed-ips fd13::1/128
+    D wg set wg0 peer "$(cat "$keys/ru.pub")" allowed-ips fd13::2/128 endpoint "$endpoint"
+    D ping -6 -M do -s "$((mtu-48))" -c 1 -w 10 "$dst" >/dev/null
+  fi
+  D ping -6 -c 2 -i .1 -w 5 "$dst" | tail -2
+  for repeat in 1 2 3; do
+    D /usr/bin/python3 -IB ../capacity/speed.py "$dst" "$mode" short "${pids[@]}"
+  done
+  D /usr/bin/python3 -IB ../capacity/speed.py "$dst" "$mode" long "${pids[@]}"
+  R /usr/bin/python3 -IB ../capacity/speed.py "$src" "$mode" reverse "${pids[@]}"
+  if (( ${#pids[@]} )); then
+    D awk 'NR>1 {print "DE_SOCKET_DROPS",$2,$NF}' /proc/net/udp
+    R awk 'NR>1 {print "RU_SOCKET_DROPS",$2,$NF}' /proc/net/udp
+    kill "$client" "$server"
+    wait "$client" || true
+    wait "$server" || true
+  fi
+done
+D tc -s qdisc show dev edge
+R tc -s qdisc show dev edge
+echo CAPACITY_OK
