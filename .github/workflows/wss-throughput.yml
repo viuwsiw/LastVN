@@ -1,0 +1,37 @@
+name: WG WSS throughput lab
+on:
+  push:
+    branches: [lab/wss-throughput-26]
+    paths: ['lab/wss/**', 'lab/release/bridge.sh', '.github/workflows/wss-throughput.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [abc, cba]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r) cores $(nproc)"
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends wireguard-tools python3-aiohttp iproute2 iputils-ping iperf3 nginx openssl
+          /usr/bin/python3 -c 'import aiohttp,sys; print(sys.version, aiohttp.__version__)'
+          iperf3 --version
+          go version
+      - working-directory: lab/wss/native
+        run: |
+          go test -mod=readonly ./...
+          go build -mod=readonly -o "$RUNNER_TEMP/relay" .
+      - run: sudo env RUNNER_TEMP="$RUNNER_TEMP" bash lab/release/bridge.sh throughput ${{ matrix.order }}
+      - name: QoS regression
+        if: always()
+        working-directory: qos
+        run: /usr/bin/python3 -B -m unittest test_duplex_limits test_policy test_rates test_governor
