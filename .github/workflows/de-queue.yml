@@ -1,0 +1,22 @@
+name: DE queue rollout
+on:
+  push:
+    branches: [rollout/lastos-single-de]
+    paths: ['core-routing/de_queue.py','lab/de_queue/**','.github/workflows/de-queue.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME"
+          sudo unshare -n /usr/bin/python3 -IB lab/de_queue/check.py
+      - working-directory: qos
+        run: /usr/bin/python3 -B -m unittest test_duplex_limits test_policy test_rates test_governor
