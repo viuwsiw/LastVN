@@ -60,6 +60,7 @@ def pid():
 
 def start():
     m.run('systemd-run', '--unit='+p.UNIT, '--collect', '--service-type=exec',
+          '--setenv=RUNNER_TEMP='+os.environ['RUNNER_TEMP'],
           '-p', 'NetworkNamespacePath=/run/netns/'+ns, '-p', 'RuntimeMaxSec=200',
           '-p', 'Restart=always', '-p', 'RestartSec=2', '-p', 'TimeoutStopSec=10',
           sys.executable, '-IB', str(Path(__file__).resolve()), role, directory, 'relay', str(p.BRIDGE))
