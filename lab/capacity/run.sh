@@ -46,6 +46,13 @@ modprobe tcp_bbr || true
 for ns in "$de" "$ru"; do
   ip netns exec "$ns" tc qdisc add dev edge root netem delay "${1}ms" limit 20000
   ip netns exec "$ns" sysctl -w net.ipv4.tcp_congestion_control=bbr
+  if [[ ${3:-} == profile ]]; then
+    # Apply only the TCP parameters of lastvn.sh scoped to this namespace.
+    ip netns exec "$ns" sysctl -w net.ipv4.tcp_rmem="4096 1048576 67108864" \
+      net.ipv4.tcp_wmem="4096 1048576 67108864" net.ipv4.tcp_window_scaling=1 \
+      net.ipv4.tcp_mtu_probing=1 net.ipv4.tcp_slow_start_after_idle=0 \
+      net.ipv4.tcp_notsent_lowat=131072
+  fi
   ip netns exec "$ns" /usr/bin/python3 -IB ../capacity/speed.py server &
 done
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=lab -addext 'subjectAltName=IP:fd12::2' -out "$dir/cert" -keyout "$dir/key" 2>/dev/null
@@ -56,12 +63,16 @@ sleep 0.6
 worker=$(pgrep -P "$nginx" -x nginx)
 modes=(plain wg w1280 w4096 w8192 w16384 w1280)
 if [[ $2 == reverse ]]; then modes=(w1280 w16384 w8192 w4096 w1280 wg plain); fi
-if [[ ${3:-} == stress ]]; then
+if [[ ${3:-} == stress || ${3:-} == profile ]]; then
   # One echo responder on the synthetic origin. Keep the same channels
   # alive for the shared burst and the outer-WSS reset test.
   ip netns exec "$ru" /usr/bin/python3 -B link.py echo &
   modes=(w1280 w8192 w16384 w32768 b16384)
   if [[ $2 == reverse ]]; then modes=(b16384 w32768 w16384 w8192 w1280); fi
+  if [[ $3 == profile ]]; then
+    modes=(w1280 b1280 w8192 b8192 b16384 b32768)
+    if [[ $2 == reverse ]]; then modes=(b32768 b16384 b8192 w8192 b1280 w1280); fi
+  fi
 fi
 for mode in "${modes[@]}"; do
   pids=()
@@ -100,8 +111,12 @@ for mode in "${modes[@]}"; do
   done
   D /usr/bin/python3 -IB ../capacity/speed.py "$dst" "$mode" long "${pids[@]}"
   R /usr/bin/python3 -IB ../capacity/speed.py "$src" "$mode" reverse "${pids[@]}"
-  if [[ ${3:-} == stress ]]; then
+  if [[ ${3:-} == stress || ${3:-} == profile ]]; then
     for repeat in 1 2 3; do
+      if [[ $3 == profile && $repeat != 1 ]]; then
+        D /usr/bin/python3 -B stability.py bench "$mode" "$dir" "$server" "$worker"
+        continue
+      fi
       D /usr/bin/python3 -IB ../capacity/speed.py "$dst" "$mode" duplex_de "${pids[@]}" &
       up=$!
       R /usr/bin/python3 -IB ../capacity/speed.py "$src" "$mode" duplex_ru "${pids[@]}" &
