@@ -55,6 +55,9 @@ def tcp_delta(old, new, dt):
 
 def classes(rows):
     result = {}
+    accounts = {int(r['handle'][5:],16)-0x2000+16100:r.get('options',r)['rate']/125000
+                for r in rows if re.fullmatch(r'ab00:2[0-3][0-9a-f]{2}',r.get('handle',''))
+                and r.get('class',r.get('kind'))=='htb' and r.get('parent')=='ab00:1'}
     for row in rows:
         handle = row.get('handle', '')
         if row.get('class', row.get('kind')) != 'htb' or not handle.startswith('ab00:'):
@@ -66,6 +69,7 @@ def classes(rows):
         opts = row.get('options', row)
         stats = row.get('stats', row)
         result[16100 + port, down] = dict(
+            account=accounts.get(16100+port) if row.get('parent')==f'ab00:{0x2000+port:x}' else None,
             rate=opts['rate'] / 125000, ceil=opts['ceil'] / 125000,
             quantum=opts.get('quantum'), bytes=stats['bytes'],
             drops=stats.get('drops', 0), backlog=stats.get('backlog', 0))
@@ -81,7 +85,9 @@ def describe(cfg, limits, tree, selected):
     caps = {s['port']: s.get('mbps', 0) for s in limits.values() if not s.get('blocked')}
     expected = {(p, d) for p in caps for d in (0, 1)}
     rates = {row['rate'] for row in tree.values()}
-    mode = ('ABSENT' if not tree else 'DEMAND_1' if rates == {1}
+    parents = [r['account'] for r in tree.values() if r['account'] is not None]
+    mode = ('ABSENT' if not tree else 'SMART' if len(parents)==len(tree) else
+            'PARTIAL_SMART' if parents else 'DEMAND_1' if rates == {1}
             else 'CONFIGURED_CIR' if rates == {cfg['cir']} else 'OTHER_RATE')
     print('CONFIG pool/cir/pir', cfg['pool'], cfg['cir'], cfg['pir'], 'shared', cfg['shared'],
           'accounts', len(caps), 'capped', sum(v > 0 for v in caps.values()),
@@ -90,6 +96,8 @@ def describe(cfg, limits, tree, selected):
           'extra', len(tree.keys() - expected), 'rate', span(rates),
           'ceil', span(r['ceil'] for r in tree.values()),
           'quantum', span(r['quantum'] for r in tree.values()))
+    if parents:
+        print('Account target/rate_Mbps', cfg.get('target_mbps','NA'), span(parents))
     print('TCP wmem_max/rmem_max', *(Path('/proc/sys/net/ipv4/tcp_'+k).read_text().split()[-1]
                                      for k in ('wmem','rmem')), 'cc',
           Path('/proc/sys/net/ipv4/tcp_congestion_control').read_text().strip())
@@ -197,7 +205,8 @@ def watch(seconds, interval, selected):
     print('Mbps. WS1/2 = backend TX. TLS ports may be shared. Surviving TCP sockets only.')
     print('sec active HQup HQdown', 'selectedDown' if selected else 'maxDown',
           'drops peakQueueKiB', 'selectedCeil' if selected else 'minDownCeil',
-          'WS1 WS2 TLS1 TLS443 TLS19443 TLSreTx busiestCore% steal% meterCore% xrayCPU% nginxCPU%', flush=True)
+          'WS1 WS2 TLS1 TLS443 TLS19443 TLSreTx busiestCore% steal% meterCore% xrayCPU% nginxCPU%',
+          'accountRateMbps', flush=True)
     while old[0] - start < seconds:
         time.sleep(min(interval, start + seconds - old[0]))
         cur = snapshot()
@@ -217,7 +226,8 @@ def watch(seconds, interval, selected):
             if value is not None:
                 high[key] = max(high[key], value)
         print(round(cur[0] - start), display((*stats, *(ack[g] for g in PORTS.values()),
-              sum(v for k, v in retx.items() if k.startswith('TLS')), busy, steal, process, xray, nginx)), flush=True)
+              sum(v for k, v in retx.items() if k.startswith('TLS')), busy, steal, process, xray, nginx)),
+              span(r.get('account') for (p,d),r in cur[1].items() if d and (not selected or p==selected)), flush=True)
         old = cur
     print('PEAK core% meterCore% WS1 WS2 xrayCPU% nginxCPU%',
           display(high.get(k) for k in ('core','meter','WS1','WS2','xray','nginx')))

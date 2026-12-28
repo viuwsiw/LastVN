@@ -52,6 +52,41 @@ class Demand(unittest.TestCase):
                 self.assertIn('ceil 24000mbit',line)
 
 
+SMART = dict(BASE,scheduler='smart',target_mbps=2000,flow_limit=32,interval=1)
+
+
+class Smart(unittest.TestCase):
+    def test_account_budget(self):
+        cfg = hq.runtime(SMART, PORTS, LIMITS)
+        for size in range(33):
+            rates = hq.smart_rates(cfg,PORTS,set(PORTS[:size]))
+            self.assertLessEqual(sum(rates.values()),cfg['pool'])
+            self.assertTrue(all(2 <= x <= 2000 for x in rates.values()))
+            if 1 <= size <= 11:
+                self.assertEqual(rates[16100],2000)
+            if size:
+                self.assertEqual(len({rates[p] for p in PORTS[:size]}),1)
+        self.assertEqual(hq.smart_rates(cfg,PORTS[:12],set(PORTS[:12]))[16100],2000)
+        self.assertEqual(hq.smart_rates(cfg,PORTS,set(PORTS))[16100],750)
+        for change in [dict(shared=False),dict(target_mbps=True),dict(target_mbps=25000),
+                       dict(target_mbps=0),dict(priority_accounts=['test'])]:
+            self.assertRaises(ValueError,hq.runtime,SMART|change,PORTS,LIMITS)
+
+    def test_one_account_for_upload_and_download(self):
+        cfg = hq.runtime(SMART, PORTS, LIMITS)
+        row = {'ab00:100':360000000,'ab00:101':370000000,'ab00:102q':32}
+        with patch.object(hq,'htb') as tc:
+            hq.smart_tick(cfg,PORTS,{},row)
+            self.assertEqual(tc.call_count,2)
+            self.assertEqual(row['account_rates'][16100],2000)
+            idle = {'ab00:100':360000000,'ab00:101':370000000}
+            hq.smart_tick(cfg,PORTS,row,idle)
+            self.assertEqual(set(idle['account_rates'].values()),{2})
+            self.assertEqual(tc.call_count,4)
+            hq.smart_tick(cfg,PORTS,idle,{})
+            self.assertEqual(tc.call_count,4)
+
+
 def kernel():
     assert [r['ifname'] for r in json.loads(sp.check_output(['ip','-j','link']))] == ['lo']
     sp.run(['ip','link','set','lo','up'],check=True)
@@ -72,6 +107,18 @@ def kernel():
         hq.STATE = Path(folder)
         old = None
         try:
+            cfg = hq.runtime(SMART,PORTS,LIMITS)
+            old = hq.update(None,cfg,PORTS)
+            for n in (1,12,16,32,8,0):
+                row = {f'ab00:{hq.leaf(p,1):x}':1 for p in PORTS[:n]}
+                hq.smart_tick(cfg,PORTS,dict(account_rates=prev) if n!=1 else {},row)
+                prev = row['account_rates']
+                data = audit.classes(json.loads(hq.tc('-s -d -j class show dev lo')))
+                assert len(data)==64 and all(r['account']==prev[p] for (p,d),r in data.items())
+                print('SMART_KERNEL_OK', n)
+            hq.update(old,cfg,[])
+            hq.clear()
+            old = None
             for n in (1,8,16,32,8,1):
                 ports = PORTS[:n]
                 depth = 32 if n>=16 else 8
