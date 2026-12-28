@@ -1,0 +1,30 @@
+name: LastVN Smart QoS release
+on:
+  push:
+    branches: [rollout/smart-qos-v1]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          cd qos
+          /usr/bin/python3 -B -m unittest test_relay test_load_audit test_demand test_policy test_duplex_limits test_usage_async test_governor test_rates test_upload
+      - run: cd qos && sudo unshare -n /usr/bin/python3 -B test_demand.py kernel
+        if: always()
+      - run: cd database/vpn && /usr/bin/python3 -B -m unittest test_compat test_fast test_rollout
+        if: always()
+      - run: cd portal && /usr/bin/python3 -B -m unittest test_manager
+        if: always()
+      - run: /usr/bin/python3 -IB lab/qos26/test_release.py
+        if: always()
+      - run: sudo unshare -n /usr/bin/python3 -IB lab/qos26/test_release.py kernel
+        if: always()
