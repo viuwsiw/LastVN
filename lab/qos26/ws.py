@@ -2,7 +2,7 @@
 
 Compare raw TCP, WS1, WS2 with Meter, and the same WS2 with the actual
 HTB/FQ tree. Sixteen provisioned accounts, only one drawing traffic. The
-target is iperf3 inside DE. No public destination, PostgreSQL, HAProxy,
+target is a synthetic sender inside DE. No public destination, PostgreSQL, HAProxy,
 DNS, geographical split or inter-node link enters these measurements.
 """
 import asyncio
@@ -17,6 +17,8 @@ import re
 import runpy
 import select
 import signal
+import socket
+import socketserver
 import sqlite3
 import ssl
 import subprocess as sp
@@ -29,7 +31,7 @@ ROOT = SELF.parents[2]
 sys.path.insert(0, str(ROOT/'qos'))
 import hq
 
-mode, folder, de, cli, router = sys.argv[1:]
+mode, folder, de, cli, router = sys.argv[1:6]
 work = Path(folder)
 assert os.geteuid() == 0 and os.environ.get('RUNNER_TEMP') and work.is_dir()
 assert all(re.fullmatch(r'lvws[dcr]\d+', name) for name in (de, cli, router))
@@ -55,14 +57,61 @@ def run(ns, *argv):
     return sp.check_output(cmd(ns, *argv), timeout=10, text=True).strip()
 
 
-def helper(action):
-    return cmd(de, '/usr/bin/python3', '-IBu', str(SELF), action, *sys.argv[2:])
+def helper(action, *extra):
+    return cmd(cli if action.startswith('read') else de, '/usr/bin/python3', '-IBu',
+               str(SELF), action, folder, de, cli, router, *extra)
 
 
-async def meter():
+def drop_privileges():
     os.setgroups([])
     os.setgid(USER.pw_gid)
     os.setuid(USER.pw_uid)
+
+
+class Send(socketserver.BaseRequestHandler):
+    payload = b'Z' * 262144
+
+    def handle(self):
+        self.request.settimeout(8)
+        try:
+            if self.request.recv(1) != b'G':
+                return
+            while True:
+                self.request.sendall(self.payload)
+        except OSError:
+            return
+
+
+def receive():
+    # Initiate the tunnel explicitly, require a valid reply on every stream,
+    # warm up for one second, then count bytes at the client for four seconds.
+    host, port, streams = sys.argv[6:]
+    with contextlib.ExitStack() as stack:
+        peers = [stack.enter_context(socket.create_connection((host, int(port)), timeout=5))
+                 for _ in range(int(streams))]
+        for s in peers:
+            s.sendall(b'G')
+        for s in peers:
+            assert s.recv(1) == b'Z', 'missing bulk reply'
+        totals = dict.fromkeys(peers, 0)
+        buf = bytearray(262144)
+        start = time.monotonic() + 1
+        while time.monotonic() < start + 4:
+            ready, _, _ = select.select(peers, [], [], 2)
+            assert ready, 'bulk stalled'
+            for s in ready:
+                n = s.recv_into(buf)
+                assert n, 'early EOF'
+                if time.monotonic() >= start:
+                    totals[s] += n
+        elapsed = time.monotonic()-start
+        assert min(totals.values()) > 0
+        total = sum(totals.values())
+        print(json.dumps(dict(bytes=total, seconds=elapsed, bits_per_second=total*8/elapsed)))
+
+
+async def meter():
+    drop_privileges()
     db = sqlite3.connect(':memory:')
     db.execute('CREATE TABLE usage(nick TEXT PRIMARY KEY, bytes INTEGER NOT NULL)')
     db.execute(LASTOS['UPLOAD_SCHEMA'])
@@ -104,7 +153,7 @@ def configs():
     client = dict(log=log, inbounds=[], outbounds=[], routing=dict(rules=[]))
     for tag, port, public, path in [('one', 5202, 19450, '/one'), ('two', 5203, 19443, '/two')]:
         client['inbounds'].append(dict(tag=tag, listen=LOCAL, port=port,
-            protocol='dokodemo-door', settings=dict(address=LOCAL, port=5201, network='tcp')))
+            protocol='dokodemo-door', settings=dict(address=A, port=5201, network='tcp')))
         client['outbounds'].append(dict(tag=tag, protocol='vless', settings=dict(
             address=A, port=public, id=clients[0]['id'], encryption='none'),
             streamSettings=dict(network='ws', security='tls', wsSettings=dict(host=HOST, path=path),
@@ -161,12 +210,13 @@ def services():
             proc.stdin.write(config)
             proc.stdin.close()
     try:
-        launch('iperf', cmd(de, 'iperf3', '-4', '-s', unprivileged=True), stdout=sp.DEVNULL)
+        launch('source', helper('send'))
+        launch('iperf', cmd(de, 'iperf3', '-4', '-s', '-p', '5210', unprivileged=True), stdout=sp.DEVNULL)
         launch('meter', helper('meter'), stdout=sp.PIPE)
         for tag, cfg in configs().items():
             ns = cli if tag == 'client' else de
             launch(tag, cmd(ns, str(work/'xray'), 'run', '-c', 'stdin:', unprivileged=True),
-                   cfg, stdout=sp.DEVNULL)
+                   cfg)
         nginx_dir = work/'nginx'
         nginx_dir.mkdir(mode=0o700)
         os.chown(nginx_dir, USER.pw_uid, USER.pw_gid)
@@ -182,7 +232,7 @@ def services():
             dests = run(de, 'ss', '-Hln4t')
             srcs = run(cli, 'ss', '-Hln4t')
             if (all(':'+str(port)+' ' in dests for port in
-                    (19443, 19450, 19449, 16201, 16115, 16099, 5201))
+                    (19443, 19450, 19449, 16201, 16115, 16099, 5201, 5210))
                     and all(':'+str(port)+' ' in srcs for port in (5202, 5203))):
                 break
             time.sleep(.05)
@@ -227,9 +277,9 @@ def downbytes():
 
 
 def measured(procs, kind, streams, link, mode, wmax):
-    port = {'raw': 5201, 'ws1': 5202, 'ws2': 5203, 'ws2hq': 5203}[kind]
-    target = A if kind == 'raw' else LOCAL
-    public = {5201: 5201, 5202: 19450, 5203: 19443}[port]
+    port = {'iperf': 5210, 'raw': 5201, 'ws1': 5202, 'ws2': 5203, 'ws2hq': 5203}[kind]
+    target = A if kind in ('raw', 'iperf') else LOCAL
+    public = {5201: 5201, 5210: 5210, 5202: 19450, 5203: 19443}[port]
     for ns in (cli, de):
         run(ns, 'ip', 'tcp_metrics', 'flush', 'all')
     baseline = accounted(procs['meter'])
@@ -240,8 +290,10 @@ def measured(procs, kind, streams, link, mode, wmax):
     ping = sp.Popen(cmd(cli, 'ping', '-i', '.05', '-n', A), stdout=sp.PIPE, text=True)
     stats = []
     try:
-        with sp.Popen(cmd(cli, 'iperf3', '-c', target, '-p', str(port), '-P', str(streams),
-                          '-R', '-O', '1', '-t', '4', '-J'), stdout=sp.PIPE, text=True) as test:
+        args = (cmd(cli, 'iperf3', '-c', target, '-p', str(port), '-P', str(streams),
+                    '-R', '-O', '1', '-t', '4', '-J') if kind == 'iperf'
+                else helper('read', target, str(port), str(streams)))
+        with sp.Popen(args, stdout=sp.PIPE, text=True) as test:
             try:
                 for _ in range(4):
                     time.sleep(1)
@@ -261,10 +313,12 @@ def measured(procs, kind, streams, link, mode, wmax):
         out = ping.communicate(timeout=4)[0]
     elapsed = time.monotonic()-start
     spent = {k: round((t-old[k])*100/elapsed, 1) for k, t in cpu(procs).items()}
+    if not raw:
+        raise RuntimeError(f'{kind} client exit {test.returncode}')
     report = json.loads(raw)
     if test.returncode or 'error' in report:
         raise RuntimeError(report.get('error', test.returncode))
-    end = report['end']['sum_received']
+    end = report['end']['sum_received'] if kind == 'iperf' else report
     rtt = sorted(map(float, re.findall(r'time[=<]([\d.]+) ms', out)))
     counted = accounted(procs['meter'])-baseline
     assert (counted >= end['bytes'] if port == 5203 else counted == 0), (kind, counted)
@@ -305,7 +359,9 @@ def probe():
                 rx = rmem[2] if name == 'stock' else str(max(32 << 20, int(rmem[2])))
                 run(cli, 'sysctl', '-qw', 'net.ipv4.tcp_rmem='+' '.join([*rmem[:2], rx]))
                 run(de, 'sysctl', '-qw', 'net.ipv4.tcp_wmem='+' '.join([*wmem[:2], str(mx)]))
-                for kind in ('raw', 'ws1', 'ws2', 'ws2hq'):
+                for kind in ('raw', 'ws1', 'ws2', 'ws2hq', 'iperf'):
+                    if kind == 'iperf' and name != 'stock':
+                        continue
                     if kind == 'ws2hq':
                         sp.run(helper('enable'), check=True)
                     try:
@@ -319,9 +375,17 @@ def probe():
 
 if mode == 'probe':
     probe()
+elif mode == 'read':
+    assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+cli).st_ino
+    drop_privileges()
+    receive()
 else:
     assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+de).st_ino
-    if mode == 'meter':
+    if mode == 'send':
+        drop_privileges()
+        with socketserver.ThreadingTCPServer(('0.0.0.0', 5201), Send) as server:
+            server.serve_forever()
+    elif mode == 'meter':
         asyncio.run(meter())
     else:
         assert mode in ('enable', 'disable')
