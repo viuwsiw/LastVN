@@ -438,8 +438,8 @@ class UsageWriter:
 class RelayReader(asyncio.StreamReader):
     """Deliver a free, ordered read directly when the consumer is waiting.
 
-    All operations run on the meter's event loop. Data that would queue or
-    require pacing or a quota always goes through the normal stream path.
+    All operations run on the meter's event loop. A write that would queue,
+    exhaust a quota or need a timer goes through the ordinary stream path.
     """
     ready = False
     peer = None
@@ -454,9 +454,9 @@ class RelayReader(asyncio.StreamReader):
     def feed_data(self, data):
         if self.ready and self.peer and self.exception() is None:
             meter, writer, progress, owner = self.peer
-            if (not meter.blocked and not meter.rate and not meter.quota
-                    and not owner.cancelling() and not writer.is_closing()
-                    and writer.transport.get_write_buffer_size() == 0):
+            if (not meter.blocked and not owner.cancelling() and not writer.is_closing()
+                    and writer.transport.get_write_buffer_size() == 0
+                    and meter.immediate(len(data), progress is not None)):
                 try:
                     writer.write(data)
                 except Exception as exc:
@@ -523,6 +523,24 @@ class Meter:
     def exhausted(self):
         return bool(self.quota and self.used + self.uploaded >= self.quota)
 
+    def immediate(self, size, up):
+        # Called synchronously just before write and debit on the same loop.
+        # The last quota byte must go through cutoff and durable accounting.
+        if self.quota and self.used + self.uploaded + size >= self.quota:
+            return False
+        if not self.rate:
+            return True
+        # Reuse elapsed pacing time, bounded by the existing 2 ms slice.
+        # Multi-connection rate limiting stays serialized on the direction lock.
+        if len(self.connections) != 1 or self.locks[up].locked():
+            return False
+        now = asyncio.get_running_loop().time()
+        deadline = max(self.next_send[up],now-.002) + size/self.rate
+        if deadline > now:
+            return False
+        self.next_send[up] = deadline
+        return True
+
     def cutoff(self, owner=None):
         for task in self.connections:
             if task is not owner:
@@ -584,8 +602,7 @@ class Meter:
                         break
                     now = clock()
                     start = self.next_send[up]
-                    if start < now - .002:
-                        start = now
+                    start = max(start, now - .002) if start else now
                     deadline = start + len(chunk) / self.rate
                     if deadline > now:
                         changed = self.policy_changed
