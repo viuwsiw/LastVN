@@ -1,0 +1,1 @@
+{"link":25000,"reserve":1000,"pool":24000,"cir":1,"pir":24000,"shared":true,"interval":1,"scheduler":"smart","target_mbps":2000,"flow_limit":32}
