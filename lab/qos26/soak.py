@@ -13,7 +13,8 @@ sys.path[:0] = [str(ROOT/'qos'), str(Path(__file__).resolve().parent)]
 import hq
 import meter
 
-DURATION = 900
+SMART = os.environ.get('SMART') == '1'
+DURATION = 300 if SMART else 900
 
 
 def observe_process(pid):
@@ -33,8 +34,9 @@ def observe_process(pid):
         ticks += 1
         if ticks % 15:
             return
-        rtts = sorted(samples[offset:])
-        offset = len(samples)
+        end = len(samples)
+        rtts = sorted(samples[offset:end])
+        offset = end
         assert rtts, 'no responses'
         rss = int((proc/'status').read_text().split('VmRSS:')[1].split()[0])
         means = [round(sum(v)/len(v),2) for v in zip(*seconds)]
@@ -59,8 +61,14 @@ def main():
         cfg = json.loads((ROOT/'qos/policy.json').read_text())
         ports = list(range(16100,16116))
         cfg = hq.runtime(dict(cfg, scheduler='demand',flow_limit=32),ports,{})
+        if SMART:
+            import crowd
+            cfg = crowd.policy(hq,ports)
+        ticker = None
         try:
             hq.update(None, cfg, ports)
+            if SMART:
+                ticker = sp.Popen([sys.executable,'-IB',__file__,'tick'])
             with meter.worker(meter.forward,listener.getsockname()[1]) as pipe:
                 assert pipe.recv() == ports
                 states = []
@@ -70,6 +78,8 @@ def main():
                     row = meter.trial(listener,ports,pipe,'relay_mixed',count,1,'down',observe)
                     if count==16:
                         assert row['user_mbps'][13] < 2010
+                    if ticker:
+                        assert ticker.poll() is None
                     state = meter.rpc(pipe,'state')
                     print('SOAK_STATE',json.dumps(state),flush=True)
                     assert not state['open']
@@ -77,10 +87,19 @@ def main():
                 assert states[0]['fds']==states[-1]['fds']
                 pipe.send('stop')
         finally:
+            if ticker:
+                ticker.terminate()
+                ticker.wait(timeout=5)
             hq.clear()
             assert hq.roots()[0]['kind']=='noqueue'
     print('SOAK_ACCOUNTING_OK')
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['tick']:
+        import crowd
+        assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
+        assert [x['ifname'] for x in json.loads(sp.check_output(['ip','-j','link']))] == ['lo']
+        crowd.run_ticks(hq)
+    else:
+        main()

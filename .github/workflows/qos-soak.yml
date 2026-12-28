@@ -1,4 +1,4 @@
-name: LastVN mixed policy 15 minute soak
+name: LastVN continuous mixed policy
 on:
   push:
     branches: [lab/qos-load-26]
@@ -7,6 +7,10 @@ permissions:
   contents: read
 jobs:
   mixed:
+    strategy:
+      fail-fast: false
+      matrix:
+        smart: [1]
     runs-on: ubuntu-26.04
     timeout-minutes: 21
     steps:
@@ -17,4 +21,4 @@ jobs:
           source /etc/os-release
           test "$ID:$VERSION_ID" = ubuntu:26.04
           echo "$PRETTY_NAME kernel $(uname -r)"
-          sudo unshare -n /usr/bin/python3 -IB lab/qos26/soak.py --paired
+          sudo env SMART=${{ matrix.smart }} unshare -n /usr/bin/python3 -IB lab/qos26/soak.py --paired
