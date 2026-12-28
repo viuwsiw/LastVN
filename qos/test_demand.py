@@ -4,6 +4,7 @@ import subprocess as sp
 import sys
 import tempfile
 import unittest
+import socket
 from unittest.mock import patch
 
 import hq
@@ -54,6 +55,15 @@ class Demand(unittest.TestCase):
 def kernel():
     assert [r['ifname'] for r in json.loads(sp.check_output(['ip','-j','link']))] == ['lo']
     sp.run(['ip','link','set','lo','up'],check=True)
+    with socket.create_server(('127.0.0.1',19449)) as srv:
+        with socket.create_connection(srv.getsockname(), timeout=2) as client, srv.accept()[0] as peer:
+            a = audit.tcp_snapshot()
+            peer.sendall(b'x'*512)
+            assert client.recv(512, socket.MSG_WAITALL) == b'x'*512
+            b = audit.tcp_snapshot()
+            assert audit.tcp_delta(a,b,1)[0]['WS1'] > 0, 'SS_COUNTER_MISSING'
+            print('SS_OK')
+    audit.workers()
     with tempfile.TemporaryDirectory() as folder:
         hq.STATE = Path(folder)
         old = None

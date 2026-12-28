@@ -70,8 +70,8 @@ class Audit(unittest.TestCase):
         self.assertEqual(audit.cpu_delta({}, {}), (None, None))
 
     def test_no_identifiers_in_summary(self):
-        a = (0, classes(), tcp(0), {}, (('pid','start'), 0))
-        b = (1, classes(total=75001000), tcp(75000000), {}, (('pid','start'), 0.9))
+        a = (0, classes(), tcp(0), {}, (('pid','start'), 0), {})
+        b = (1, classes(total=75001000), tcp(75000000), {}, (('pid','start'), 0.9), {})
         with patch.object(Path, 'is_file', return_value=True), patch.object(
             Path, 'read_bytes', side_effect=[json.dumps(self.cfg), json.dumps(self.limits)]), patch.object(
             audit, 'snapshot', side_effect=[a, b]), patch.object(audit.time, 'sleep'), contextlib.redirect_stdout(StringIO()) as out:
@@ -82,6 +82,13 @@ class Audit(unittest.TestCase):
         self.assertIn('NA 90.0 600.0 600.0', log)
         for secret in ('16100', 'private', '::1', 'sk:', '44333', 'pid'):
             self.assertNotIn(secret, log)
+
+    def test_worker_cpu_restarts(self):
+        old = {(b'xray',1,10):2,(b'xray',2,2):1,(b'nginx',3,2):1}
+        new = {(b'xray',1,10):4,(b'xray',2,2):2,(b'nginx',3,3):3}
+        self.assertEqual(audit.worker_delta(old,new,2),(150,None))
+        with patch.object(audit, 'command', side_effect=FileNotFoundError):
+            self.assertIsNone(audit.meter())
 
 
 if __name__ == '__main__':

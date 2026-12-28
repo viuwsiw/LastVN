@@ -136,18 +136,48 @@ def cpu_delta(old, new):
 
 
 def meter():
-    pid = int(command('systemctl', 'show', '-p', 'MainPID', '--value', 'lastos-limits'))
-    if pid > 1:
-        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
-        return (pid, fields[19]), (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+    try:
+        pid = int(command('systemctl', 'show', '-p', 'MainPID', '--value', 'lastos-limits'))
+        if pid > 1:
+            fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            return (pid, fields[19]), (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None  # restart between systemctl and /proc
+
+
+def workers():
+    # Read stat only. Never read a worker's environment or command line.
+    result = {}
+    hz = os.sysconf('SC_CLK_TCK')
+    for path in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            raw = path.read_bytes()
+            name, details = raw.split(b'(', 1)[1].rsplit(b')', 1)
+            if name not in (b'xray', b'nginx'):
+                continue
+            f = details.split()
+            result[name, path.parent.name, f[19]] = (int(f[11]) + int(f[12])) / hz
+        except (OSError, ValueError, IndexError):
+            continue
+    return result
+
+
+def worker_delta(old, new, dt):
+    seen = Counter()
+    for key in old.keys() & new.keys():
+        seen[key[0]] += 100 * max(0, new[key]-old[key]) / dt
+    return seen.get(b'xray'), seen.get(b'nginx')
+
+
+def tcp_snapshot():
+    mask = '( ' + ' or '.join(f'sport = :{p}' for p in PORTS) + ' )'
+    return sockets(command('ss', '-HntieO', mask))
 
 
 def snapshot():
     tree = classes(json.loads(command('tc', '-s', '-d', '-j', 'class', 'show', 'dev', 'lo')))
     stamp = time.monotonic()
-    mask = '( ' + ' or '.join(f'sport = :{p}' for p in PORTS) + ' )'
-    tcp = sockets(command('ss', '-HntieO', mask))
-    return stamp, tree, tcp, cpu(), meter()
+    return stamp, tree, tcp_snapshot(), cpu(), meter(), workers()
 
 
 def display(values):
@@ -167,7 +197,7 @@ def watch(seconds, interval, selected):
     print('Mbps. WS1/2 = backend TX. TLS ports may be shared. Surviving TCP sockets only.')
     print('sec active HQup HQdown', 'selectedDown' if selected else 'maxDown',
           'drops peakQueueKiB', 'selectedCeil' if selected else 'minDownCeil',
-          'WS1 WS2 TLS1 TLS443 TLS19443 TLSreTx busiestCore% steal% meterCore%', flush=True)
+          'WS1 WS2 TLS1 TLS443 TLS19443 TLSreTx busiestCore% steal% meterCore% xrayCPU% nginxCPU%', flush=True)
     while old[0] - start < seconds:
         time.sleep(min(interval, start + seconds - old[0]))
         cur = snapshot()
@@ -181,13 +211,16 @@ def watch(seconds, interval, selected):
             process = 100 * (cur[4][1] - old[4][1]) / dt
         stats = tc_delta(old[1], cur[1], dt, selected)
         busy, steal = cpu_delta(old[3], cur[3])
-        for key, value in [('core', busy), ('meter', process), ('WS1', ack['WS1']), ('WS2', ack['WS2'])]:
+        xray, nginx = worker_delta(old[5],cur[5],dt)
+        for key, value in [('core', busy), ('meter', process), ('WS1', ack['WS1']), ('WS2', ack['WS2']),
+                           ('xray',xray), ('nginx',nginx)]:
             if value is not None:
                 high[key] = max(high[key], value)
         print(round(cur[0] - start), display((*stats, *(ack[g] for g in PORTS.values()),
-              sum(v for k, v in retx.items() if k.startswith('TLS')), busy, steal, process)), flush=True)
+              sum(v for k, v in retx.items() if k.startswith('TLS')), busy, steal, process, xray, nginx)), flush=True)
         old = cur
-    print('PEAK core% meterCore% WS1 WS2', display(high.get(k) for k in ('core','meter','WS1','WS2')))
+    print('PEAK core% meterCore% WS1 WS2 xrayCPU% nginxCPU%',
+          display(high.get(k) for k in ('core','meter','WS1','WS2','xray','nginx')))
     for group, values in sorted(peak.items()):
         print(group, 'peakSingleMbps rttMs cwndMbps sndWndMbps (0=unknown)', display(values))
     print('END_LOAD_AUDIT')
