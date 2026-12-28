@@ -152,6 +152,8 @@ def queues(enable):
         ports = [v['port'] for v in LIMITS.values()]
         if CROWD and os.environ.get('RELAY') == '1':
             cfg = hq.runtime(dict(cfg,scheduler='demand',flow_limit=32),ports,LIMITS)
+        if CROWD and crowd.SMART:
+            cfg = crowd.policy(hq,ports)
         hq.update(None, cfg, ports)
         assert hq.owned()
     else:
@@ -433,7 +435,10 @@ def probe():
     print('WS_PROBE_OK')
 
 
-if CROWD and mode == 'probe':
+if CROWD and mode == 'tick':
+    assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+de).st_ino
+    crowd.run_ticks(hq)
+elif CROWD and mode == 'probe':
     crowd.run_all(sys.modules[__name__])
 elif CROWD and mode == 'read':
     assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+cli).st_ino

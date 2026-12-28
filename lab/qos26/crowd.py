@@ -16,9 +16,44 @@ import time
 REQUESTS = {b'L':10,b'M':250,b'G':1000,b'H':2000}
 DURATION = 10
 EARLY = os.environ.get('EARLY') == '1'
+SMART = os.environ.get('SMART') == '1'
+
+
+def policy(hq,ports):
+    base = json.loads(hq.Path(hq.__file__).with_name('policy.json').read_text())
+    return hq.runtime(dict(base,scheduler='smart',target_mbps=2000,flow_limit=32,interval=1),ports,{})
+
+
+def run_ticks(hq):
+    ports = list(range(16100,16116))
+    cfg = policy(hq,ports)
+    prev = {}
+    while True:
+        rows = json.loads(hq.tc('-s -j class show dev lo'))
+        data = {r['handle']:r.get('stats',r)['bytes'] for r in rows
+                if r.get('kind',r.get('class'))=='htb'}
+        assert all('ab00:%x'%hq.account(p) in data for p in ports)
+        hq.smart_tick(cfg,ports,prev,data)
+        prev = data
+        time.sleep(1)
+
+
+def request(sock,kind):
+    if SMART:
+        sock.sendall(b'GET /'+kind+b' HTTP/1.1\r\nHost: ws.invalid\r\nConnection: close\r\n\r\n')
+    else:
+        sock.sendall(kind)
 
 
 def transmit(sock, kind, payload):
+    if SMART:
+        data = kind
+        while b'\r\n\r\n' not in data:
+            block = sock.recv(256)
+            if not block or len(data)>512:
+                return
+            data += block
+        kind = data[5:6]
     if kind == b'P':
         sock.sendall(b'Z')
         return
@@ -41,7 +76,7 @@ def probe(port, end, samples, errors):
         at = time.monotonic()
         try:
             with socket.create_connection(('127.0.0.1',port),timeout=2) as client:
-                client.sendall(b'P')
+                request(client,b'P')
                 if client.recv(1) != b'Z':
                     raise OSError('incomplete probe')
                 samples.append((time.monotonic()-at)*1000)
@@ -50,13 +85,13 @@ def probe(port, end, samples, errors):
         time.sleep(.075)
 
 
-def read(port, users, request):
-    kind = next(k for k,v in REQUESTS.items() if v==request)
+def read(port, users, background):
+    kind = next(k for k,v in REQUESTS.items() if v==background)
     with contextlib.ExitStack() as stack:
         peers = [stack.enter_context(socket.create_connection(('127.0.0.1',port+i),timeout=5))
                  for i in range(users)]
         for i,s in enumerate(peers):
-            s.sendall(kind if i else b'G')
+            request(s,kind if i else (b'H' if SMART else b'G'))
         for s in peers:
             assert s.recv(1) == b'Z'
         totals = dict.fromkeys(peers,0)
@@ -96,7 +131,7 @@ def read(port, users, request):
                          ed_p95=round(early[math.ceil(.95*len(early))-1],1) if early else None,
                          ed_median=round(early[len(early)//2],1) if early else None,
                          median=round(samples[len(samples)//2],1))
-        print(json.dumps(dict(users=users,background=request if users>1 else 0,
+        print(json.dumps(dict(users=users,background=background if users>1 else 0,
             mbps=round(sum(rates),2), user_mbps=rates, primary=rates[0],
             primary_sec=[round(x*8e-6,1) for x in seconds], errors=len(errors),
             p95_ms=round(samples[math.ceil(.95*len(samples))-1],1),samples=len(samples),**extra)))
@@ -118,14 +153,22 @@ def run_all(ws):
         ws.run(ws.router,'tc','qdisc','add','dev',dev,'root','netem',
                'limit','12000','delay','25ms','rate','25000mbit')
     cases = [(1,1000),(16,10),(16,250),(4,1000),(8,1000),(16,1000),(16,2000),(1,1000)]
+    if SMART:
+        cases = [(1,2000),(16,10),(2,2000),(4,2000),(8,2000),(12,2000),
+                 (13,2000),(16,2000),(16,250),(1,2000)]
     for profile,port in [('ws2_old',5400),('ws2_new',5400),('ws1',5300)]:
+        if SMART and profile!='ws2_new':
+            continue
         if EARLY and profile=='ws2_old':
             continue
         os.environ['RELAY'] = '1' if profile=='ws2_new' else '0'
         with ws.services() as procs:
+            ticker = None
             if port==5400:
                 sp.run(ws.helper('enable'),check=True)
             try:
+                if SMART:
+                    ticker = sp.Popen(ws.helper('tick'))
                 for count, rate in cases:
                     time.sleep(.6)
                     for ns in (ws.de,ws.cli):
@@ -150,7 +193,12 @@ def run_all(ws):
                                                    meter_bytes=billed)),flush=True)
                     if EARLY:
                         assert result['ed_samples'] and not result['ed_errors']
+                    if ticker:
+                        assert ticker.poll() is None
             finally:
+                if ticker:
+                    ticker.terminate()
+                    ticker.wait(timeout=5)
                 if port==5400:
                     sp.run(ws.helper('disable'),check=True)
     print('CROWD_OK')
