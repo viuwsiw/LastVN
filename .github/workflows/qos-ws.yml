@@ -2,7 +2,7 @@ name: LastVN DE WebSocket path
 on:
   push:
     branches: [lab/qos-load-26]
-    paths: ['lab/qos26/ws*','.github/workflows/qos-ws.yml']
+    paths: ['.github/workflows/qos-ws.yml']
 permissions:
   contents: read
 jobs:

@@ -45,6 +45,7 @@ LIMITS = {f'lab{i}': dict(port=16100+i, mbps=0, quota=0) for i in range(16)}
 LASTOS = runpy.run_path(str(ROOT/'lastos-limits.py'))
 HZ = os.sysconf('SC_CLK_TCK')
 LONG = os.environ.get('LONG') == '1'
+PACING = os.environ.get('PACING') == '1'
 SECONDS = 180 if LONG else 4
 
 
@@ -380,14 +381,25 @@ def probe():
                 run(router, 'tc', 'qdisc', 'add', 'dev', dev, 'root', 'netem',
                     'limit', '12000', 'delay', '25ms', *args)
                 print('WS_LINK', dev, run(router, 'tc', 'qdisc', 'show', 'dev', dev))
-            for name, mx in [('stock', int(wmem[2])), ('4M', 4 << 20), ('16M', 16 << 20)]:
+            choices = [('stock', int(wmem[2])), ('4M', 4 << 20), ('16M', 16 << 20)]
+            if PACING:
+                # Only test the sender in the synthetic DE network namespace.
+                choices = [(cc+'-'+str(mb)+'M',mb << 20) for cc,mb in [
+                    ('cubic',16),('bbr',16),('bbr',12),('bbr',8),('cubic',8),
+                    ('bbr',8),('bbr',12),('bbr',16),('cubic',16)]]
+            for name, mx in choices:
                 if LONG and name != '16M':
                     continue
+                if PACING:
+                    cc = name.split('-')[0]
+                    run(de, 'tc', 'qdisc', 'replace', 'dev', 'edge', 'root', 'fq')
+                    run(de, 'sysctl', '-qw', 'net.ipv4.tcp_congestion_control='+cc)
+                    assert run(de,'sysctl','-n','net.ipv4.tcp_congestion_control') == cc
                 rx = rmem[2] if name == 'stock' else str(max(32 << 20, int(rmem[2])))
                 run(cli, 'sysctl', '-qw', 'net.ipv4.tcp_rmem='+' '.join([*rmem[:2], rx]))
                 run(de, 'sysctl', '-qw', 'net.ipv4.tcp_wmem='+' '.join([*wmem[:2], str(mx)]))
                 for kind in ('raw', 'ws1', 'ws2', 'ws2hq', 'iperf'):
-                    if LONG and kind != 'ws2hq':
+                    if (LONG or PACING) and kind != 'ws2hq':
                         continue
                     if kind == 'iperf' and name != 'stock':
                         continue
