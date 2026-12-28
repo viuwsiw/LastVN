@@ -28,6 +28,30 @@ def historic(version,name):
 
 
 class Upgrade(unittest.TestCase):
+    def test_exact_legacy_pair(self):
+        body = historic('4e8f351','qos/hq.py').decode()
+        for name in ('priority_update','demand_update','priority_pair'):
+            ns = {'__name__':'fixture'}
+            exec(historic('e9bec3a','qos/'+name+'.py'),ns)
+            body = ns['patch'](body)
+        key = r.digest(body.encode())
+        self.assertEqual(r.KNOWN[key],r.LEGACY_PAIR)
+        self.assertNotIn(r.digest((body+'# local\n').encode()),r.KNOWN)
+        with tempfile.TemporaryDirectory() as work, patch.object(r,'read',Path.read_bytes), \
+                patch.object(r,'HQ',Path(work)/'hq.py'):
+            path = Path(work)/'metrics.py'
+            original = historic('4e8f351','qos/metrics.py')
+            path.write_bytes(original)
+            bundled = r.hq_source(r.KNOWN[key])
+            self.assertEqual(path.read_bytes(),original)
+            self.assertFalse((Path(work)/'governor.py').exists())
+            path.write_bytes(historic('HEAD','qos/metrics.py').replace(
+                b'from governor import connections',b'def connections(): return None'))
+            self.assertEqual(r.hq_source(r.LEGACY_PAIR),bundled)
+            path.write_bytes(b'local')
+            with self.assertRaisesRegex(r.Stop,'CUSTOM_metrics'):
+                r.hq_source(r.LEGACY_PAIR)
+
     def test_patches(self):
         for version in ('15b2463','fb0a3b5'):
             src = dbpatch.pg('lastos-limits',historic(version,'lastos-limits.py').decode())
@@ -171,6 +195,35 @@ def kernel():
         with patch.object(r,'check_tree',verify):
             r.probe(policy)
         assert hq.roots()[0]['kind']=='noqueue'
+        with patch.object(r,'HQ',d/'hq.py'):
+            (d/'metrics.py').write_bytes((ROOT/'qos/metrics.py').read_bytes().replace(
+                b'from governor import connections',b'def connections(): return None'))
+            r.HQ.write_bytes(r.hq_source(r.LEGACY_PAIR))
+            code = """import runpy,sys
+from pathlib import Path
+d = Path(sys.argv[1])
+ns = runpy.run_path(str(d/'hq.py'))['serve'].__globals__
+ns.update(XRAY=d/'xray', LIMITS=d/'limits', POLICY=d/'policy', STATE=d)
+assert 'governor' not in sys.modules and 'metrics' not in sys.modules
+ns['serve']()
+"""
+            with sp.Popen([sys.executable,'-IB','-c',code,str(d)]) as service:
+                try:
+                    for _ in range(100):
+                        if service.poll() is not None:
+                            raise AssertionError('bundled HQ exited')
+                        if (d/'ready').exists() and (d/'lastvn.prom').exists():
+                            break
+                        time.sleep(.1)
+                    else:
+                        raise AssertionError('bundled HQ readiness timeout')
+                    r.check_tree(r.ports(),True)
+                    print('LEGACY_PAIR_SERVICE_OK')
+                finally:
+                    service.terminate()
+                    service.wait(timeout=5)
+                    hq.STATE = d
+                    hq.clear()
         print('RELEASE_KERNEL_OK')
 
 

@@ -23,7 +23,9 @@ SOCKET = Path('/run/lastos-limits/control.sock')
 STATE = Path('/root/lastvn-smart-v1')
 FILES = (HQ, POLICY, BIN)
 HQ_UNIT, METER = 'lastvn-hq', 'lastos-limits'
+LEGACY_PAIR = 'weighted-pair-legacy'
 KNOWN = {
+    '40ceb40f4c90b681674d808f29fcff27e1abc56de65fcd1f2618c733c09f4a58': LEGACY_PAIR,
     'f68e5f7c16e8a5fe16e8cd20d2763050ca36362b75b595d5d8291197a8974839': 'standard',
     'e2272165f1857f947c7f98bacedc899ee2a96ecb90353daac6e4b746b938c973': 'weighted-pair',
     'ce20eaed9bf3d0eb5ac8c3ab8fcceb885cfad02f2d7f3a2dd184a24fd8b98c7c': 'weighted',
@@ -232,6 +234,40 @@ def wait_healthy(smart):
             time.sleep(1)
 
 
+def hq_source(flavour):
+    source = (HERE/'hq.py').read_bytes()
+    metrics = (HERE/'metrics.py').read_bytes()
+    governor = (HERE/'governor.py').read_bytes()
+    installed = read(HQ.parent/'metrics.py')
+    worker = HQ.parent/'governor.py'
+    if flavour != LEGACY_PAIR:
+        need(installed==metrics,'CUSTOM_metrics.py')
+        need(read(worker)==governor,'CUSTOM_governor.py')
+        return source
+
+    # 4e8f351 installed only hq.py and metrics.py. performance.py could
+    # later install the variant with connection sampling disabled.
+    need(digest(installed) in {
+        '00109728270a902cb0e28eb041088f7858b4e6d9b16ed2ebac601046c6bf5e52',
+        'aa7d9362932b8c889ba526788dc9796aae91548142cfe087ee668a9f90c60721',
+        'bad66db6fbaaec1faa7543fcfef0087f19282167747e9cf3c114c61014ebaa90',
+        '61eb6f67d7b53cf80d86e955453dc248dbdfe4591c4c4c85577b982c43de7365',
+        digest(metrics)},'CUSTOM_metrics.py')
+    if worker.exists() or worker.is_symlink():
+        need(read(worker)==governor,'CUSTOM_governor.py')
+    # Keep both installed dependencies untouched for rollback. Bundle the
+    # reviewed helpers into the one file already covered by the transaction.
+    for line in (b'    from metrics import balance, sample\n', b'    from governor import Worker\n',
+                 b'        from metrics import sample\n'):
+        need(source.count(line)==1,'HQ_IMPORT_LAYOUT')
+        source = source.replace(line,b'')
+    link = b'from governor import connections\n'
+    need(metrics.count(link)==1,'METRICS_IMPORT_LAYOUT')
+    candidate = b'\n\n'.join((governor,metrics.replace(link,b''),source))
+    compile(candidate,str(HQ),'exec')
+    return candidate
+
+
 def preflight():
     import pg_rollout
     for unit,path in ((HQ_UNIT,HQ),(METER,BIN)):
@@ -241,10 +277,8 @@ def preflight():
     old = [read(p) for p in FILES]
     flavour = KNOWN.get(digest(old[0]))
     need(flavour,'UNKNOWN_HQ_'+digest(old[0])[:12])
-    for file in ('metrics.py','governor.py'):
-        need(read(HQ.parent/file)==(HERE/file).read_bytes(),'CUSTOM_'+file)
     cfg = policy(json.loads(old[1]))
-    new = [(HERE/'hq.py').read_bytes(),(json.dumps(cfg,sort_keys=True)+'\n').encode(),
+    new = [hq_source(flavour),(json.dumps(cfg,sort_keys=True)+'\n').encode(),
            meter_source(old[2].decode(),(ROOT/'lastos-limits.py').read_text()).encode()]
     with tempfile.TemporaryDirectory() as d:
         path = Path(d)/'policy.json'
