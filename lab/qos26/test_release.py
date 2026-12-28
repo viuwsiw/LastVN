@@ -28,6 +28,15 @@ def historic(version,name):
 
 
 class Upgrade(unittest.TestCase):
+    def test_diagnostics(self):
+        from contextlib import redirect_stdout
+        import io
+        out = io.StringIO()
+        with redirect_stdout(out):
+            r.meter_info("raise RuntimeError('sensitive')\n"+REF)
+        self.assertNotIn('sensitive',out.getvalue())
+        self.assertEqual(len(out.getvalue().splitlines()),4)
+
     def test_exact_legacy_pair(self):
         body = historic('4e8f351','qos/hq.py').decode()
         for name in ('priority_update','demand_update','priority_pair'):
@@ -92,6 +101,48 @@ class Transaction(unittest.TestCase):
         self.health = self.enterContext(patch.object(r,'health',return_value=(1,2)))
         self.enterContext(patch.object(r,'verify_live'))
         self.enterContext(patch.object(r.time,'sleep'))
+
+    def queues_fixture(self):
+        r.preflight.return_value = (self.old[:2],self.new[:2])
+        self.meter_inode = self.files[2].stat().st_ino
+
+    def check_meter_untouched(self):
+        self.assertEqual(self.files[2].read_bytes(),self.old[2])
+        self.assertEqual(self.files[2].stat().st_ino,self.meter_inode)
+        for call in self.run.call_args_list:
+            if call.args[0]=='systemctl':
+                self.assertNotIn(r.METER,call.args)
+
+    def test_queues_only(self):
+        self.queues_fixture()
+        r.deploy('check-queues')
+        self.run.assert_not_called()
+        r.deploy('apply-queues')
+        self.assertEqual(r.current(True),r.hashes(self.new[:2]))
+        self.assertFalse((r.STATE/r.manifest()['id']/self.files[2].name).exists())
+        r.deploy('status')
+        with self.assertRaisesRegex(r.Stop,'DIFFERENT_MODE_ACTIVE'):
+            r.deploy('apply')
+        r.deploy('rollback')
+        self.assertEqual(r.current(),r.hashes(self.old))
+        self.check_meter_untouched()
+
+    def test_queues_crash(self):
+        self.queues_fixture()
+        meta = r.prepare(self.old[:2],self.new[:2],True)
+        r.write(self.files[0],self.new[0])
+        r.deploy('_guard',meta['id'])
+        self.assertEqual(r.manifest()['phase'],'rolled_back')
+        self.assertEqual(r.current(),r.hashes(self.old))
+        self.check_meter_untouched()
+
+    def test_queues_pid_change(self):
+        self.queues_fixture()
+        self.health.return_value = (3,2)
+        with self.assertRaisesRegex(r.Stop,'METER_PID_CHANGED'):
+            r.deploy('apply-queues')
+        self.assertEqual(r.manifest()['phase'],'rolled_back')
+        self.check_meter_untouched()
 
     def test_guard_launch_failure(self):
         self.run.side_effect = OSError()

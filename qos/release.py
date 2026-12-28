@@ -79,6 +79,19 @@ def write(path, data, info=None):
             temp.unlink(missing_ok=True)
 
 
+def meter_info(src):
+    """Report fingerprints only. Never import or execute the installed meter."""
+    import de_meter_audit as audit
+    import patch
+    cls, = [c for c in ast.parse(src).body if getattr(c,'name',None)=='Meter']
+    print('METER_FORWARD',audit.identify(src))
+    for name in ('download','upload','connection'):
+        method, = [m for m in cls.body if getattr(m,'name',None)==name]
+        text = re.sub(patch.SIZE,'reader.read(N)',patch.method_span(src,method))
+        normal = ast.unparse(ast.parse('class C:\n'+text))
+        print('METER_'+name.upper(),digest(text.encode())[:16],digest(normal.encode())[:16])
+
+
 def meter_source(src, ref):
     """Patch the installed service locally. Retain its own PG hooks and CLI."""
     import de_meter_audit as audit
@@ -268,18 +281,25 @@ def hq_source(flavour):
     return candidate
 
 
-def preflight():
+def targets(queues):
+    return FILES[:2] if queues else FILES
+
+
+def preflight(queues=False):
     import pg_rollout
     for unit,path in ((HQ_UNIT,HQ),(METER,BIN)):
         need(str(path) in run('systemctl','show',unit,'-p','ExecStart','--value'),'UNEXPECTED_UNIT')
     health(False)
     pg_rollout.ready()
-    old = [read(p) for p in FILES]
+    old = [read(p) for p in targets(queues)]
     flavour = KNOWN.get(digest(old[0]))
     need(flavour,'UNKNOWN_HQ_'+digest(old[0])[:12])
     cfg = policy(json.loads(old[1]))
-    new = [hq_source(flavour),(json.dumps(cfg,sort_keys=True)+'\n').encode(),
-           meter_source(old[2].decode(),(ROOT/'lastos-limits.py').read_text()).encode()]
+    new = [hq_source(flavour),(json.dumps(cfg,sort_keys=True)+'\n').encode()]
+    if queues:
+        print('QUEUES_ONLY LASTOS_UNCHANGED',flush=True)
+    else:
+        new.append(meter_source(old[2].decode(),(ROOT/'lastos-limits.py').read_text()).encode())
     with tempfile.TemporaryDirectory() as d:
         path = Path(d)/'policy.json'
         path.write_bytes(new[1])
@@ -293,8 +313,8 @@ def hashes(data):
     return [digest(b) for b in data]
 
 
-def current():
-    return hashes(read(p) for p in FILES)
+def current(queues=False):
+    return hashes(read(p) for p in targets(queues))
 
 
 def save(meta,phase):
@@ -312,13 +332,13 @@ def manifest():
     return data
 
 
-def prepare(old,new):
+def prepare(old,new,queues=False):
     folder = Path(tempfile.mkdtemp(prefix='v1-',dir=STATE))
-    for p,b in zip(FILES,old,strict=True):
+    for p,b in zip(targets(queues),old,strict=True):
         write(folder/p.name,b)
     guard = folder/'guard.py'
     write(guard,Path(__file__).read_bytes())
-    meta = dict(id=folder.name,before=hashes(old),after=hashes(new))
+    meta = dict(id=folder.name,before=hashes(old),after=hashes(new),queues=queues)
     run('systemd-run','--unit=lastvn-smart-'+folder.name,'--on-active=4min',
         '--timer-property=AccuracySec=1s','--collect','/usr/bin/python3','-IB',
         str(guard),'_guard',folder.name)
@@ -328,24 +348,27 @@ def prepare(old,new):
 
 
 def swap(data,meta,smart):
+    queues = meta.get('queues',False)
     wanted = meta['after' if smart else 'before']
     need(hashes(data)==wanted,'BACKUP_INTEGRITY')
     run('systemctl','stop',HQ_UNIT,timeout=95)
     roots = [r for r in json.loads(run('tc','-j','qdisc','show','dev','lo')) if r.get('root')]
     need(len(roots)==1 and roots[0]['kind']=='noqueue','ROOT_BUSY')
-    for p,b,a,z in zip(FILES,data,meta['before'],meta['after'],strict=True):
+    for p,b,a,z in zip(targets(queues),data,meta['before'],meta['after'],strict=True):
         need(digest(read(p)) in (a,z),'FILE_DRIFT_'+p.name)
         write(p,b,p.stat())
-    run('systemctl','restart',METER,timeout=95)
+    if not queues:
+        run('systemctl','restart',METER,timeout=95)
     run('systemctl','start',HQ_UNIT,timeout=35)
     pids = wait_healthy(smart)
-    need(current()==wanted,'POST_SWAP_DRIFT')
+    need(current(queues)==wanted,'POST_SWAP_DRIFT')
     return pids
 
 
 def restore(meta):
-    old = [read(STATE/meta['id']/p.name) for p in FILES]
-    need(all(x in (a,b) for x,a,b in zip(current(),meta['before'],meta['after'],strict=True)),
+    queues = meta.get('queues',False)
+    old = [read(STATE/meta['id']/p.name) for p in targets(queues)]
+    need(all(x in (a,b) for x,a,b in zip(current(queues),meta['before'],meta['after'],strict=True)),
          'ROLLBACK_FILE_DRIFT')
     swap(old,meta,False)
     save(meta,'rolled_back')
@@ -354,7 +377,7 @@ def restore(meta):
 
 def verify_live(meta):
     import pg_rollout
-    need(current()==meta['after'],'FILE_DRIFT')
+    need(current(meta.get('queues',False))==meta['after'],'FILE_DRIFT')
     health(True)
     pg_rollout.ready()
     print('SMART_HEALTHY',len(ports()),'ACCOUNTS TARGET_2000 POOL_24000',flush=True)
@@ -373,21 +396,26 @@ def deploy(action,token=None):
         else:
             print('NO_SMART_CHANGE')
         return
+    queues = action in ('check-queues','apply-queues')
     if phase=='active':
+        installed = meta.get('queues',False)
+        need(action=='status' or installed==queues,'DIFFERENT_MODE_ACTIVE')
         verify_live(meta)
-        print('SMART_ACTIVE')
+        print('SMART_ACTIVE','QUEUES_ONLY' if installed else 'FULL')
         return
     need(phase!='pending','PENDING_USE_ROLLBACK')
     if action=='status':
         print('SMART_STATUS',phase)
         return
-    old,new = preflight()
-    if action=='check':
+    old,new = preflight(queues)
+    if action in ('check','check-queues'):
         return
-    need(action=='apply' and current()==hashes(old),'PRE_APPLY_DRIFT')
-    meta = prepare(old,new)
+    need(action in ('apply','apply-queues') and current(queues)==hashes(old),'PRE_APPLY_DRIFT')
+    original_meter = health(False)[0] if queues else None
+    meta = prepare(old,new,queues)
     try:
         pids = swap(new,meta,True)
+        need(not queues or pids[0]==original_meter,'METER_PID_CHANGED')
         print('SMART_VERIFY_60S',flush=True)
         for _ in range(12):
             time.sleep(5)
@@ -404,10 +432,12 @@ def deploy(action,token=None):
 def main(args):
     need(os.geteuid()==0 and Path('/etc/lastvn-central-de').is_file(),'DE_ROOT_REQUIRED')
     sys.path[:0] = [str(HERE),str(ROOT/'database/vpn')]
+    if args==['meter-info']:
+        return meter_info(read(BIN).decode())
     if len(args)==2 and args[0]=='_probe':
         return probe(Path(args[1]))
-    need((len(args)==1 and args[0] in ('check','apply','rollback','status')) or
-         (len(args)==2 and args[0]=='_guard'),'usage: check | apply | status | rollback')
+    need((len(args)==1 and args[0] in ('check','apply','check-queues','apply-queues','rollback','status')) or
+         (len(args)==2 and args[0]=='_guard'),'usage: check[-queues] | apply[-queues] | status | rollback | meter-info')
     STATE.mkdir(mode=0o700,exist_ok=True)
     need(STATE.resolve()==STATE and STATE.stat().st_uid==0 and
          not STATE.stat().st_mode & 0o077,'INSECURE_BACKUP_DIR')
