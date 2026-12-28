@@ -531,8 +531,10 @@ class Meter:
         if not self.rate:
             return True
         # Reuse elapsed pacing time, bounded by the existing 2 ms slice.
-        # Multi-connection rate limiting stays serialized on the direction lock.
-        if len(self.connections) != 1 or self.locks[up].locked():
+        # Every connection debits the same per-account directional deadline.
+        # The synchronous path never yields between checking and consuming
+        # credit, and cannot race a paced writer holding the direction lock.
+        if self.locks[up].locked():
             return False
         now = asyncio.get_running_loop().time()
         deadline = max(self.next_send[up],now-.002) + size/self.rate

@@ -50,12 +50,26 @@ class Relay(unittest.IsolatedAsyncioTestCase):
             async with self.m.locks[0]:
                 self.assertFalse(self.m.immediate(1,False))
             await self.connect()
-            self.assertFalse(self.m.immediate(1,False))
+            self.m.next_send[0] = asyncio.get_running_loop().time()+.001
+            self.assertFalse(self.m.immediate(1500,False))
+            self.assertTrue(self.m.immediate(1,True))
             gw.write(b'x'*160000)
             started = asyncio.get_running_loop().time()
             self.assertEqual(await cr.readexactly(160000),b'x'*160000)
             self.assertGreater(asyncio.get_running_loop().time()-started,.147)
             self.assertEqual(self.m.used,160000)
+
+    async def test_real_parallel_connections_share_rate(self):
+        async with asyncio.timeout(5):
+            streams = [await self.connect() for _ in range(4)]
+            self.m.apply(dict(quota=0,mbps=80))
+            start = asyncio.get_running_loop().time()
+            for cr,cw,gr,gw in streams:
+                gw.write(b'x'*500000)
+            data = await asyncio.gather(*(cr.readexactly(500000) for cr,_,_,_ in streams))
+            self.assertGreaterEqual(asyncio.get_running_loop().time()-start,.195)
+            self.assertTrue(all(b==b'x'*500000 for b in data))
+            self.assertEqual(self.m.used,2000000)
 
     async def test_quota_fast_path_stops_before_final_byte(self):
         self.m.apply(dict(quota=100,mbps=0))

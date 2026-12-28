@@ -77,7 +77,7 @@ def main():
                 for count, duration in cases:
                     meter.SECONDS = duration
                     observe = observe_process(str(meter.rpc(pipe, 'pid'))) if count==16 else None
-                    flows = int(os.environ.get('FLOWS',1)) if COMPARE else 1
+                    flows = int(os.environ.get('FLOWS',1)) if count==16 else 1
                     row = meter.trial(listener,ports,pipe,'relay_mixed',count,flows,'down',observe)
                     if count==16:
                         assert row['user_mbps'][13] < 2010

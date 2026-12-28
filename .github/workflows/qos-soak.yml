@@ -1,4 +1,4 @@
-name: LastVN continuous mixed policy with quota fast path
+name: LastVN continuous mixed policy and shared pacing
 on:
   push:
     branches: [lab/qos-load-26]
@@ -11,6 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         smart: [1]
+        flows: [4]
     runs-on: ubuntu-26.04
     timeout-minutes: 21
     steps:
@@ -21,4 +22,4 @@ jobs:
           source /etc/os-release
           test "$ID:$VERSION_ID" = ubuntu:26.04
           echo "$PRETTY_NAME kernel $(uname -r)"
-          sudo env SMART=${{ matrix.smart }} unshare -n /usr/bin/python3 -IB lab/qos26/soak.py --paired
+          sudo env SMART=${{ matrix.smart }} FLOWS=${{ matrix.flows }} unshare -n /usr/bin/python3 -IB lab/qos26/soak.py --paired
