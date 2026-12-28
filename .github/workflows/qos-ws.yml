@@ -9,6 +9,13 @@ jobs:
   ws:
     runs-on: ubuntu-26.04
     timeout-minutes: 13
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { link: 1000, relay: 0 }
+          - { link: 1000, relay: 1 }
+          - { link: 0, relay: 1 }
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -20,4 +27,4 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iproute2 iputils-ping iperf3 nginx openssl util-linux procps
           (cd core-routing && /usr/bin/python3 -B -c 'from pathlib import Path; import os,stable_core; stable_core.fetch(Path(os.environ["RUNNER_TEMP"]))')
-      - run: sudo env RUNNER_TEMP="$RUNNER_TEMP" bash lab/qos26/ws.sh
+      - run: sudo env RUNNER_TEMP="$RUNNER_TEMP" LAB_LINK=${{ matrix.link }} RELAY=${{ matrix.relay }} bash lab/qos26/ws.sh

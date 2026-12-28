@@ -452,7 +452,7 @@ class RelayReader(asyncio.StreamReader):
             self.ready = False
 
     def feed_data(self, data):
-        if self.ready and self.peer:
+        if self.ready and self.peer and self.exception() is None:
             meter, writer, progress, owner = self.peer
             if (not meter.blocked and not meter.rate and not meter.quota
                     and not owner.cancelling() and not writer.is_closing()

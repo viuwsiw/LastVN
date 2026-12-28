@@ -120,7 +120,10 @@ async def meter():
     loop.add_signal_handler(signal.SIGUSR1, lambda: print(sum(m.used for m in meters), flush=True))
     async with contextlib.AsyncExitStack() as stack:
         for obj, item in zip(meters, LIMITS.values()):
-            listener = await asyncio.start_server(obj.connection, LOCAL, item['port'])
+            if os.environ.get('RELAY') == '1':
+                listener = await LASTOS['listen_meter'](obj, item['port'])
+            else:
+                listener = await asyncio.start_server(obj.connection, LOCAL, item['port'])
             await stack.enter_async_context(listener)
         await asyncio.Event().wait()
 
@@ -289,6 +292,8 @@ def measured(procs, kind, streams, link, mode, wmax):
     public = {5201: 5201, 5210: 5210, 5202: 19450, 5203: 19443}[port]
     for ns in (cli, de):
         run(ns, 'ip', 'tcp_metrics', 'flush', 'all')
+    # Allow TCP resets from the previous bulk client to reach the sender.
+    time.sleep(.35)
     baseline = accounted(procs['meter'])
     prior = downbytes() if kind == 'ws2hq' else 0
     old = cpu(procs)
@@ -333,7 +338,9 @@ def measured(procs, kind, streams, link, mode, wmax):
     qbytes = 0
     if kind == 'ws2hq':
         qbytes = downbytes() - prior
-        assert qbytes >= counted, 'downlink did not cross the account leaf'
+        # Meter counts writes including bytes still queued when the client
+        # stops. Only delivered payload must have traversed the HTB leaf.
+        assert qbytes >= end['bytes'], (qbytes, counted, end['bytes'])
     result = dict(path=kind, streams=streams, link_mbps=link, wmem=mode, max_bytes=wmax,
                   mbps=round(end['bits_per_second']/1e6, 1),
                   p95_ms=rtt[math.ceil(.95*len(rtt))-1], probes=len(rtt),
@@ -352,7 +359,7 @@ def probe():
     # the OS defaults on both ends. The unshaped link is still CPU-limited.
     rmem = run(cli, 'sysctl', '-n', 'net.ipv4.tcp_rmem').split()
     with services() as procs:
-        for link in (1000, 0):
+        for link in [int(os.environ['LAB_LINK'])]:
             for dev in ('de', 'client'):
                 args = ['rate', '1000mbit'] if link else []
                 if not link:
