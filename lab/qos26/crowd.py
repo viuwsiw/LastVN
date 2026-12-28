@@ -45,12 +45,15 @@ def run_ticks(hq):
 
 def request(sock,kind):
     if SMART:
-        sock.sendall(b'GET /'+kind+b' HTTP/1.1\r\nHost: ws.invalid\r\nConnection: close\r\n\r\n')
+        # The source is persistent across cases. Pass the fanout in the
+        # request so four streams together ask for one subscriber's rate.
+        sock.sendall(b'GET /'+kind+str(STREAMS).encode()+b' HTTP/1.1\r\nHost: ws.invalid\r\nConnection: close\r\n\r\n')
     else:
         sock.sendall(kind)
 
 
 def transmit(sock, kind, payload):
+    streams = 1
     if SMART:
         data = kind
         while b'\r\n\r\n' not in data:
@@ -59,12 +62,14 @@ def transmit(sock, kind, payload):
                 return
             data += block
         kind = data[5:6]
+        streams = int(data[6:7])
+        assert streams in (1,4)
     if kind == b'P':
         sock.sendall(b'Z')
         return
     if kind not in REQUESTS:
         return
-    speed = REQUESTS[kind] * 125000 / STREAMS
+    speed = REQUESTS[kind] * 125000 / streams
     chunk = memoryview(payload)[:min(len(payload),int(.004*speed))]
     at = time.monotonic()
     while True:

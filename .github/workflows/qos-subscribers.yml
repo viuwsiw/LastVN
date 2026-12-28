@@ -1,4 +1,4 @@
-name: LastVN WebSocket smart TCP window test
+name: LastVN smart TCP windows at constant demand per account
 on:
   push:
     branches: [lab/qos-load-26]
