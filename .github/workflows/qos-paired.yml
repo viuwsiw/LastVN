@@ -10,7 +10,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        classifier: [linear,grouped]
+        include:
+          - { classifier: linear, depth: 8 }
+          - { classifier: grouped, depth: 8 }
+          - { classifier: grouped, depth: 32 }
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -21,4 +24,4 @@ jobs:
           source /etc/os-release
           test "$ID:$VERSION_ID" = ubuntu:26.04
           echo "$PRETTY_NAME kernel $(uname -r)"
-          sudo env CLASSIFIER=${{ matrix.classifier }} unshare -n /usr/bin/python3 -IB lab/qos26/paired.py --paired
+          sudo env CLASSIFIER=${{ matrix.classifier }} DEPTH=${{ matrix.depth }} unshare -n /usr/bin/python3 -IB lab/qos26/paired.py --paired

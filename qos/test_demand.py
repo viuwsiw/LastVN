@@ -35,7 +35,7 @@ class Demand(unittest.TestCase):
         self.assertEqual(LIMITS['3']['mbps'],100)
         self.assertEqual(hq.runtime(BASE,PORTS[:8],LIMITS), BASE)
         self.assertRaises(ValueError,hq.runtime,BASE,PORTS,LIMITS)
-        for kwargs in (dict(cir=0),dict(pir=25000),dict(scheduler='fallback'),
+        for kwargs in (dict(cir=0),dict(pir=25000),dict(scheduler='fallback'),dict(flow_limit=0),
                        dict(priority_accounts='1'),dict(pool=16,cir=1,pir=16)):
             self.assertRaises(ValueError,hq.runtime,CFG|kwargs,PORTS,LIMITS)
 
@@ -60,7 +60,11 @@ def kernel():
         try:
             for n in (1,8,16,32,8,1):
                 ports = PORTS[:n]
-                old = hq.update(old, hq.runtime(CFG,ports,LIMITS),ports)
+                depth = 32 if n>=16 else 8
+                old = hq.update(old, hq.runtime(dict(CFG,flow_limit=depth),ports,LIMITS),ports)
+                rows = json.loads(hq.tc('-j qdisc show dev lo'))
+                depths = [r.get('options', r)['flow_limit'] for r in rows if r.get('kind')=='fq']
+                assert depths == [depth]*2*n, depths
                 data = audit.classes(json.loads(hq.tc('-s -d -j class show dev lo')))
                 assert len(data)==2*n
                 for (port, d), row in data.items():

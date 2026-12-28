@@ -91,6 +91,8 @@ def accounts(config, limits, excluded=None):
 
 def validate(cfg, ports):
     require(cfg.get('scheduler','reserved') in ('reserved','demand'), 'Invalid scheduler')
+    require(cfg.get('flow_limit',8) in (8,16,32) and type(cfg.get('flow_limit',8)) is int,
+            'Invalid FQ flow limit')
     for k in ('link','pool','cir','pir','reserve','interval'):
         require(type(cfg[k]) is int and cfg[k] > 0, 'Invalid ' + k)
     require(type(cfg['shared']) is bool and cfg['interval'] <= 60, 'Invalid mode or interval')
@@ -187,9 +189,12 @@ def update(old, cfg, ports):
             preferred = cfg.get('scheduler') == 'demand' and p in cfg.get('_preferred_ports', ())
             htb(str(2+d), m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add',
                 131072 if preferred else 65536)
+            depth = cfg.get('flow_limit',8)
+            if p not in existing or depth != previous.get('flow_limit',8):
+                op = 'change' if p in existing else 'add'
+                tc(f'qdisc {op} dev lo parent {cid} handle {m:x}: fq limit 4096 '
+                   f'flow_limit {depth} quantum 65536')
             if p not in existing:
-                tc(f'qdisc add dev lo parent {cid} handle {m:x}: fq limit 4096 flow_limit 8 '
-                   'quantum 65536')
                 tc(classifier(cfg,m,d,'add') + ' '
                    f'src_ip 127.0.0.1 dst_ip 127.0.0.1 ip_proto tcp {field} {p} classid {cid}')
     return cfg, ports

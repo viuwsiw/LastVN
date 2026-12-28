@@ -29,7 +29,7 @@ def main():
         cfg = dict(json.loads((ROOT/'qos/policy.json').read_text()), cir=1)
         ports = list(range(16100,16116))
         if os.environ.get('CLASSIFIER') == 'grouped':
-            cfg = hq.runtime(dict(cfg, scheduler='demand'),ports,{})
+            cfg = hq.runtime(dict(cfg, scheduler='demand',flow_limit=int(os.environ.get('DEPTH','8'))),ports,{})
         try:
             hq.update(None, cfg, ports)
             with meter.worker(meter.forward,listener.getsockname()[1]) as pipe:
