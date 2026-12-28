@@ -191,6 +191,11 @@ def measure(rx, start, end, pipe, observe=None):
     return totals, measured, pct, meter_pct
 
 
+def by_account(counts, users, flows):
+    assert len(counts) == users * flows
+    return [sum(counts[i:i+flows]) for i in range(0,len(counts),flows)]
+
+
 def trial(listener, ports, pipe, mode, users, flows, direction, observer=None):
     direct = mode == 'direct'
     baseline = rpc(pipe, mode)
@@ -218,14 +223,14 @@ def trial(listener, ports, pipe, mode, users, flows, direction, observer=None):
             echo = threading.Thread(target=probe, args=(*ping, start, end, samples, done))
             echo.start()
             writer.send((start, end))
-            observe = (lambda t, v: observer(t, v, samples)) if observer else None
+            observe = (lambda t, v: observer(t, by_account(v,users,flows), samples)) if observer else None
             totals, measured, cpu, meter_cpu = measure(rx, start, end, pipe, observe)
             send_cpu = writer.recv()
             echo.join(4)
             if not done.is_set() or not samples or not all(measured):
                 raise RuntimeError('missing probe or flow')
             if observer:
-                observer(SECONDS, measured, samples)
+                observe(SECONDS, measured)
     final = rpc(pipe, 'totals')
     rates = []
     for i, (old, new) in enumerate(zip(baseline, final)):
