@@ -35,9 +35,12 @@ async def gateway(pipe, port):
         db.execute(source['UPLOAD_SCHEMA'])
         db.execute('CREATE TABLE usage(nick TEXT PRIMARY KEY,bytes INTEGER)')
         users = [meter('synthetic%d' % i, dict(mbps=0, quota=0), db) for i in range(16)]
-        servers = [await asyncio.start_server(m.connection, HOST, 0) for m in users]
-        if '--ab' in sys.argv or '--sustained' in sys.argv:
-            servers.extend([await source['listen_meter'](m, 0) for m in users])
+        base = 16100 if '--paired' in sys.argv else 0
+        servers = [await asyncio.start_server(m.connection, HOST, base+i if base else 0)
+                   for i,m in enumerate(users)]
+        if '--ab' in sys.argv or '--sustained' in sys.argv or base:
+            servers.extend([await source['listen_meter'](m, base+16+i if base else 0)
+                            for i,m in enumerate(users)])
         pipe.send([s.sockets[0].getsockname()[1] for s in servers])
         while True:
             command = await asyncio.to_thread(pipe.recv)
@@ -51,6 +54,10 @@ async def gateway(pipe, port):
                     await asyncio.sleep(.005)
             if command == 'totals':
                 pipe.send([(m.used, m.uploaded) for m in users])
+            elif command == 'state':
+                rss = int(Path('/proc/self/status').read_text().split('VmRSS:')[1].split()[0])
+                pipe.send(dict(rss_kib=rss, fds=len(os.listdir('/proc/self/fd')),
+                               open=sum(len(m.connections) for m in users)))
             else:
                 command = command.removeprefix('relay_')
                 for m in users:
@@ -215,6 +222,7 @@ def trial(listener, ports, pipe, mode, users, flows, direction):
                sender_cpu_pct=round(send_cpu, 1), receiver_cpu_pct=round(cpu, 1),
                bytes_checked=0 if direct else sum(totals) + 2 * len(samples))
     print('METER', json.dumps(row, separators=(',', ':')), flush=True)
+    return row
 
 
 def main():
