@@ -108,7 +108,7 @@ class Transaction(unittest.TestCase):
         self.assertEqual(r.current(),r.hashes(self.old))
 
 
-def listeners(users):
+def check_listeners(users):
     # Called only by probe() after it verifies an isolated loopback namespace.
     original = r.run
     def commands(*args,**kwargs):
@@ -167,7 +167,7 @@ def kernel():
         def verify(users,smart):
             check(users,smart)
             with patch.object(r,'check_tree',check):
-                listeners(users)
+                check_listeners(users)
         with patch.object(r,'check_tree',verify):
             r.probe(policy)
         assert hq.roots()[0]['kind']=='noqueue'
