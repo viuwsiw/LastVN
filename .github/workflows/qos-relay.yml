@@ -1,0 +1,24 @@
+name: LastVN LastOS load and billing
+on:
+  push:
+    branches: [lab/qos-load-26]
+    paths: ['lastos-limits.py','lab/qos26/meter.py','qos/test_relay.py','.github/workflows/qos-relay.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [ab, sustained]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          /usr/bin/python3 -IB lab/qos26/meter.py --${{ matrix.scenario }}

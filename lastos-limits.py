@@ -435,6 +435,61 @@ class UsageWriter:
                 meter.saved, meter.saved_uploaded = snapshot.used, snapshot.uploaded
 
 
+class RelayReader(asyncio.StreamReader):
+    """Deliver a free, ordered read directly when the consumer is waiting.
+
+    All operations run on the meter's event loop. Data that would queue or
+    require pacing or a quota always goes through the normal stream path.
+    """
+    ready = False
+    peer = None
+
+    async def read(self, n=-1):
+        self.ready = True
+        try:
+            return await super().read(n)
+        finally:
+            self.ready = False
+
+    def feed_data(self, data):
+        if self.ready and self.peer:
+            meter, writer, progress, owner = self.peer
+            if (not meter.blocked and not meter.rate and not meter.quota
+                    and not owner.cancelling() and not writer.is_closing()
+                    and writer.transport.get_write_buffer_size() == 0):
+                try:
+                    writer.write(data)
+                except Exception as exc:
+                    self.ready = False
+                    self.set_exception(exc)
+                    return
+                if progress is None:
+                    meter.used += len(data)
+                else:
+                    meter.uploaded += len(data)
+                    progress[0] += len(data)
+                return
+        # Until the consumer finishes this read, later bytes must not
+        # overtake the chunk in the StreamReader buffer.
+        self.ready = False
+        super().feed_data(data)
+
+
+async def listen_meter(meter, port):
+    loop = asyncio.get_running_loop()
+    def factory():
+        return asyncio.StreamReaderProtocol(RelayReader(), meter.connection)
+    return await loop.create_server(factory, "127.0.0.1", port)
+
+
+async def open_gateway():
+    loop = asyncio.get_running_loop()
+    reader = RelayReader()
+    protocol = asyncio.StreamReaderProtocol(reader)
+    transport, _ = await loop.create_connection(lambda: protocol, "127.0.0.1", GATEWAY_PORT)
+    return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
+
+
 class Meter:
     def __init__(self, name, settings, db):
         self.name = name
@@ -578,8 +633,13 @@ class Meter:
         try:
             if self.blocked or self.exhausted():
                 return
-            remote_reader, remote_writer = await asyncio.open_connection("127.0.0.1", GATEWAY_PORT)
             progress = [0]
+            if isinstance(reader, RelayReader):
+                remote_reader, remote_writer = await open_gateway()
+                remote_reader.peer = (self, writer, None, task)
+                reader.peer = (self, remote_writer, progress, task)
+            else:
+                remote_reader, remote_writer = await asyncio.open_connection("127.0.0.1", GATEWAY_PORT)
             tasks = [
                 asyncio.create_task(self.download(remote_reader, writer, task)),
                 asyncio.create_task(self.upload(reader, remote_writer, progress, task)),
@@ -608,6 +668,10 @@ class Meter:
             pass
         finally:
             self.connections.discard(task)
+            if isinstance(reader, RelayReader):
+                reader.peer = None
+                if remote_writer is not None:
+                    remote_reader.peer = None
             for pipe in tasks:
                 pipe.cancel()
             for stream in (remote_writer, writer):
@@ -640,7 +704,7 @@ async def serve():
                         continue
                     meter = Meter(name, settings, db)
                     meter.background = background
-                    listener = await asyncio.start_server(meter.connection, "127.0.0.1", settings["port"])
+                    listener = await listen_meter(meter, settings["port"])
                     new[name] = (listener, meter, settings["port"])
             except BaseException:
                 for listener, _, _ in new.values():

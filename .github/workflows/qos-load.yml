@@ -2,7 +2,7 @@ name: LastVN Ubuntu QoS load
 on:
   push:
     branches: [lab/qos-load-26]
-    paths: ['lab/qos26/load.py','lab/qos26/meter.py','.github/workflows/qos-load.yml']
+    paths: ['lab/qos26/load.py']
 permissions:
   contents: read
 jobs:

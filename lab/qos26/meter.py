@@ -17,6 +17,7 @@ import socket
 import sqlite3
 import threading
 import time
+import sys
 
 HOST = '127.0.0.1'
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,8 @@ async def gateway(pipe, port):
         db.execute('CREATE TABLE usage(nick TEXT PRIMARY KEY,bytes INTEGER)')
         users = [meter('synthetic%d' % i, dict(mbps=0, quota=0), db) for i in range(16)]
         servers = [await asyncio.start_server(m.connection, HOST, 0) for m in users]
+        if '--ab' in sys.argv or '--sustained' in sys.argv:
+            servers.extend([await source['listen_meter'](m, 0) for m in users])
         pipe.send([s.sockets[0].getsockname()[1] for s in servers])
         while True:
             command = await asyncio.to_thread(pipe.recv)
@@ -49,6 +52,7 @@ async def gateway(pipe, port):
             if command == 'totals':
                 pipe.send([(m.used, m.uploaded) for m in users])
             else:
+                command = command.removeprefix('relay_')
                 for m in users:
                     m.apply(dict(mbps=2000 if command == 'cap2000' else 0,
                                  quota=(1 << 44) if command == 'quota' else 0))
@@ -164,7 +168,7 @@ def trial(listener, ports, pipe, mode, users, flows, direction):
     baseline = rpc(pipe, mode)
     with contextlib.ExitStack() as stack:
         def pair(index):
-            port = listener.getsockname()[1] if direct else ports[index]
+            port = listener.getsockname()[1] if direct else ports[index + (16 if mode.startswith('relay_') else 0)]
             client = stack.enter_context(socket.create_connection((HOST, port), timeout=3))
             peer = stack.enter_context(listener.accept()[0])
             for sock in (client, peer):
@@ -214,16 +218,29 @@ def trial(listener, ports, pipe, mode, users, flows, direction):
 
 
 def main():
+    global SECONDS
     print('METER_CPUS', len(os.sched_getaffinity(0)), flush=True)
     with socket.create_server((HOST, 0)) as listener:
         listener.settimeout(3)
         with worker(forward, listener.getsockname()[1]) as pipe:
             ports = pipe.recv()
+            if '--sustained' in sys.argv:
+                SECONDS = 15
+                for turn in range(12):
+                    trial(listener, ports, pipe, 'relay_fast', 16, 4, 'up' if turn%2 else 'down')
+                pipe.send('stop')
+                print('METER_SUSTAINED_OK', flush=True)
+                return
             for users, flows in [(1, 1), (1, 4), (4, 1), (16, 1), (16, 4)]:
                 modes = ['direct', 'fast', 'quota']
                 if users == 1:
                     modes.append('cap2000')
                 for direction in ('down', 'up'):
+                    if '--ab' in sys.argv:
+                        modes = ['fast', 'relay_fast']
+                        if users == 1 and flows == 1:
+                            modes += ['quota', 'relay_quota','cap2000','relay_cap2000']
+                        modes += ['relay_fast','fast']
                     for mode in modes:
                         trial(listener, ports, pipe, mode, users, flows, direction)
             pipe.send('stop')
