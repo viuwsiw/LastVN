@@ -17,6 +17,8 @@ REQUESTS = {b'L':10,b'M':250,b'G':1000,b'H':2000}
 DURATION = 10
 EARLY = os.environ.get('EARLY') == '1'
 SMART = os.environ.get('SMART') == '1'
+STREAMS = int(os.environ.get('STREAMS','1'))
+BUFFER = int(os.environ.get('BUFFER','16'))
 
 
 def policy(hq,ports):
@@ -62,7 +64,7 @@ def transmit(sock, kind, payload):
         return
     if kind not in REQUESTS:
         return
-    speed = REQUESTS[kind] * 125000
+    speed = REQUESTS[kind] * 125000 / STREAMS
     chunk = memoryview(payload)[:min(len(payload),int(.004*speed))]
     at = time.monotonic()
     while True:
@@ -92,12 +94,13 @@ def read(port, users, background):
     kind = next(k for k,v in REQUESTS.items() if v==background)
     with contextlib.ExitStack() as stack:
         peers = [stack.enter_context(socket.create_connection(('127.0.0.1',port+i),timeout=5))
-                 for i in range(users)]
+                 for i in range(users) for _ in range(STREAMS)]
         for i,s in enumerate(peers):
-            request(s,kind if i else (b'H' if SMART else b'G'))
+            request(s,kind if i>=STREAMS else (b'H' if SMART else b'G'))
         for s in peers:
             assert s.recv(1) == b'Z'
         totals = dict.fromkeys(peers,0)
+        foreground = set(peers[:STREAMS])
         seconds = [0]*DURATION
         buf = bytearray(262144)
         start = time.monotonic()+2
@@ -119,13 +122,14 @@ def read(port, users, background):
                 dt = time.monotonic()-start
                 if 0 <= dt < DURATION:
                     totals[s] += n
-                    if s is peers[0]:
+                    if s in foreground:
                         seconds[int(dt)] += n
         for thread in probes:
             thread.join(3)
             assert not thread.is_alive()
         assert samples and min(totals.values()) > 0
-        rates = [round(x*8e-6/DURATION,2) for x in totals.values()]
+        rates = [round(sum(totals[s] for s in peers[i:i+STREAMS])*8e-6/DURATION,2)
+                 for i in range(0,len(peers),STREAMS)]
         samples.sort()
         extra = {}
         if EARLY:
@@ -135,6 +139,7 @@ def read(port, users, background):
                          ed_median=round(early[len(early)//2],1) if early else None,
                          median=round(samples[len(samples)//2],1))
         print(json.dumps(dict(users=users,background=background if users>1 else 0,
+            streams=STREAMS,buffer_mib=BUFFER,
             mbps=round(sum(rates),2), user_mbps=rates, primary=rates[0],
             primary_sec=[round(x*8e-6,1) for x in seconds], errors=len(errors),
             p95_ms=round(samples[math.ceil(.95*len(samples))-1],1),samples=len(samples),**extra)))
@@ -151,7 +156,7 @@ def run_all(ws):
     for ns,field in [(ws.de,'wmem'),(ws.cli,'rmem')]:
         param = 'net.ipv4.tcp_'+field
         parts = ws.run(ns,'sysctl','-n',param).split()
-        ws.run(ns,'sysctl','-qw',param+'='+' '.join([*parts[:2],str(16<<20)]))
+        ws.run(ns,'sysctl','-qw',param+'='+' '.join([*parts[:2],str(BUFFER<<20)]))
     for dev in ('de','client'):
         ws.run(ws.router,'tc','qdisc','add','dev',dev,'root','netem',
                'limit','12000','delay','25ms','rate','25000mbit')
@@ -159,6 +164,8 @@ def run_all(ws):
     if SMART:
         cases = [(1,2000),(16,10),(2,2000),(4,2000),(8,2000),(12,2000),
                  (13,2000),(16,2000),(16,250),(1,2000)]
+        if os.environ.get('WINDOWS') == '1':
+            cases = [(1,2000),(2,2000),(4,2000),(8,2000),(1,2000)]
     for profile,port in [('ws2_old',5400),('ws2_new',5400),('ws1',5300)]:
         if SMART and profile!='ws2_new':
             continue
@@ -172,7 +179,15 @@ def run_all(ws):
             try:
                 if SMART:
                     ticker = sp.Popen(ws.helper('tick'))
-                for count, rate in cases:
+                variants = [(STREAMS,BUFFER)]
+                if os.environ.get('WINDOWS') == '1':
+                    variants = [(1,16),(1,32),(4,16),(4,32)]
+                for count,rate,streams,buffer in [(n,r,s,b) for n,r in cases for s,b in variants]:
+                    for ns,field in [(ws.de,'wmem'),(ws.cli,'rmem')]:
+                        param = 'net.ipv4.tcp_'+field
+                        parts = ws.run(ns,'sysctl','-n',param).split()
+                        ws.run(ns,'sysctl','-qw',param+'='+' '.join([*parts[:2],str(buffer<<20)]))
+                    os.environ.update(STREAMS=str(streams),BUFFER=str(buffer))
                     time.sleep(.6)
                     for ns in (ws.de,ws.cli):
                         ws.run(ns,'ip','tcp_metrics','flush','all')
