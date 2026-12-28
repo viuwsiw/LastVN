@@ -130,7 +130,8 @@ def run_all(ws):
                         assert [i for i,n in enumerate(delta) if n>100000]==list(range(count)),delta
                     else:
                         assert billed==0
-                    print('CROWD',json.dumps(dict(profile=profile,**result,cpu=spent)),flush=True)
+                    print('CROWD',json.dumps(dict(profile=profile,**result,cpu=spent,
+                                                   meter_bytes=billed)),flush=True)
             finally:
                 if port==5400:
                     sp.run(ws.helper('disable'),check=True)

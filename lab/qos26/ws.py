@@ -445,7 +445,11 @@ else:
     assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+de).st_ino
     if mode == 'send':
         drop_privileges()
-        with socketserver.ThreadingTCPServer(('0.0.0.0', 5201), Send) as server:
+        class BulkServer(socketserver.ThreadingTCPServer):
+            # The next profile reuses this port after a server-initiated probe close.
+            allow_reuse_address = True
+            request_queue_size = 128
+        with BulkServer(('0.0.0.0', 5201), Send) as server:
             server.serve_forever()
     elif mode == 'meter':
         asyncio.run(meter())
