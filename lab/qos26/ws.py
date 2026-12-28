@@ -8,7 +8,6 @@ DNS, geographical split or inter-node link enters these measurements.
 import asyncio
 import contextlib
 import hashlib
-import ipaddress
 import json
 import math
 import os
@@ -163,10 +162,11 @@ def configs():
         client['routing']['rules'].append(dict(type='field', inboundTag=[tag], outboundTag=tag))
     # The test destination is local to the isolated DE namespace. Xray's
     # built-in freedom guard rejects TEST-NET. Permit only this /32.
-    deny = [str(n) for n in ipaddress.ip_network('0.0.0.0/0').address_exclude(ipaddress.ip_network(A+'/32'))]
     gateway = json.loads(gateway)
     for doc in (ws1, gateway):
-        doc['outbounds'][0]['settings'] = dict(finalRules=[dict(action='block', ip=deny+['::/0'])])
+        doc['outbounds'][0]['settings'] = dict(finalRules=[
+            dict(action='allow', network='tcp', port='5201', ip=[A+'/32']),
+            dict(action='block', ip=['0.0.0.0/0','::/0'])])
     return dict(ws1=json.dumps(ws1).encode(), ws2=ws2, gateway=json.dumps(gateway).encode(),
                 client=json.dumps(client).encode())
 
