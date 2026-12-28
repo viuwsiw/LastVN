@@ -1,4 +1,4 @@
-name: LastVN continuous mixed policy and shared pacing
+name: LastVN sustained shared high rate credit
 on:
   push:
     branches: [lab/qos-load-26]

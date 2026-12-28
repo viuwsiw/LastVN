@@ -1,4 +1,4 @@
-name: LastVN mixed quota and shared pacing comparison
+name: LastVN shared high rate credit comparison
 on:
   push:
     branches: [lab/qos-load-26]

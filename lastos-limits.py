@@ -530,14 +530,19 @@ class Meter:
             return False
         if not self.rate:
             return True
-        # Reuse elapsed pacing time, bounded by the existing 2 ms slice.
+        # Multiple 256 KiB reads may arrive on the same event-loop turn.
+        # At gigabit rates retain up to 8 ms of elapsed time (at most
+        # 2 MiB of credit), with a 2 ms initial allowance as before.
         # Every connection debits the same per-account directional deadline.
         # The synchronous path never yields between checking and consuming
         # credit, and cannot race a paced writer holding the direction lock.
         if self.locks[up].locked():
             return False
         now = asyncio.get_running_loop().time()
-        deadline = max(self.next_send[up],now-.002) + size/self.rate
+        credit = .002
+        if self.next_send[up] and len(self.connections)>1 and self.rate >= 125000000:
+            credit = max(credit,min(.008,2097152/self.rate))
+        deadline = max(self.next_send[up],now-credit) + size/self.rate
         if deadline > now:
             return False
         self.next_send[up] = deadline
