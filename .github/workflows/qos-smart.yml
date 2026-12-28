@@ -1,0 +1,22 @@
+name: LastVN smart account HTB
+on:
+  push:
+    branches: [lab/qos-load-26]
+    paths: ['lab/qos26/smart.py','.github/workflows/qos-smart.yml','qos/hq.py']
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iproute2 iperf3
+          sudo unshare -n /usr/bin/python3 -IB lab/qos26/smart.py smart

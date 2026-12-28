@@ -58,7 +58,7 @@ def policy(old, ports):
 
 def apply(undo):
     (old,ports),_=hq.plan()
-    if old.get('scheduler') == 'demand':
+    if old.get('scheduler') in ('demand','smart'):
         sys.exit('DEMAND_MODE_NO_STATIC_RATE_MIGRATION')
     if not ports or not hq.owned():
         sys.exit('HQ_NOT_READY')

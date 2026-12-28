@@ -90,7 +90,7 @@ def accounts(config, limits, excluded=None):
 
 
 def validate(cfg, ports):
-    require(cfg.get('scheduler','reserved') in ('reserved','demand'), 'Invalid scheduler')
+    require(cfg.get('scheduler','reserved') in ('reserved','demand','smart'), 'Invalid scheduler')
     require(cfg.get('flow_limit',8) in (8,16,32) and type(cfg.get('flow_limit',8)) is int,
             'Invalid FQ flow limit')
     for k in ('link','pool','cir','pir','reserve','interval'):
@@ -98,6 +98,11 @@ def validate(cfg, ports):
     require(type(cfg['shared']) is bool and cfg['interval'] <= 60, 'Invalid mode or interval')
     require(cfg['cir'] <= cfg['pir'] <= cfg['pool'] <= cfg['link'] - cfg['reserve'],
             'Invalid rate or reserve')
+    if cfg.get('scheduler') == 'smart':
+        target = cfg.get('target_mbps')
+        require(cfg['shared'] and type(target) is int and 2 <= target <= cfg['pir'],
+                'Smart needs a shared pool and a valid account target')
+        require(not cfg.get('priority_accounts'), 'Smart uses equal account shares')
     require(len(ports) * cfg['cir'] * (2 if cfg['shared'] else 1) <= cfg['pool'],
             'Insufficient pool for guarantees')
 
@@ -105,6 +110,8 @@ def validate(cfg, ports):
 def runtime(cfg, ports, limits):
     """Keep admission and rates consistent. Only backlogged leaves borrow."""
     validate(cfg, [])
+    if cfg.get('scheduler') == 'smart':
+        cfg = dict(cfg, cir=1)
     if cfg.get('scheduler') == 'demand':
         names = cfg.get('priority_accounts', [])
         require(isinstance(names, list) and all(isinstance(n,str) for n in names),
@@ -151,14 +158,47 @@ def classifier(cfg, minor, direction, op):
     # One flower table per mask instead of a linear chain of port filters.
     # Explicit handles allow removing one subscriber without touching peers.
     base = f'filter {op} dev lo parent {ROOT} protocol ip pref '
-    if cfg.get('scheduler') == 'demand':
+    if cfg.get('scheduler') in ('demand','smart'):
         return base + f'{100+direction} handle {minor} flower'
     return base + str(minor) + (' flower' if op == 'add' else '')
+
+
+def account(port):
+    return 0x2000 + port - 16100
+
+
+def smart_rates(cfg, ports, active):
+    """Reserve tokens for the account, not for individual devices or directions.
+
+    An idle parent needs only two 1 Mbit leaves. Its unused capacity remains
+    available to siblings immediately, including between samples.
+    """
+    available = cfg['pool'] - 2 * (len(ports)-len(active))
+    share = min(cfg['target_mbps'], available // max(1,len(active)))
+    return {p:share if p in active else 2 for p in ports}
+
+
+def smart_tick(cfg, ports, prev, row):
+    old = prev.get('account_rates', {})
+    active = set()
+    for p in ports:
+        for d in (0,1):
+            key = f'{ROOT}{leaf(p,d):x}'
+            if row.get(key+'q',0) or row.get(key,0) > prev.get(key,0):
+                active.add(p)
+    rates = smart_rates(cfg,ports,active)
+    # Release old guarantees before increasing any other class. Keep ceilings
+    # uncapped up to PIR so an idle class never locks up bandwidth.
+    for p in sorted(ports, key=lambda p:rates[p]-old.get(p,2)):
+        if rates[p] != old.get(p,2):
+            htb('1', account(p), rates[p], cfg['pir'], 'change')
+    row['account_rates'] = rates
 
 
 def update(old, cfg, ports):
     validate(cfg, ports)
     pool = cfg['pool']
+    smart = cfg.get('scheduler') == 'smart'
     previous, existing = old or (None, [])
     if not old:
         require(roots()[0]['kind'] == 'noqueue', 'Foreign lo qdisc, refusing replacement')
@@ -173,21 +213,31 @@ def update(old, cfg, ports):
             m = leaf(p,d)
             tc(classifier(previous,m,d,'del'))
             tc(f'class del dev lo classid {ROOT}{m:x}')
+        if smart:
+            tc(f'class del dev lo classid {ROOT}{account(p):x}')
+    if smart:
+        # A reconfiguration invalidates sampled demand and any old rates.
+        for p in set(existing) & set(ports):
+            htb('1', account(p), 2, cfg['pir'], 'change')
     if previous != cfg:
         op = 'change' if old else 'add'
         if cfg['shared']:
             htb('', 1, pool, pool, op)
-        for d in (0,1):
-            htb('1' if cfg['shared'] else '', 2+d,
-                pool//2 if cfg['shared'] else pool, pool, op)
+        if not smart:
+            for d in (0,1):
+                htb('1' if cfg['shared'] else '', 2+d,
+                    pool//2 if cfg['shared'] else pool, pool, op)
     for p in ports:
         if p in existing and previous == cfg:
             continue
+        if smart and p not in existing:
+            htb('1', account(p), 2, cfg['pir'], 'add')
         for d, field in enumerate(('dst_port','src_port')):
             m = leaf(p,d)
             cid = f'{ROOT}{m:x}'
             preferred = cfg.get('scheduler') == 'demand' and p in cfg.get('_preferred_ports', ())
-            htb(str(2+d), m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add',
+            parent = f'{account(p):x}' if smart else str(2+d)
+            htb(parent, m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add',
                 131072 if preferred else 65536)
             depth = cfg.get('flow_limit',8)
             if p not in existing or depth != previous.get('flow_limit',8):
@@ -214,6 +264,8 @@ def plan():
 
 def release_adaptive(cfg, ports, ceilings):
     """Release only transient ceilings. Configured PIR and LastOS caps still apply."""
+    if cfg.get('scheduler') == 'smart':
+        return
     for port in ports:
         for d in (0,1):
             m = leaf(port,d)
@@ -240,6 +292,8 @@ def serve():
         except (ValueError, KeyError, TypeError, OSError) as exc:
             if not old:
                 raise
+            if old[0].get('scheduler') == 'smart':
+                smart_tick(*old,prev,{})
             release_adaptive(*old, ceilings)
             prev = {}
             print('Invalid config, retaining previous queues', type(exc).__name__, flush=True)
@@ -260,10 +314,14 @@ def serve():
             if isinstance(exc, KeyError) and str(exc).startswith("'ab00:"):
                 raise RuntimeError('Missing HTB class') from exc
             print('Metrics unavailable', type(exc).__name__, flush=True)
+            if old[0].get('scheduler') == 'smart':
+                smart_tick(*old,prev,{})
             release_adaptive(*old, ceilings)
             prev = {}
         else:
-            if old[0].get('scheduler') != 'demand':
+            if old[0].get('scheduler') == 'smart':
+                smart_tick(*old,prev,current)
+            elif old[0].get('scheduler') != 'demand':
                 balance(*old, prev, current, leaf, htb, ceilings)
             prev = current
         (STATE/'ready').touch()
