@@ -99,6 +99,9 @@ class ManagerTests(unittest.TestCase):
         svc.HQ.write_text(json.dumps(dict(pool=24000,cir=1500,shared=True)))
         svc.POLICY.write_text(json.dumps({i:{} for i in range(8)}))
         self.assertRaises(OverflowError,svc.process,[42,'add','demo'])
+        svc.HQ.write_text(json.dumps(dict(pool=24000,cir=1500,shared=True,scheduler='demand')))
+        svc.POLICY.write_text(json.dumps({i:{} for i in range(32)}))
+        self.assertEqual(svc.plan(['add','demo'])[0][1:], ['add','demo'])
 
     def test_menu(self):
         with patch.object(a,'catalog',return_value=self.data),patch.object(m,'request',return_value=None) as request:

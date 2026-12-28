@@ -90,6 +90,7 @@ def accounts(config, limits, excluded=None):
 
 
 def validate(cfg, ports):
+    require(cfg.get('scheduler','reserved') in ('reserved','demand'), 'Invalid scheduler')
     for k in ('link','pool','cir','pir','reserve','interval'):
         require(type(cfg[k]) is int and cfg[k] > 0, 'Invalid ' + k)
     require(type(cfg['shared']) is bool and cfg['interval'] <= 60, 'Invalid mode or interval')
@@ -97,6 +98,20 @@ def validate(cfg, ports):
             'Invalid rate or reserve')
     require(len(ports) * cfg['cir'] * (2 if cfg['shared'] else 1) <= cfg['pool'],
             'Insufficient pool for guarantees')
+
+
+def runtime(cfg, ports, limits):
+    """Keep admission and rates consistent. Only backlogged leaves borrow."""
+    validate(cfg, [])
+    if cfg.get('scheduler') == 'demand':
+        names = cfg.get('priority_accounts', [])
+        require(isinstance(names, list) and all(isinstance(n,str) for n in names),
+                'Invalid priority accounts')
+        preferred = tuple(sorted({limits[n]['port'] for n in names if n in limits
+                                  and not limits[n].get('blocked') and limits[n]['port'] in ports}))
+        cfg = dict(cfg, cir=1, _preferred_ports=preferred)
+    validate(cfg, ports)
+    return cfg
 
 
 def tc(command):
@@ -123,11 +138,11 @@ def leaf(port, down):
     return 0x100 + 2*(port-16100) + down
 
 
-def htb(parent, minor, rate, ceil, op):
+def htb(parent, minor, rate, ceil, op, quantum=65536):
     burst = max(131072, rate * 125)
     cburst = max(131072, ceil * 125)
     tc(f'class {op} dev lo parent {ROOT}{parent} classid {ROOT}{minor:x} htb '
-       f'rate {rate}mbit ceil {ceil}mbit burst {burst} cburst {cburst} quantum 65536')
+       f'rate {rate}mbit ceil {ceil}mbit burst {burst} cburst {cburst} quantum {quantum}')
 
 
 def update(old, cfg, ports):
@@ -158,7 +173,9 @@ def update(old, cfg, ports):
         for d, field in enumerate(('dst_port','src_port')):
             m = leaf(p,d)
             cid = f'{ROOT}{m:x}'
-            htb(str(2+d), m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add')
+            preferred = cfg.get('scheduler') == 'demand' and p in cfg.get('_preferred_ports', ())
+            htb(str(2+d), m, cfg['cir'], cfg['pir'], "change" if p in existing else 'add',
+                131072 if preferred else 65536)
             if p not in existing:
                 tc(f'qdisc add dev lo parent {cid} handle {m:x}: fq limit 4096 flow_limit 8 '
                    'quantum 65536')
@@ -174,7 +191,7 @@ def plan():
     if excluded and tuple(excluded) != getattr(plan, 'reported', ()):
         print('HQ_WARNING legacy XHTTP outside account QoS, ports:', *sorted(excluded), flush=True)
     plan.reported = tuple(excluded)
-    validate(cfg, ports)
+    cfg = runtime(cfg, ports, limits)
     capped = sum(bool(s.get('mbps')) for s in limits.values() if not s.get('blocked'))
     return (cfg, ports), capped
 
@@ -218,7 +235,8 @@ def serve():
                 raise RuntimeError('Missing HTB class') from exc
             print('Metrics unavailable', type(exc).__name__, flush=True)
         else:
-            balance(*old, prev, current, leaf, htb, ceilings)
+            if old[0].get('scheduler') != 'demand':
+                balance(*old, prev, current, leaf, htb, ceilings)
             prev = current
         (STATE/'ready').touch()
         time.sleep(old[0]['interval'])

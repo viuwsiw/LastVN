@@ -112,7 +112,7 @@ def verify(source):
     from contextlib import closing
     from unittest.mock import AsyncMock,patch
     tree=ast.parse(source)
-    tree.body=[n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Meter'
+    tree.body=[n for n in tree.body if isinstance(n,ast.ClassDef) and n.name in ('Meter','RelayReader')
                or isinstance(n,ast.FunctionDef) and n.name=='flush_usage']
     ns=dict(asyncio=asyncio,GATEWAY_PORT=0,_lv_domains=SimpleNamespace(allowed={}))
     exec(compile(tree,'meter-selfcheck','exec'),ns)
@@ -179,6 +179,11 @@ def duplex(s):
         start,end='def '+fn+'(','def '+nextfn+'('
         if start in s and end in s:
             s=s[:s.index(start)]+orig[orig.index(start):orig.index(end)]+s[s.index(end):]
+    # Legacy services keep their existing listener and connection semantics.
+    # The relay reader is used only by the explicit listen_meter factory.
+    if 'class RelayReader(' not in s and 'isinstance(reader, RelayReader)' in new:
+        helpers = orig[orig.index('class RelayReader('):orig.index('class Meter:')]
+        new = helpers + new
     return s.replace(old,new)
 
 def one(s,a,b):

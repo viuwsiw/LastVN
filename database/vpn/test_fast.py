@@ -67,7 +67,10 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         deployed = patch.pg("lastos-limits",old)
         self.assertEqual(audit.identify(deployed),"DUPLEX_STANDARD")
         staged = de_meter_stage.candidate(deployed)
-        self.assertEqual(staged,patch.pg("lastos-limits",source.read_text()))
+        # A forward-only rollout must never rewrite the installed listener.
+        self.assertEqual(staged, deployed.replace(audit.method(deployed),audit.method(source.read_text())))
+        patch.verify(staged)
+        patch.verify(patch.pg("lastos-limits",source.read_text()))
         with self.assertRaises(ValueError):
             de_meter_stage.candidate(staged)
         with self.assertRaises(ValueError):

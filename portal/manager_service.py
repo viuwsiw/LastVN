@@ -53,7 +53,8 @@ def plan(args):
     if op in ('add','reissue') and HQ.exists():
         cfg = json.loads(HQ.read_text())
         count = sum(not i.get('blocked') for i in json.loads(POLICY.read_text()).values())
-        if (count+1)*cfg['cir']*(2 if cfg['shared'] else 1)>cfg['pool']:
+        floor = 1 if cfg.get('scheduler') == 'demand' else cfg['cir']
+        if (count+1)*floor*(2 if cfg['shared'] else 1)>cfg['pool']:
             raise OverflowError
     return [ADMIN_CLI,op,name],labels[op]
 
