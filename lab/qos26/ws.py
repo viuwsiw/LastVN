@@ -1,0 +1,328 @@
+"""Receiver goodput of one DE subscriber over an isolated 50 ms link.
+
+Compare raw TCP, WS1, WS2 with Meter, and the same WS2 with the actual
+HTB/FQ tree. Sixteen provisioned accounts, only one drawing traffic. The
+target is iperf3 inside DE. No public destination, PostgreSQL, HAProxy,
+DNS, geographical split or inter-node link enters these measurements.
+"""
+import asyncio
+import contextlib
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import pwd
+import re
+import runpy
+import select
+import signal
+import sqlite3
+import ssl
+import subprocess as sp
+import sys
+import time
+import uuid
+
+SELF = Path(__file__).resolve()
+ROOT = SELF.parents[2]
+sys.path.insert(0, str(ROOT/'qos'))
+import hq
+
+mode, folder, de, cli, router = sys.argv[1:]
+work = Path(folder)
+assert os.geteuid() == 0 and os.environ.get('RUNNER_TEMP') and work.is_dir()
+assert all(re.fullmatch(r'lvws[dcr]\d+', name) for name in (de, cli, router))
+assert len({os.stat('/run/netns/'+name).st_ino for name in (de, cli, router)} |
+           {os.stat('/proc/1/ns/net').st_ino}) == 4
+A, LOCAL, HOST = '192.0.2.1', '127.0.0.1', 'ws.invalid'
+USER = pwd.getpwnam('nobody')
+assert USER.pw_uid and USER.pw_gid
+LIMITS = {f'lab{i}': dict(port=16100+i, mbps=0, quota=0) for i in range(16)}
+LASTOS = runpy.run_path(str(ROOT/'lastos-limits.py'))
+HZ = os.sysconf('SC_CLK_TCK')
+
+
+def cmd(ns, *argv, unprivileged=False):
+    prefix = ['ip', 'netns', 'exec', ns]
+    if unprivileged:
+        prefix += ['setpriv', '--reuid', str(USER.pw_uid), '--regid', str(USER.pw_gid),
+                   '--clear-groups', '--no-new-privs']
+    return prefix + list(argv)
+
+
+def run(ns, *argv):
+    return sp.check_output(cmd(ns, *argv), timeout=10, text=True).strip()
+
+
+def helper(action):
+    return cmd(de, '/usr/bin/python3', '-IBu', str(SELF), action, *sys.argv[2:])
+
+
+async def meter():
+    os.setgroups([])
+    os.setgid(USER.pw_gid)
+    os.setuid(USER.pw_uid)
+    db = sqlite3.connect(':memory:')
+    db.execute('CREATE TABLE usage(nick TEXT PRIMARY KEY, bytes INTEGER NOT NULL)')
+    db.execute(LASTOS['UPLOAD_SCHEMA'])
+    meters = [LASTOS['Meter'](name, item, db) for name, item in LIMITS.items()]
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGUSR1, lambda: print(sum(m.used for m in meters), flush=True))
+    async with contextlib.AsyncExitStack() as stack:
+        for obj, item in zip(meters, LIMITS.values()):
+            listener = await asyncio.start_server(obj.connection, LOCAL, item['port'])
+            await stack.enter_async_context(listener)
+        await asyncio.Event().wait()
+
+
+def queues(enable):
+    hq.STATE = work
+    if enable:
+        cfg = json.loads((ROOT/'qos/policy.json').read_text())
+        cfg.update(cir=1)
+        ports = [v['port'] for v in LIMITS.values()]
+        hq.update(None, cfg, ports)
+        assert hq.owned()
+    else:
+        hq.clear()
+        assert hq.roots()[0]['kind'] == 'noqueue'
+
+
+def configs():
+    log = dict(loglevel='warning')
+    clients = [dict(id=str(uuid.uuid4()), email=k) for k in LIMITS]
+    def server(port, path, tag):
+        node = dict(tag=tag, listen=LOCAL, port=port, protocol='vless',
+                    settings=dict(clients=clients, decryption='none'),
+                    streamSettings=dict(network='ws', wsSettings=dict(path=path)))
+        return dict(log=log, inbounds=[node], outbounds=[dict(protocol='freedom', tag='direct')])
+    ws1 = server(19449, '/one', 'ws1')
+    ws2, gateway, _ = LASTOS['compile_configs'](server(16201, '/two', 'lastvn-tls-ws'), LIMITS)
+    cert = work/'cert'
+    pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+    client = dict(log=log, inbounds=[], outbounds=[], routing=dict(rules=[]))
+    for tag, port, public, path in [('one', 5202, 19450, '/one'), ('two', 5203, 19443, '/two')]:
+        client['inbounds'].append(dict(tag=tag, listen=LOCAL, port=port,
+            protocol='dokodemo-door', settings=dict(address=LOCAL, port=5201, network='tcp')))
+        client['outbounds'].append(dict(tag=tag, protocol='vless', settings=dict(
+            address=A, port=public, id=clients[0]['id'], encryption='none'),
+            streamSettings=dict(network='ws', security='tls', wsSettings=dict(host=HOST, path=path),
+                tlsSettings=dict(serverName=HOST, alpn=['http/1.1'], pinnedPeerCertSha256=pin,
+                                 certificates=[dict(usage='verify', certificateFile=str(cert))]))))
+        client['routing']['rules'].append(dict(type='field', inboundTag=[tag], outboundTag=tag))
+    return dict(ws1=json.dumps(ws1).encode(), ws2=ws2, gateway=gateway,
+                client=json.dumps(client).encode())
+
+
+def nginx():
+    text = '''daemon off;
+master_process off;
+pid nginx.pid;
+error_log stderr error;
+events { worker_connections 1024; }
+http {
+    access_log off;
+    client_body_temp_path body;
+    proxy_temp_path proxy;
+    fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi;
+    scgi_temp_path scgi;
+'''
+    for public, port, path in [(19450, 19449, 'one'), (19443, 16201, 'two')]:
+        text += f'''    server {{
+        listen {public} ssl;
+        ssl_certificate {work}/cert;
+        ssl_certificate_key {work}/key;
+        server_name {HOST};
+        location = /{path} {{
+            proxy_pass http://{LOCAL}:{port};
+            proxy_http_version 1.1;
+            proxy_buffer_size 16k;
+            proxy_buffers 4 16k;
+            proxy_set_header Host $host;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+            proxy_buffering off;
+        }}
+    }}
+'''
+    return text + '}\n'
+
+
+@contextlib.contextmanager
+def services():
+    procs = {}
+    def launch(name, argv, config=None, **options):
+        proc = sp.Popen(argv, cwd=work, stdin=sp.PIPE if config else sp.DEVNULL,
+                        env=dict(os.environ, SSL_CERT_FILE=str(work/'cert')), **options)
+        procs[name] = proc
+        if config:
+            proc.stdin.write(config)
+            proc.stdin.close()
+    try:
+        launch('iperf', cmd(de, 'iperf3', '-4', '-s', unprivileged=True), stdout=sp.DEVNULL)
+        launch('meter', helper('meter'), stdout=sp.PIPE)
+        for tag, cfg in configs().items():
+            ns = cli if tag == 'client' else de
+            launch(tag, cmd(ns, str(work/'xray'), 'run', '-c', 'stdin:', unprivileged=True),
+                   cfg, stdout=sp.DEVNULL)
+        nginx_dir = work/'nginx'
+        nginx_dir.mkdir(mode=0o700)
+        os.chown(nginx_dir, USER.pw_uid, USER.pw_gid)
+        os.chown(work/'key', USER.pw_uid, USER.pw_gid)
+        config = work/'nginx.conf'
+        config.write_text(nginx())
+        config.chmod(0o444)
+        launch('nginx', cmd(de, 'nginx', '-p', str(nginx_dir)+'/', '-e', 'stderr',
+                            '-c', str(config), unprivileged=True))
+        for _ in range(100):
+            for name, p in procs.items():
+                assert p.poll() is None, name+' unexpectedly exited'
+            dests = run(de, 'ss', '-Hln4t')
+            srcs = run(cli, 'ss', '-Hln4t')
+            if (all(':'+str(port)+' ' in dests for port in
+                    (19443, 19450, 19449, 16201, 16115, 16099, 5201))
+                    and all(':'+str(port)+' ' in srcs for port in (5202, 5203))):
+                break
+            time.sleep(.05)
+        else:
+            raise TimeoutError('listeners failed to start')
+        yield procs
+    finally:
+        for p in procs.values():
+            if p.poll() is None:
+                p.terminate()
+        for p in procs.values():
+            try:
+                p.wait(timeout=3)
+            except sp.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+def accounted(proc):
+    proc.send_signal(signal.SIGUSR1)
+    assert select.select([proc.stdout], [], [], 4)[0]
+    return int(proc.stdout.readline())
+
+
+def cpu(procs):
+    def ticks(pid):
+        values = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+        return sum(map(int, values[11:13]))/HZ
+    return {k: ticks(p.pid) for k, p in procs.items()}
+
+
+def retrans(proc):
+    data = Path(f'/proc/{proc.pid}/net/snmp').read_text().splitlines()
+    names, values = (s.split() for s in data if s.startswith('Tcp:'))
+    return int(values[names.index('RetransSegs')])
+
+
+def downbytes():
+    rows = json.loads(run(de, 'tc', '-s', '-j', 'class', 'show', 'dev', 'lo'))
+    row, = [r for r in rows if r.get('handle') == 'ab00:101']
+    return row.get('stats', row)['bytes']
+
+
+def measured(procs, kind, streams, link, mode, wmax):
+    port = {'raw': 5201, 'ws1': 5202, 'ws2': 5203, 'ws2hq': 5203}[kind]
+    target = A if kind == 'raw' else LOCAL
+    public = {5201: 5201, 5202: 19450, 5203: 19443}[port]
+    for ns in (cli, de):
+        run(ns, 'ip', 'tcp_metrics', 'flush', 'all')
+    baseline = accounted(procs['meter'])
+    prior = downbytes() if kind == 'ws2hq' else 0
+    old = cpu(procs)
+    segs = retrans(procs['nginx'])
+    start = time.monotonic()
+    ping = sp.Popen(cmd(cli, 'ping', '-i', '.05', '-n', A), stdout=sp.PIPE, text=True)
+    stats = []
+    try:
+        with sp.Popen(cmd(cli, 'iperf3', '-c', target, '-p', str(port), '-P', str(streams),
+                          '-R', '-O', '1', '-t', '4', '-J'), stdout=sp.PIPE, text=True) as test:
+            try:
+                for _ in range(4):
+                    time.sleep(1)
+                    if test.poll() is not None:
+                        break
+                    rows = run(de, 'ss', '-HtinO', 'state', 'established', 'sport = :'+str(public))
+                    for line in rows.splitlines():
+                        fields = dict(re.findall(r'\b(snd_wnd|bytes_acked|cwnd|mss|rtt):([\d.]+)', line))
+                        if int(fields.get('bytes_acked', 0)) > 1_000_000:
+                            stats.append({k: float(v) for k, v in fields.items()})
+                raw = test.communicate(timeout=14)[0]
+            finally:
+                if test.poll() is None:
+                    test.kill()
+    finally:
+        ping.send_signal(signal.SIGINT)
+        out = ping.communicate(timeout=4)[0]
+    elapsed = time.monotonic()-start
+    spent = {k: round((t-old[k])*100/elapsed, 1) for k, t in cpu(procs).items()}
+    report = json.loads(raw)
+    if test.returncode or 'error' in report:
+        raise RuntimeError(report.get('error', test.returncode))
+    end = report['end']['sum_received']
+    rtt = sorted(map(float, re.findall(r'time[=<]([\d.]+) ms', out)))
+    counted = accounted(procs['meter'])-baseline
+    assert (counted >= end['bytes'] if port == 5203 else counted == 0), (kind, counted)
+    assert len(rtt) > 40 and end['seconds'] >= 3 and end['bytes'] > 0
+    qbytes = 0
+    if kind == 'ws2hq':
+        qbytes = downbytes() - prior
+        assert qbytes >= counted, 'downlink did not cross the account leaf'
+    result = dict(path=kind, streams=streams, link_mbps=link, wmem=mode, max_bytes=wmax,
+                  mbps=round(end['bits_per_second']/1e6, 1),
+                  p95_ms=rtt[math.ceil(.95*len(rtt))-1], probes=len(rtt),
+                  retrans=retrans(procs['nginx'])-segs, meter_bytes=counted,
+                  hq_leaf_bytes=qbytes, cpu_pct=spent, samples=len(stats),
+                  max_peer_window=int(max((r.get('snd_wnd', 0) for r in stats), default=0)),
+                  max_cwnd_bytes=int(max((r.get('cwnd', 0)*r.get('mss', 0) for r in stats), default=0)))
+    print('WS_RESULT', json.dumps(result, separators=(',', ':')), flush=True)
+
+
+def probe():
+    wmem = run(de, 'sysctl', '-n', 'net.ipv4.tcp_wmem').split()
+    print('WS_SYSTEM', wmem, run(cli, 'sysctl', '-n', 'net.ipv4.tcp_rmem'),
+          run(de, 'sysctl', '-n', 'net.ipv4.tcp_congestion_control'))
+    # Set receiver headroom for the sender-only A/B. The stock run retains
+    # the OS defaults on both ends. The unshaped link is still CPU-limited.
+    rmem = run(cli, 'sysctl', '-n', 'net.ipv4.tcp_rmem').split()
+    with services() as procs:
+        for link in (1000, 0):
+            for dev in ('de', 'client'):
+                args = ['rate', '1000mbit'] if link else []
+                if not link:
+                    # Delete first: a change without TCA_NETEM_RATE can retain
+                    # the preceding serializer on kernels supporting live edits.
+                    run(router, 'tc', 'qdisc', 'del', 'dev', dev, 'root')
+                run(router, 'tc', 'qdisc', 'add', 'dev', dev, 'root', 'netem',
+                    'limit', '12000', 'delay', '25ms', *args)
+                print('WS_LINK', dev, run(router, 'tc', 'qdisc', 'show', 'dev', dev))
+            for name, mx in [('stock', int(wmem[2])), ('4M', 4 << 20), ('16M', 16 << 20)]:
+                rx = rmem[2] if name == 'stock' else str(max(32 << 20, int(rmem[2])))
+                run(cli, 'sysctl', '-qw', 'net.ipv4.tcp_rmem='+' '.join([*rmem[:2], rx]))
+                run(de, 'sysctl', '-qw', 'net.ipv4.tcp_wmem='+' '.join([*wmem[:2], str(mx)]))
+                for kind in ('raw', 'ws1', 'ws2', 'ws2hq'):
+                    if kind == 'ws2hq':
+                        sp.run(helper('enable'), check=True)
+                    try:
+                        for streams in (1, 4):
+                            measured(procs, kind, streams, link, name, mx)
+                    finally:
+                        if kind == 'ws2hq':
+                            sp.run(helper('disable'), check=True)
+    print('WS_PROBE_OK')
+
+
+if mode == 'probe':
+    probe()
+else:
+    assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+de).st_ino
+    if mode == 'meter':
+        asyncio.run(meter())
+    else:
+        assert mode in ('enable', 'disable')
+        queues(mode == 'enable')
