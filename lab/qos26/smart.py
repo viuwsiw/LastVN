@@ -67,6 +67,7 @@ def main():
             for n in (1,8,11,12,13,16,24,32):
                 prev = case(cfg,ports,prev,'heavy',[(n,3000,1,False)])
             for tag,groups in [('mixed',[(8,250,1,False),(8,3000,1,False)]),
+                         ('light',[(20,10,1,False),(11,3000,1,False)]),
                          ('8flows',[(12,3000,8,False)]),
                          ('duplex',[(1,3000,1,True),(11,3000,1,False)]),
                          ('recovery',[(1,3000,1,False)])]:

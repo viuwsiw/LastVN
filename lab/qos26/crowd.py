@@ -30,8 +30,11 @@ def run_ticks(hq):
     prev = {}
     while True:
         rows = json.loads(hq.tc('-s -j class show dev lo'))
-        data = {r['handle']:r.get('stats',r)['bytes'] for r in rows
-                if r.get('kind',r.get('class'))=='htb'}
+        data = {'time':time.monotonic()}
+        for r in rows:
+            if r.get('kind',r.get('class'))=='htb':
+                data[r['handle']] = r.get('stats',r)['bytes']
+                data[r['handle']+'q'] = r.get('stats',r).get('backlog',0)
         assert all('ab00:%x'%hq.account(p) in data for p in ports)
         hq.smart_tick(cfg,ports,prev,data)
         prev = data

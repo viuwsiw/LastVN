@@ -167,26 +167,48 @@ def account(port):
     return 0x2000 + port - 16100
 
 
-def smart_rates(cfg, ports, active):
+def smart_rates(cfg, ports, active, light=None):
     """Reserve tokens for the account, not for individual devices or directions.
 
     An idle parent needs only two 1 Mbit leaves. Its unused capacity remains
     available to siblings immediately, including between samples.
     """
     available = cfg['pool'] - 2 * (len(ports)-len(active))
-    share = min(cfg['target_mbps'], available // max(1,len(active)))
-    return {p:share if p in active else 2 for p in ports}
+    remaining = len(active)
+    target = cfg['target_mbps']
+    rates = {p:2 for p in ports if p not in active}
+    # Max-min allocation. A lightly loaded subscriber keeps headroom for
+    # bursts but does not reduce a busy subscriber's floor unnecessarily.
+    for p,demand in sorted((light or {}).items(),key=lambda item:item[1]):
+        if demand >= min(target,available//remaining):
+            break
+        rates[p] = demand
+        available -= demand
+        remaining -= 1
+    share = min(target, available // max(1,remaining))
+    for p in active:
+        rates.setdefault(p,share)
+    return rates
 
 
 def smart_tick(cfg, ports, prev, row):
     old = prev.get('account_rates', {})
-    active = set()
+    active, light = set(), {}
+    dt = row.get('time',0) - prev.get('time',0)
     for p in ports:
+        total, queued = 0, False
         for d in (0,1):
             key = f'{ROOT}{leaf(p,d):x}'
-            if row.get(key+'q',0) or row.get(key,0) > prev.get(key,0):
-                active.add(p)
-    rates = smart_rates(cfg,ports,active)
+            queued |= bool(row.get(key+'q',0))
+            total += max(0,row.get(key,0)-prev.get(key,0))
+        if queued or total:
+            active.add(p)
+        if total and not queued and 'time' in prev and 0 < dt <= 3*cfg['interval']:
+            # Round up with 25% headroom. Once a stream reaches this tier
+            # or queues, it can compete for the full target on the next tick.
+            tier = 50 * (1 + int(total * 8e-6 * 1.25 / dt / 50))
+            light[p] = min(cfg['target_mbps'],tier)
+    rates = smart_rates(cfg,ports,active,light)
     # Release old guarantees before increasing any other class. Keep ceilings
     # uncapped up to PIR so an idle class never locks up bandwidth.
     for p in sorted(ports, key=lambda p:rates[p]-old.get(p,2)):

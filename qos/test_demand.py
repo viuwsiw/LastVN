@@ -86,6 +86,21 @@ class Smart(unittest.TestCase):
             hq.smart_tick(cfg,PORTS,idle,{})
             self.assertEqual(tc.call_count,4)
 
+    def test_partial_demand_and_ramp(self):
+        cfg = hq.runtime(SMART,PORTS,LIMITS)
+        prev, row = {'time':1}, {'time':2}
+        for i,p in enumerate(PORTS[:16]):
+            row[f'ab00:{hq.leaf(p,1):x}'] = (250 if i<8 else 1500)*125000
+        with patch.object(hq,'htb'):
+            hq.smart_tick(cfg,PORTS,prev,row)
+            self.assertEqual(row['account_rates'][16100],350)
+            self.assertEqual(row['account_rates'][16108],1900)
+            next_row = dict(row,time=3)
+            next_row['ab00:101q'] = 1
+            hq.smart_tick(cfg,PORTS,row,next_row)
+            self.assertEqual(next_row['account_rates'][16100],2000)
+            self.assertLessEqual(sum(next_row['account_rates'].values()),cfg['pool'])
+
 
 def kernel():
     assert [r['ifname'] for r in json.loads(sp.check_output(['ip','-j','link']))] == ['lo']

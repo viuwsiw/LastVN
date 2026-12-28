@@ -1,4 +1,4 @@
-name: LastVN WebSocket smart user matrix
+name: LastVN WebSocket smart mixed demand
 on:
   push:
     branches: [lab/qos-load-26]
