@@ -1,0 +1,28 @@
+name: LastVN mixed quota and rate comparison
+on:
+  push:
+    branches: [lab/qos-load-26]
+    paths: ['.github/workflows/qos-mixed.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 12d6d132faf59660b0d8dfc7715fc1ce13d1cfeb
+          path: pre-credit
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          for n in 1 4; do
+            for b in 1 0 0 1; do
+              sudo env SMART=1 COMPARE=1 MIXED_BASELINE="$b" FLOWS="$n" unshare -n /usr/bin/python3 -IB lab/qos26/soak.py --paired
+            done
+          done

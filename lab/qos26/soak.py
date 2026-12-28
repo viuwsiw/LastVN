@@ -14,7 +14,8 @@ import hq
 import meter
 
 SMART = os.environ.get('SMART') == '1'
-DURATION = 300 if SMART else 900
+COMPARE = os.environ.get('COMPARE') == '1'
+DURATION = 15 if COMPARE else 300 if SMART else 900
 
 
 def observe_process(pid):
@@ -72,12 +73,16 @@ def main():
             with meter.worker(meter.forward,listener.getsockname()[1]) as pipe:
                 assert pipe.recv() == ports
                 states = []
-                for count, duration in [(1,10),(16,DURATION),(1,10)]:
+                cases = [(16,DURATION)] if COMPARE else [(1,10),(16,DURATION),(1,10)]
+                for count, duration in cases:
                     meter.SECONDS = duration
                     observe = observe_process(str(meter.rpc(pipe, 'pid'))) if count==16 else None
-                    row = meter.trial(listener,ports,pipe,'relay_mixed',count,1,'down',observe)
+                    flows = int(os.environ.get('FLOWS',1)) if COMPARE else 1
+                    row = meter.trial(listener,ports,pipe,'relay_mixed',count,flows,'down',observe)
                     if count==16:
                         assert row['user_mbps'][13] < 2010
+                    if COMPARE:
+                        print('COMPARE',json.dumps(dict(row,baseline=int(os.environ['MIXED_BASELINE']))),flush=True)
                     if ticker:
                         assert ticker.poll() is None
                     state = meter.rpc(pipe,'state')

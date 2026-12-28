@@ -28,7 +28,10 @@ CTX = multiprocessing.get_context('spawn')
 
 
 async def gateway(pipe, port):
-    source = runpy.run_path(str(ROOT / 'lastos-limits.py'))
+    file = ROOT / 'lastos-limits.py'
+    if os.environ.get('MIXED_BASELINE') == '1':
+        file = ROOT / 'pre-credit' / 'lastos-limits.py'
+    source = runpy.run_path(str(file))
     meter = source['Meter']
     meter.connection.__globals__['GATEWAY_PORT'] = port
     with contextlib.closing(sqlite3.connect(':memory:')) as db:
