@@ -5,6 +5,7 @@ import runpy
 import socket
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 
 class Relay(unittest.IsolatedAsyncioTestCase):
@@ -70,6 +71,34 @@ class Relay(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(asyncio.get_running_loop().time()-start,.195)
             self.assertTrue(all(b==b'x'*500000 for b in data))
             self.assertEqual(self.m.used,2000000)
+
+    async def test_high_rate_batch_has_one_budget(self):
+        self.m.apply(dict(quota=0,mbps=2000))
+        # No sockets needed. Control elapsed time on one event loop.
+        with patch.object(self.m,'connections',set(range(4))), patch.object(
+                asyncio.get_running_loop(),'time',return_value=10.):
+            self.assertTrue(self.m.immediate(250000,False))
+            self.assertFalse(self.m.immediate(260000,False))
+            self.m.next_send[0] = 9.
+            self.assertTrue(all(self.m.immediate(250000,False) for _ in range(7)))
+            self.assertFalse(self.m.immediate(260000,False))
+            self.assertTrue(self.m.immediate(200000,True))
+        self.m.apply(dict(quota=0,mbps=10000))
+        self.m.next_send[0] = 9.
+        with patch.object(self.m,'connections',set(range(32))), patch.object(
+                asyncio.get_running_loop(),'time',return_value=10.):
+            self.assertFalse(self.m.immediate(2097153,False))
+
+    async def test_gigabit_parallel_rate_cap(self):
+        async with asyncio.timeout(12):
+            streams = [await self.connect() for _ in range(4)]
+            self.m.apply(dict(quota=0,mbps=1000))
+            start = asyncio.get_running_loop().time()
+            for cr,cw,gr,gw in streams:
+                gw.write(b'x'*4000000)
+            await asyncio.gather(*(cr.readexactly(4000000) for cr,_,_,_ in streams))
+            self.assertGreaterEqual(asyncio.get_running_loop().time()-start,.124)
+            self.assertEqual(self.m.used,16000000)
 
     async def test_quota_fast_path_stops_before_final_byte(self):
         self.m.apply(dict(quota=100,mbps=0))

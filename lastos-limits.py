@@ -539,9 +539,9 @@ class Meter:
         if self.locks[up].locked():
             return False
         now = asyncio.get_running_loop().time()
-        credit = .002
+        credit = min(.002,2097152/self.rate)
         if self.next_send[up] and len(self.connections)>1 and self.rate >= 125000000:
-            credit = max(credit,min(.008,2097152/self.rate))
+            credit = min(.008,2097152/self.rate)
         deadline = max(self.next_send[up],now-credit) + size/self.rate
         if deadline > now:
             return False
