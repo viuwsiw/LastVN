@@ -196,6 +196,16 @@ def plan():
     return (cfg, ports), capped
 
 
+def release_adaptive(cfg, ports, ceilings):
+    """Release only transient ceilings. Configured PIR and LastOS caps still apply."""
+    for port in ports:
+        for d in (0,1):
+            m = leaf(port,d)
+            if ceilings.get(m, cfg['pir']) < cfg['pir']:
+                htb(str(2+d),m,cfg['cir'],cfg['pir'],'change')
+            ceilings.pop(m, None)
+
+
 def serve():
     from metrics import balance, sample
     from governor import Worker
@@ -212,6 +222,8 @@ def serve():
         except (ValueError, KeyError, TypeError, OSError) as exc:
             if not old:
                 raise
+            release_adaptive(*old, ceilings)
+            prev = {}
             print('Invalid config, retaining previous queues', type(exc).__name__, flush=True)
             (STATE/'ready').unlink(missing_ok=True)
             time.sleep(3)
@@ -220,11 +232,7 @@ def serve():
             raise RuntimeError('Lost lo root')
         if new != old:
             if old:
-                for p in set(old[1]) & set(new[1]):
-                    for d in (0,1):
-                        m = leaf(p,d)
-                        if m in ceilings:
-                            htb(str(2+d),m,old[0]['cir'],old[0]['pir'],'change')
+                release_adaptive(old[0], set(old[1]) & set(new[1]), ceilings)
             prev, ceilings = {}, {}
             old = update(old, *new)
             print('HQ_OK accounts', len(old[1]), 'legacy caps', capped, flush=True)
@@ -234,6 +242,8 @@ def serve():
             if isinstance(exc, KeyError) and str(exc).startswith("'ab00:"):
                 raise RuntimeError('Missing HTB class') from exc
             print('Metrics unavailable', type(exc).__name__, flush=True)
+            release_adaptive(*old, ceilings)
+            prev = {}
         else:
             if old[0].get('scheduler') != 'demand':
                 balance(*old, prev, current, leaf, htb, ceilings)

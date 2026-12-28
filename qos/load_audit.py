@@ -90,6 +90,9 @@ def describe(cfg, limits, tree, selected):
           'extra', len(tree.keys() - expected), 'rate', span(rates),
           'ceil', span(r['ceil'] for r in tree.values()),
           'quantum', span(r['quantum'] for r in tree.values()))
+    print('TCP wmem_max/rmem_max', *(Path('/proc/sys/net/ipv4/tcp_'+k).read_text().split()[-1]
+                                     for k in ('wmem','rmem')), 'cc',
+          Path('/proc/sys/net/ipv4/tcp_congestion_control').read_text().strip())
     if selected:
         if selected not in caps:
             raise SystemExit('METER_NOT_ENABLED')

@@ -39,7 +39,7 @@ class Audit(unittest.TestCase):
     def test_runtime_not_disk(self):
         for tree, expected in [(classes(), 'DEMAND_1'), (classes(rate=1500), 'CONFIGURED_CIR'),
                                (classes(rate=12), 'OTHER_RATE'), ({}, 'ABSENT')]:
-            with contextlib.redirect_stdout(StringIO()) as out:
+            with contextlib.redirect_stdout(StringIO()) as out, patch.object(Path,'read_text',return_value='1 2 3'):
                 audit.describe(self.cfg, self.limits, tree, 16100)
             self.assertIn('HTB ' + expected, out.getvalue())
             self.assertIn('accounts 1 capped 1', out.getvalue())
@@ -75,7 +75,8 @@ class Audit(unittest.TestCase):
         with patch.object(Path, 'is_file', return_value=True), patch.object(
             Path, 'read_bytes', side_effect=[json.dumps(self.cfg), json.dumps(self.limits)]), patch.object(
             audit, 'snapshot', side_effect=[a, b]), patch.object(audit.time, 'sleep'), contextlib.redirect_stdout(StringIO()) as out:
-            audit.watch(1, 1, 16100)
+            with patch.object(Path,'read_text',return_value='1 2 3'):
+                audit.watch(1, 1, 16100)
         log = out.getvalue()
         self.assertIn('END_LOAD_AUDIT', log)
         self.assertIn('NA 90.0 600.0 600.0', log)

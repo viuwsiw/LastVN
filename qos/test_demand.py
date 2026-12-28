@@ -16,6 +16,15 @@ CFG = dict(BASE, scheduler='demand', priority_accounts=['1','3'])
 
 
 class Demand(unittest.TestCase):
+    def test_metrics_failure_does_not_leave_stale_limits(self):
+        cfg = dict(BASE,pir=3500)
+        ceilings = {hq.leaf(16100,0):1800, hq.leaf(16100,1):3500}
+        with patch.object(hq,'htb') as tc:
+            hq.release_adaptive(cfg,PORTS,ceilings)
+            hq.release_adaptive(cfg,PORTS,ceilings)
+            tc.assert_called_once_with('2',0x100,1500,3500,'change')
+        self.assertFalse(ceilings)
+
     def test_floor(self):
         for size in (1,8,16,32):
             config = hq.runtime(CFG,PORTS[:size],LIMITS)
