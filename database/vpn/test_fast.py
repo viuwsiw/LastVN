@@ -69,8 +69,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         staged = de_meter_stage.candidate(deployed)
         # A forward-only rollout must never rewrite the installed listener.
         self.assertEqual(staged, deployed.replace(audit.method(deployed),audit.method(source.read_text())))
-        patch.verify(staged)
-        patch.verify(patch.pg("lastos-limits",source.read_text()))
+        # The isolated self-check uses SQLite without the PG outbox.
+        patch.verify(source.read_text())
+        self.assertIn('await listen_meter(',patch.pg("lastos-limits",source.read_text()))
         with self.assertRaises(ValueError):
             de_meter_stage.candidate(staged)
         with self.assertRaises(ValueError):

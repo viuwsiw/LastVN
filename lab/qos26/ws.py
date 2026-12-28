@@ -24,6 +24,7 @@ import ssl
 import subprocess as sp
 import sys
 import time
+import tempfile
 import uuid
 
 SELF = Path(__file__).resolve()
@@ -43,6 +44,8 @@ assert USER.pw_uid and USER.pw_gid
 LIMITS = {f'lab{i}': dict(port=16100+i, mbps=0, quota=0) for i in range(16)}
 LASTOS = runpy.run_path(str(ROOT/'lastos-limits.py'))
 HZ = os.sysconf('SC_CLK_TCK')
+LONG = os.environ.get('LONG') == '1'
+SECONDS = 180 if LONG else 4
 
 
 def cmd(ns, *argv, unprivileged=False):
@@ -96,18 +99,22 @@ def receive():
         totals = dict.fromkeys(peers, 0)
         buf = bytearray(262144)
         start = time.monotonic() + 1
-        while time.monotonic() < start + 4:
+        windows = [0]*SECONDS
+        while time.monotonic() < start + SECONDS:
             ready, _, _ = select.select(peers, [], [], 2)
             assert ready, 'bulk stalled'
             for s in ready:
                 n = s.recv_into(buf)
                 assert n, 'early EOF'
-                if time.monotonic() >= start:
+                dt = time.monotonic()-start
+                if 0 <= dt < SECONDS:
                     totals[s] += n
+                    windows[int(dt)] += n
         elapsed = time.monotonic()-start
         assert min(totals.values()) > 0
         total = sum(totals.values())
-        print(json.dumps(dict(bytes=total, seconds=elapsed, bits_per_second=total*8/elapsed)))
+        print(json.dumps(dict(bytes=total, seconds=elapsed, bits_per_second=total*8/elapsed,
+                              per_sec=[round(b*8e-6,1) for b in windows])))
 
 
 async def meter():
@@ -299,16 +306,20 @@ def measured(procs, kind, streams, link, mode, wmax):
     old = cpu(procs)
     segs = retrans(procs['nginx'])
     start = time.monotonic()
-    ping = sp.Popen(cmd(cli, 'ping', '-i', '.05', '-n', A), stdout=sp.PIPE, text=True)
+    ping_log = tempfile.TemporaryFile(mode='w+')
+    ping = sp.Popen(cmd(cli, 'ping', '-i', '.05', '-n', A), stdout=ping_log, text=True)
     stats = []
+    rss = []
     try:
         args = (cmd(cli, 'iperf3', '-c', target, '-p', str(port), '-P', str(streams),
                     '-R', '-O', '1', '-t', '4', '-J') if kind == 'iperf'
                 else helper('read', target, str(port), str(streams)))
         with sp.Popen(args, stdout=sp.PIPE, text=True) as test:
             try:
-                for _ in range(4):
+                for _ in range(SECONDS):
                     time.sleep(1)
+                    if LONG:
+                        rss.append(int(Path(f"/proc/{procs['meter'].pid}/status").read_text().split('VmRSS:')[1].split()[0]))
                     if test.poll() is not None:
                         break
                     rows = run(de, 'ss', '-HtinO', 'state', 'established', 'sport = :'+str(public))
@@ -322,7 +333,10 @@ def measured(procs, kind, streams, link, mode, wmax):
                     test.kill()
     finally:
         ping.send_signal(signal.SIGINT)
-        out = ping.communicate(timeout=4)[0]
+        ping.wait(timeout=4)
+        ping_log.seek(0)
+        out = ping_log.read()
+        ping_log.close()
     elapsed = time.monotonic()-start
     spent = {k: round((t-old[k])*100/elapsed, 1) for k, t in cpu(procs).items()}
     if not raw:
@@ -348,6 +362,7 @@ def measured(procs, kind, streams, link, mode, wmax):
                   hq_leaf_bytes=qbytes, cpu_pct=spent, samples=len(stats),
                   max_peer_window=int(max((r.get('snd_wnd', 0) for r in stats), default=0)),
                   max_cwnd_bytes=int(max((r.get('cwnd', 0)*r.get('mss', 0) for r in stats), default=0)))
+    result.update(sec_mbps=end.get('per_sec', []), meter_rss=rss)
     print('WS_RESULT', json.dumps(result, separators=(',', ':')), flush=True)
 
 
@@ -362,24 +377,24 @@ def probe():
         for link in [int(os.environ['LAB_LINK'])]:
             for dev in ('de', 'client'):
                 args = ['rate', '1000mbit'] if link else []
-                if not link:
-                    # Delete first: a change without TCA_NETEM_RATE can retain
-                    # the preceding serializer on kernels supporting live edits.
-                    run(router, 'tc', 'qdisc', 'del', 'dev', dev, 'root')
                 run(router, 'tc', 'qdisc', 'add', 'dev', dev, 'root', 'netem',
                     'limit', '12000', 'delay', '25ms', *args)
                 print('WS_LINK', dev, run(router, 'tc', 'qdisc', 'show', 'dev', dev))
             for name, mx in [('stock', int(wmem[2])), ('4M', 4 << 20), ('16M', 16 << 20)]:
+                if LONG and name != '16M':
+                    continue
                 rx = rmem[2] if name == 'stock' else str(max(32 << 20, int(rmem[2])))
                 run(cli, 'sysctl', '-qw', 'net.ipv4.tcp_rmem='+' '.join([*rmem[:2], rx]))
                 run(de, 'sysctl', '-qw', 'net.ipv4.tcp_wmem='+' '.join([*wmem[:2], str(mx)]))
                 for kind in ('raw', 'ws1', 'ws2', 'ws2hq', 'iperf'):
+                    if LONG and kind != 'ws2hq':
+                        continue
                     if kind == 'iperf' and name != 'stock':
                         continue
                     if kind == 'ws2hq':
                         sp.run(helper('enable'), check=True)
                     try:
-                        for streams in (1, 4):
+                        for streams in ((1,) if LONG else (1, 4)):
                             measured(procs, kind, streams, link, name, mx)
                     finally:
                         if kind == 'ws2hq':
