@@ -1,0 +1,51 @@
+name: LastVN Ubuntu QoS load
+on:
+  push:
+    branches: [lab/qos-load-26]
+    paths: ['lab/qos26/load.py','lab/qos26/meter.py','.github/workflows/qos-load.yml']
+permissions:
+  contents: read
+jobs:
+  queues:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: static, test: matrix }
+          - { variant: demand, test: matrix }
+          - { variant: demand, test: soak }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: e9bec3a2f7242727a0d071cf8e0a5e67d68da3d1
+          path: demand-ref
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: fb0a3b53c9a39e3050816887731dc6d3702c6624
+          path: static-ref
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iproute2 iperf3
+          sudo unshare -n /usr/bin/python3 -IB lab/qos26/load.py ${{ matrix.variant }} ${{ matrix.test }}
+  meter:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          timeout 95 /usr/bin/python3 -IB lab/qos26/meter.py
