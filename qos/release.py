@@ -208,11 +208,17 @@ def health(smart):
     need(SOCKET.is_socket() and READY.is_file() and (READY.parent/'owner').exists(),'NOT_READY')
     need(time.time()-READY.stat().st_mtime<20,'STALE_HQ')
     users = ports()
+    if smart:
+        metrics = READY.parent/'lastvn.prom'
+        need(metrics.is_file() and time.time()-metrics.stat().st_mtime<15,'STALE_METRICS')
+        need(metrics.read_text().count('lastvn_bytes{')==2*len(users),'METRICS_COVERAGE')
     lines = run('ss','-Hln4t').splitlines()
     opened = {int(l.split()[3][10:]) for l in lines if l.split()[3].startswith('127.0.0.1:')}
     need(set(users+[16099])<=opened, 'MISSING_LISTENERS')
     check_tree(users,smart)
-    return tuple(run('systemctl','show',u,'-p','MainPID','--value') for u in (METER,HQ_UNIT))
+    pids = tuple(run('systemctl','show',u,'-p','MainPID','--value') for u in (METER,HQ_UNIT))
+    need(all(pid.isdecimal() and int(pid)>1 for pid in pids),'INVALID_PID')
+    return pids
 
 
 def wait_healthy(smart):
@@ -243,7 +249,8 @@ def preflight():
     with tempfile.TemporaryDirectory() as d:
         path = Path(d)/'policy.json'
         path.write_bytes(new[1])
-        run('unshare','-n','/usr/bin/python3','-IB',str(Path(__file__).resolve()),'_probe',str(path),timeout=65)
+        sp.run(['unshare','-n','/usr/bin/python3','-IB',str(Path(__file__).resolve()),
+                '_probe',str(path)],check=True,timeout=65)
     print('DE_PREFLIGHT_OK',flavour,'-> equal, target 2000, shared 24000, accounts',len(ports()),flush=True)
     return old,new
 
@@ -316,7 +323,7 @@ def verify_live(meta):
     need(current()==meta['after'],'FILE_DRIFT')
     health(True)
     pg_rollout.ready()
-    print('SMART_ACTIVE',len(ports()),'ACCOUNTS TARGET_2000 POOL_24000',flush=True)
+    print('SMART_HEALTHY',len(ports()),'ACCOUNTS TARGET_2000 POOL_24000',flush=True)
 
 
 def deploy(action,token=None):
@@ -334,6 +341,7 @@ def deploy(action,token=None):
         return
     if phase=='active':
         verify_live(meta)
+        print('SMART_ACTIVE')
         return
     need(phase!='pending','PENDING_USE_ROLLBACK')
     if action=='status':

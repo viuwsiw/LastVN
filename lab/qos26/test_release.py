@@ -1,5 +1,9 @@
 """Ubuntu release tests. Never change host services, configs or traffic control."""
 import json
+import os
+import socket
+import time
+from contextlib import ExitStack
 from pathlib import Path
 import runpy
 import subprocess as sp
@@ -104,6 +108,47 @@ class Transaction(unittest.TestCase):
         self.assertEqual(r.current(),r.hashes(self.old))
 
 
+def listeners(users):
+    # Called only by probe() after it verifies an isolated loopback namespace.
+    original = r.run
+    def commands(*args,**kwargs):
+        if args[0]=='systemctl':
+            return 'active' if args[1]=='is-active' else '42'
+        return original(*args,**kwargs)
+
+    with ExitStack() as stack:
+        for port in users+[16099]:
+            stack.enter_context(socket.create_server(('127.0.0.1',port)))
+        r.READY = hq.STATE/'ready'
+        r.READY.touch()
+        r.SOCKET = hq.STATE/'control.sock'
+        sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+        sock.bind(str(r.SOCKET))
+        with patch.object(r,'run',commands):
+            assert r.health(True)==('42','42')
+            os.utime(hq.STATE/'lastvn.prom',(1,1))
+            try:
+                r.health(True)
+            except r.Stop as e:
+                assert str(e)=='STALE_METRICS'
+            else:
+                raise AssertionError('stale sample was ignored')
+
+
+def timer():
+    # Real systemd timer. Its only target is a temporary marker file.
+    with tempfile.TemporaryDirectory(dir='/run') as work:
+        marker = Path(work)/'fired'
+        r.run('systemd-run','--unit=lastvn-test-'+Path(work).name,'--on-active=2s',
+              '--timer-property=AccuracySec=1s','--collect','/usr/bin/touch',str(marker))
+        for _ in range(50):
+            if marker.exists():
+                print('RELEASE_TIMER_OK')
+                return
+            time.sleep(.2)
+        raise AssertionError('watchdog timer did not run')
+
+
 def kernel():
     with tempfile.TemporaryDirectory() as work:
         d = Path(work)
@@ -118,7 +163,13 @@ def kernel():
         hq.LIMITS.write_text(json.dumps(limits))
         policy = d/'policy'
         policy.write_text(json.dumps(r.policy(CFG)))
-        r.probe(policy)
+        check = r.check_tree
+        def verify(users,smart):
+            check(users,smart)
+            with patch.object(r,'check_tree',check):
+                listeners(users)
+        with patch.object(r,'check_tree',verify):
+            r.probe(policy)
         assert hq.roots()[0]['kind']=='noqueue'
         print('RELEASE_KERNEL_OK')
 
@@ -126,5 +177,6 @@ def kernel():
 if __name__=='__main__':
     if sys.argv[1:]==['kernel']:
         kernel()
+        timer()
     else:
         unittest.main()
