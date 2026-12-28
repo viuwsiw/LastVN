@@ -145,6 +145,15 @@ def htb(parent, minor, rate, ceil, op, quantum=65536):
        f'rate {rate}mbit ceil {ceil}mbit burst {burst} cburst {cburst} quantum {quantum}')
 
 
+def classifier(cfg, minor, direction, op):
+    # One flower table per mask instead of a linear chain of port filters.
+    # Explicit handles allow removing one subscriber without touching peers.
+    base = f'filter {op} dev lo parent {ROOT} protocol ip pref '
+    if cfg.get('scheduler') == 'demand':
+        return base + f'{100+direction} handle {minor} flower'
+    return base + str(minor) + (' flower' if op == 'add' else '')
+
+
 def update(old, cfg, ports):
     validate(cfg, ports)
     pool = cfg['pool']
@@ -155,10 +164,12 @@ def update(old, cfg, ports):
         (STATE/'owner').touch()
     else:
         require(cfg['shared'] == previous['shared'], 'Mode change requires service restart')
+        require(cfg.get('scheduler','reserved') == previous.get('scheduler','reserved'),
+                'Scheduler change requires service restart')
     for p in set(existing) - set(ports):
         for d in (0,1):
             m = leaf(p,d)
-            tc(f'filter del dev lo parent {ROOT} protocol ip pref {m}')
+            tc(classifier(previous,m,d,'del'))
             tc(f'class del dev lo classid {ROOT}{m:x}')
     if previous != cfg:
         op = 'change' if old else 'add'
@@ -179,7 +190,7 @@ def update(old, cfg, ports):
             if p not in existing:
                 tc(f'qdisc add dev lo parent {cid} handle {m:x}: fq limit 4096 flow_limit 8 '
                    'quantum 65536')
-                tc(f'filter add dev lo parent {ROOT} protocol ip pref {m} flower '
+                tc(classifier(cfg,m,d,'add') + ' '
                    f'src_ip 127.0.0.1 dst_ip 127.0.0.1 ip_proto tcp {field} {p} classid {cid}')
     return cfg, ports
 
@@ -219,6 +230,8 @@ def serve():
             new, capped = plan()
             if old:
                 require(new[0]["shared"] == old[0]["shared"], "Mode change requires restart")
+                require(new[0].get('scheduler','reserved') == old[0].get('scheduler','reserved'),
+                        'Scheduler change requires restart')
         except (ValueError, KeyError, TypeError, OSError) as exc:
             if not old:
                 raise

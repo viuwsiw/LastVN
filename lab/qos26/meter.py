@@ -36,9 +36,18 @@ async def gateway(pipe, port):
         db.execute('CREATE TABLE usage(nick TEXT PRIMARY KEY,bytes INTEGER)')
         users = [meter('synthetic%d' % i, dict(mbps=0, quota=0), db) for i in range(16)]
         base = 16100 if '--paired' in sys.argv else 0
-        servers = [await asyncio.start_server(m.connection, HOST, base+i if base else 0)
-                   for i,m in enumerate(users)]
-        if '--ab' in sys.argv or '--sustained' in sys.argv or base:
+        if base:
+            servers = []
+            loop = asyncio.get_running_loop()
+            relay = False
+            for i,m in enumerate(users):
+                def factory(m=m):
+                    reader = source['RelayReader']() if relay else asyncio.StreamReader()
+                    return asyncio.StreamReaderProtocol(reader, m.connection)
+                servers.append(await loop.create_server(factory,HOST,base+i))
+        else:
+            servers = [await asyncio.start_server(m.connection, HOST, 0) for m in users]
+        if '--ab' in sys.argv or '--sustained' in sys.argv:
             servers.extend([await source['listen_meter'](m, base+16+i if base else 0)
                             for i,m in enumerate(users)])
         pipe.send([s.sockets[0].getsockname()[1] for s in servers])
@@ -59,6 +68,7 @@ async def gateway(pipe, port):
                 pipe.send(dict(rss_kib=rss, fds=len(os.listdir('/proc/self/fd')),
                                open=sum(len(m.connections) for m in users)))
             else:
+                relay = command.startswith('relay_')
                 command = command.removeprefix('relay_')
                 for m in users:
                     m.apply(dict(mbps=2000 if command == 'cap2000' else 0,
@@ -175,7 +185,7 @@ def trial(listener, ports, pipe, mode, users, flows, direction):
     baseline = rpc(pipe, mode)
     with contextlib.ExitStack() as stack:
         def pair(index):
-            port = listener.getsockname()[1] if direct else ports[index + (16 if mode.startswith('relay_') else 0)]
+            port = listener.getsockname()[1] if direct else ports[index + (16 if len(ports)==32 and mode.startswith('relay_') else 0)]
             client = stack.enter_context(socket.create_connection((HOST, port), timeout=3))
             peer = stack.enter_context(listener.accept()[0])
             for sock in (client, peer):

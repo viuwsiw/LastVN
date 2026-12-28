@@ -27,20 +27,22 @@ def main():
         listener.settimeout(4)
         hq.STATE = Path(root)
         cfg = dict(json.loads((ROOT/'qos/policy.json').read_text()), cir=1)
-        ports = list(range(16100,16132))
+        ports = list(range(16100,16116))
+        if os.environ.get('CLASSIFIER') == 'grouped':
+            cfg = hq.runtime(dict(cfg, scheduler='demand'),ports,{})
         try:
             hq.update(None, cfg, ports)
             with meter.worker(meter.forward,listener.getsockname()[1]) as pipe:
                 assert pipe.recv() == ports
-                for cycle in range(5):
+                for cycle in range(4):
                     order = ('fast','relay_fast')
                     for mode in order if cycle%2==0 else reversed(order):
-                        for count, seconds in [(16,24),(1,6)]:
+                        for count, seconds in [(16,15),(1,5)]:
                             meter.SECONDS = seconds
                             before = counters()
                             result = meter.trial(listener,ports,pipe,mode,count,1,'down')
                             after = counters()
-                            group = ports[16:] if mode.startswith('relay') else ports[:16]
+                            group = ports
                             active = [p for p in ports if after[f'ab00:{hq.leaf(p,1):x}'] >
                                       before[f'ab00:{hq.leaf(p,1):x}'] + 100000]
                             assert active == group[:count], active

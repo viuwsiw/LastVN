@@ -1,12 +1,16 @@
-name: LastVN five minute Meter + HQ
+name: LastVN matched Meter + HQ
 on:
   push:
     branches: [lab/qos-load-26]
-    paths: ['lab/qos26/paired.py','.github/workflows/qos-paired.yml']
+    paths: ['lab/qos26/paired.py','.github/workflows/qos-paired.yml','qos/hq.py']
 permissions:
   contents: read
 jobs:
   combined:
+    strategy:
+      fail-fast: false
+      matrix:
+        classifier: [linear,grouped]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -17,4 +21,4 @@ jobs:
           source /etc/os-release
           test "$ID:$VERSION_ID" = ubuntu:26.04
           echo "$PRETTY_NAME kernel $(uname -r)"
-          sudo unshare -n /usr/bin/python3 -IB lab/qos26/paired.py --paired
+          sudo env CLASSIFIER=${{ matrix.classifier }} unshare -n /usr/bin/python3 -IB lab/qos26/paired.py --paired
