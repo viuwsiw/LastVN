@@ -55,6 +55,9 @@ async def gateway(pipe, port):
             command = await asyncio.to_thread(pipe.recv)
             if command == 'stop':
                 break
+            if command == 'pid':
+                pipe.send(os.getpid())
+                continue
             if command == 'cpu':
                 pipe.send(time.process_time())
                 continue
@@ -70,9 +73,10 @@ async def gateway(pipe, port):
             else:
                 relay = command.startswith('relay_')
                 command = command.removeprefix('relay_')
-                for m in users:
-                    m.apply(dict(mbps=2000 if command == 'cap2000' else 0,
-                                 quota=(1 << 44) if command == 'quota' else 0))
+                for i, m in enumerate(users):
+                    cap = command == 'cap2000' or (command == 'mixed' and i == 13)
+                    quota = command == 'quota' or (command == 'mixed' and i >= 14)
+                    m.apply(dict(mbps=2000 if cap else 0, quota=(1 << 44) if quota else 0))
                 pipe.send([(m.used, m.uploaded) for m in users])
         for server in servers:
             server.close()
@@ -143,10 +147,11 @@ def probe(tx, rx, start, end, samples, done):
     done.set()
 
 
-def measure(rx, start, end, pipe):
+def measure(rx, start, end, pipe, observe=None):
     totals = [0] * len(rx)
     measured = [0] * len(rx)
     buf = bytearray(len(BLOCK))
+    tick = start + 1
     with selectors.DefaultSelector() as sel:
         for i, sock in enumerate(rx):
             sock.setblocking(False)
@@ -155,6 +160,9 @@ def measure(rx, start, end, pipe):
         pct = None
         while sel.get_map():
             now = time.monotonic()
+            if observe and now >= tick and tick < end:
+                observe(now - start, measured)
+                tick += 1
             if now > end + 5:
                 raise TimeoutError('sender drain')
             if now >= start and cpu is None:
@@ -180,7 +188,7 @@ def measure(rx, start, end, pipe):
     return totals, measured, pct, meter_pct
 
 
-def trial(listener, ports, pipe, mode, users, flows, direction):
+def trial(listener, ports, pipe, mode, users, flows, direction, observer=None):
     direct = mode == 'direct'
     baseline = rpc(pipe, mode)
     with contextlib.ExitStack() as stack:
@@ -207,11 +215,14 @@ def trial(listener, ports, pipe, mode, users, flows, direction):
             echo = threading.Thread(target=probe, args=(*ping, start, end, samples, done))
             echo.start()
             writer.send((start, end))
-            totals, measured, cpu, meter_cpu = measure(rx, start, end, pipe)
+            observe = (lambda t, v: observer(t, v, samples)) if observer else None
+            totals, measured, cpu, meter_cpu = measure(rx, start, end, pipe, observe)
             send_cpu = writer.recv()
             echo.join(4)
             if not done.is_set() or not samples or not all(measured):
                 raise RuntimeError('missing probe or flow')
+            if observer:
+                observer(SECONDS, measured, samples)
     final = rpc(pipe, 'totals')
     rates = []
     for i, (old, new) in enumerate(zip(baseline, final)):
