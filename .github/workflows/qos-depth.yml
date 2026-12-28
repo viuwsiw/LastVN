@@ -1,0 +1,26 @@
+name: LastVN FQ stability
+on:
+  push:
+    branches: [lab/qos-load-26]
+    paths: ['lab/qos26/queues.py','.github/workflows/qos-depth.yml']
+permissions:
+  contents: read
+jobs:
+  fq:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1,2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iproute2 iperf3
+          sudo unshare -n /usr/bin/python3 -IB lab/qos26/queues.py candidate
