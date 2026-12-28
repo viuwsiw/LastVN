@@ -46,6 +46,10 @@ LASTOS = runpy.run_path(str(ROOT/'lastos-limits.py'))
 HZ = os.sysconf('SC_CLK_TCK')
 LONG = os.environ.get('LONG') == '1'
 PACING = os.environ.get('PACING') == '1'
+CROWD = os.environ.get('CROWD') == '1'
+if CROWD:
+    sys.path.insert(0, str(SELF.parent))
+    import crowd
 SECONDS = 180 if LONG else 4
 
 
@@ -78,7 +82,11 @@ class Send(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(8)
         try:
-            if self.request.recv(1) != b'G':
+            kind = self.request.recv(1)
+            if CROWD:
+                crowd.transmit(self.request,kind,self.payload)
+                return
+            if kind != b'G':
                 return
             while True:
                 self.request.sendall(self.payload)
@@ -142,6 +150,8 @@ def queues(enable):
         cfg = json.loads((ROOT/'qos/policy.json').read_text())
         cfg.update(cir=1)
         ports = [v['port'] for v in LIMITS.values()]
+        if CROWD and os.environ.get('RELAY') == '1':
+            cfg = hq.runtime(dict(cfg,scheduler='demand',flow_limit=32),ports,LIMITS)
         hq.update(None, cfg, ports)
         assert hq.owned()
     else:
@@ -162,11 +172,15 @@ def configs():
     cert = work/'cert'
     pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
     client = dict(log=log, inbounds=[], outbounds=[], routing=dict(rules=[]))
-    for tag, port, public, path in [('one', 5202, 19450, '/one'), ('two', 5203, 19443, '/two')]:
+    tunnels = [('one', 5202, 19450, '/one',0), ('two', 5203, 19443, '/two',0)]
+    if CROWD:
+        tunnels = [(str(i),5300+i,19450,'/one',i) for i in range(len(clients))]
+        tunnels.extend((str(i+100),5400+i,19443,'/two',i) for i in range(len(clients)))
+    for tag, port, public, path, index in tunnels:
         client['inbounds'].append(dict(tag=tag, listen=LOCAL, port=port,
             protocol='dokodemo-door', settings=dict(address=A, port=5201, network='tcp')))
         client['outbounds'].append(dict(tag=tag, protocol='vless', settings=dict(
-            address=A, port=public, id=clients[0]['id'], encryption='none'),
+            address=A, port=public, id=clients[index]['id'], encryption='none'),
             streamSettings=dict(network='ws', security='tls', wsSettings=dict(host=HOST, path=path),
                 tlsSettings=dict(serverName=HOST, alpn=['http/1.1'], pinnedPeerCertSha256=pin,
                                  certificates=[dict(usage='verify', certificateFile=str(cert))]))))
@@ -236,7 +250,7 @@ def services():
             launch(tag, cmd(ns, str(work/'xray'), 'run', '-c', 'stdin:', unprivileged=True),
                    cfg)
         nginx_dir = work/'nginx'
-        nginx_dir.mkdir(mode=0o700)
+        nginx_dir.mkdir(mode=0o700, exist_ok=CROWD)
         os.chown(nginx_dir, USER.pw_uid, USER.pw_gid)
         os.chown(work/'key', USER.pw_uid, USER.pw_gid)
         config = work/'nginx.conf'
@@ -251,7 +265,8 @@ def services():
             srcs = run(cli, 'ss', '-Hln4t')
             if (all(':'+str(port)+' ' in dests for port in
                     (19443, 19450, 19449, 16201, 16115, 16099, 5201, 5210))
-                    and all(':'+str(port)+' ' in srcs for port in (5202, 5203))):
+                    and all(':'+str(port)+' ' in srcs for port in
+                            ((5300,5315,5400,5415) if CROWD else (5202,5203)))):
                 break
             time.sleep(.05)
         else:
@@ -414,7 +429,13 @@ def probe():
     print('WS_PROBE_OK')
 
 
-if mode == 'probe':
+if CROWD and mode == 'probe':
+    crowd.run_all(sys.modules[__name__])
+elif CROWD and mode == 'read':
+    assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+cli).st_ino
+    drop_privileges()
+    crowd.read(*map(int,sys.argv[6:]))
+elif mode == 'probe':
     probe()
 elif mode == 'read':
     assert os.stat('/proc/self/ns/net').st_ino == os.stat('/run/netns/'+cli).st_ino
