@@ -176,6 +176,10 @@ def configs():
     if CROWD:
         tunnels = [(str(i),5300+i,19450,'/one',i) for i in range(len(clients))]
         tunnels.extend((str(i+100),5400+i,19443,'/two',i) for i in range(len(clients)))
+        if crowd.EARLY:
+            early_path = runpy.run_path(str(ROOT/'core-routing'/'ws_early.py'))['early_path']
+            tunnels.extend([('ed1',5350,19450,early_path('/one'),0),
+                            ('ed2',5450,19443,early_path('/two'),0)])
     for tag, port, public, path, index in tunnels:
         client['inbounds'].append(dict(tag=tag, listen=LOCAL, port=port,
             protocol='dokodemo-door', settings=dict(address=A, port=5201, network='tcp')))

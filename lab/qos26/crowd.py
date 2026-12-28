@@ -15,6 +15,7 @@ import time
 
 REQUESTS = {b'L':10,b'M':250,b'G':1000,b'H':2000}
 DURATION = 10
+EARLY = os.environ.get('EARLY') == '1'
 
 
 def transmit(sock, kind, payload):
@@ -63,11 +64,15 @@ def read(port, users, request):
         buf = bytearray(262144)
         start = time.monotonic()+2
         end = start+DURATION
-        samples, errors = [], []
-        thread = threading.Thread(target=probe,args=(port,end,samples,errors),daemon=True)
+        samples, errors, early, failed = [], [], [], []
+        targets = [(port,end,samples,errors)]
+        if EARLY:
+            targets.append((port+50,end,early,failed))
+        probes = [threading.Thread(target=probe,args=t,daemon=True) for t in targets]
         while time.monotonic() < end:
-            if time.monotonic() >= start and thread.ident is None:
-                thread.start()
+            if time.monotonic() >= start and probes[0].ident is None:
+                for thread in probes:
+                    thread.start()
             ready,_,_ = select.select(peers,[],[],2)
             assert ready
             for s in ready:
@@ -78,14 +83,23 @@ def read(port, users, request):
                     totals[s] += n
                     if s is peers[0]:
                         seconds[int(dt)] += n
-        thread.join(3)
-        assert not thread.is_alive() and samples and min(totals.values()) > 0
+        for thread in probes:
+            thread.join(3)
+            assert not thread.is_alive()
+        assert samples and min(totals.values()) > 0
         rates = [round(x*8e-6/DURATION,2) for x in totals.values()]
         samples.sort()
+        extra = {}
+        if EARLY:
+            early.sort()
+            extra = dict(ed_errors=len(failed),ed_samples=len(early),
+                         ed_p95=round(early[math.ceil(.95*len(early))-1],1) if early else None,
+                         ed_median=round(early[len(early)//2],1) if early else None,
+                         median=round(samples[len(samples)//2],1))
         print(json.dumps(dict(users=users,background=request if users>1 else 0,
             mbps=round(sum(rates),2), user_mbps=rates, primary=rates[0],
             primary_sec=[round(x*8e-6,1) for x in seconds], errors=len(errors),
-            p95_ms=round(samples[math.ceil(.95*len(samples))-1],1),samples=len(samples))))
+            p95_ms=round(samples[math.ceil(.95*len(samples))-1],1),samples=len(samples),**extra)))
 
 
 def counters(ws):
@@ -105,6 +119,8 @@ def run_all(ws):
                'limit','12000','delay','25ms','rate','25000mbit')
     cases = [(1,1000),(16,10),(16,250),(4,1000),(8,1000),(16,1000),(16,2000),(1,1000)]
     for profile,port in [('ws2_old',5400),('ws2_new',5400),('ws1',5300)]:
+        if EARLY and profile=='ws2_old':
+            continue
         os.environ['RELAY'] = '1' if profile=='ws2_new' else '0'
         with ws.services() as procs:
             if port==5400:
@@ -132,6 +148,8 @@ def run_all(ws):
                         assert billed==0
                     print('CROWD',json.dumps(dict(profile=profile,**result,cpu=spent,
                                                    meter_bytes=billed)),flush=True)
+                    if EARLY:
+                        assert result['ed_samples'] and not result['ed_errors']
             finally:
                 if port==5400:
                     sp.run(ws.helper('disable'),check=True)
