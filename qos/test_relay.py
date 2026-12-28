@@ -40,6 +40,31 @@ class Relay(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.001)
         return *client, *gateway
 
+    async def test_credit_is_shared_bounded_and_directional(self):
+        self.m.apply(dict(quota=0,mbps=8))
+        async with asyncio.timeout(3):
+            cr,cw,gr,gw = await self.connect()
+            self.assertFalse(self.m.immediate(2001,False))
+            self.assertTrue(self.m.immediate(1950,False))
+            self.assertTrue(self.m.immediate(1950,True))
+            async with self.m.locks[0]:
+                self.assertFalse(self.m.immediate(1,False))
+            await self.connect()
+            self.assertFalse(self.m.immediate(1,False))
+            gw.write(b'x'*160000)
+            started = asyncio.get_running_loop().time()
+            self.assertEqual(await cr.readexactly(160000),b'x'*160000)
+            self.assertGreater(asyncio.get_running_loop().time()-started,.147)
+            self.assertEqual(self.m.used,160000)
+
+    async def test_quota_fast_path_stops_before_final_byte(self):
+        self.m.apply(dict(quota=100,mbps=0))
+        self.assertTrue(self.m.immediate(99,True))
+        self.assertFalse(self.m.immediate(100,False))
+        self.m.uploaded = 50
+        self.assertFalse(self.m.immediate(50,False))
+        self.assertFalse(self.m.immediate(51,True))
+
     async def test_order_and_backpressure(self):
         async with asyncio.timeout(12):
             cr, cw, gr, gw = await self.connect()

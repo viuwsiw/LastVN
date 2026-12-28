@@ -11,6 +11,8 @@ import time
 KNOWN = {
     "1d99969a5b3dab876140be086e0ce7726ce16abfb0d9f7ab21b7cacea9f9bb52": "DUPLEX_STANDARD",
     "371a2f80bcd41802b8115d4c8e92550b3331c25f103b5ce70c48cef7c1e7e0fe": "FAST_PATH",
+    # Same Meter.forward with idle pacing credit bounded to a single 2 ms slice.
+    "2a196155c598a4327b8bc8769abf18d6aa38a79ef8abd009950e01670101088d": "FAST_PATH",
 }
 
 
