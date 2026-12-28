@@ -50,6 +50,7 @@ def memory():
 def probe(done, delays):
     # An additional bidirectional echo on the same pair of HTB leaves as user 0.
     with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((LO,18500))
         listener.listen()
         with socket.create_connection((LO,18500), timeout=1) as client, listener.accept()[0] as srv:
