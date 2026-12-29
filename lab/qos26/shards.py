@@ -148,7 +148,9 @@ def faults(group, server):
     tx,rx = pair(0)
     with tx,rx:
         tx.sendall(bytes(65537))
-        assert len(rx.recv(65537,socket.MSG_WAITALL)) == 65536
+        # A timed socket may return a partial chunk even with MSG_WAITALL.
+        delivered = sum(map(len, iter(lambda: rx.recv(65537), b'')))
+        assert delivered == 65536, delivered
     after = meter.rpc(group,'totals')[0]
     assert after == (before[0],before[1]+65536)
     # Fail closed. Never reconstruct a dead shard from potentially stale totals.
@@ -179,6 +181,10 @@ def main():
     print('CORES',len(os.sched_getaffinity(0)),flush=True)
     with tempfile.TemporaryDirectory() as root, socket.create_server((meter.HOST,0)) as server:
         server.settimeout(4)
+        with contextlib.ExitStack() as stack:
+            db = stack.enter_context(contextlib.closing(sqlite3.connect(':memory:')))
+            db.execute('CREATE TABLE settled(id INTEGER PRIMARY KEY,down INTEGER,up INTEGER)')
+            faults(Group(stack,4,server.getsockname()[1],db),server)
         for workers in (1,2,3,4):
             with contextlib.ExitStack() as stack:
                 db = stack.enter_context(contextlib.closing(sqlite3.connect(Path(root)/str(workers))))
