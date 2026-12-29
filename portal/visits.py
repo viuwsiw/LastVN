@@ -141,6 +141,17 @@ def presence(db,token,check):
 
 
 def stats(db):
+    if type(db).__module__=='pg_accounts' and type(db).__name__=='AccountDB':
+        try:
+            from stats_cache import summary
+        except ImportError:
+            pass
+        else:
+            return summary(db,day(time.time()),_stats)
+    return _stats(db)
+
+
+def _stats(db):
     now=int(time.time())
     today=day(now)
     totals=db.execute('SELECT coalesce(sum(visits),0),coalesce(sum(logins),0) FROM portal_days').fetchone()

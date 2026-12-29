@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """LastVN local VNC dashboard. No network listener, logins or browser."""
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import fcntl
 import mmap
@@ -21,6 +22,7 @@ BASE = Path(__file__).resolve().parent
 import runpy
 people_ui = runpy.run_path(str(BASE/'people.py'))
 W,H = 1280,800
+FPS = 30
 FG, MUTED, TEAL, BLUE, ORANGE = '#f1f5fb','#9baec4','#50e2bc','#7facff','#ffbf71'
 PANEL,EDGE = '#131f31','#26364b'
 UNITS = [('Xray','xray'),('LastOS','lastos-limits'),('Smart QoS','lastvn-hq'),
@@ -79,13 +81,21 @@ class Model:
         self.refresh_people=0
         self.boxes=[]
 
-    def tick(self):
+    def tick(self,worker=None):
         old = self.data
         s = snapshot()
         dt = max(.001,s['t']-old['t'])
         self.hist.append([max(0,s[k]-old[k])*8e-6/dt for k in ('rx','tx')])
         self.cpu = max(0,min(100,100*(1-(s['idle']-old['idle'])/max(1,s['cpu']-old['cpu']))))
         self.prev,self.data = old,s
+        if worker:
+            if self.page==3 and s['t']>=self.refresh_people:
+                worker.start('accounts',people_ui['accounts'])
+                self.refresh_people=s['t']+3
+            if s['t']>=self.next:
+                worker.start('states',services)
+                self.next=s['t']+5
+            return
         if self.page==3 and s['t']>=self.refresh_people:
             try:
                 self.people,self.fresh=people_ui['accounts']()
@@ -129,11 +139,89 @@ def brand():
         return rgb.crop(box).resize((44,44),Image.Resampling.LANCZOS) if box else rgb.resize((44,44))
 
 
+class Poller:
+    """Never wait for external commands on the input thread."""
+    def __init__(self):
+        self.pool=ThreadPoolExecutor(max_workers=2)
+        self.pending={}
+
+    def start(self,k,fn):
+        if k not in self.pending:
+            self.pending[k]=self.pool.submit(fn)
+
+    def collect(self,m):
+        repaint=False
+        for key,f in list(self.pending.items()):
+            if not f.done():
+                continue
+            del self.pending[key]
+            if key=='states':
+                m.states=f.result() if not f.exception() else ['unknown']*len(UNITS)
+                repaint=True
+            elif m.page==3:
+                m.people,m.fresh=f.result() if not f.exception() else ([],False)
+                repaint=True
+        return repaint
+
+
+class Chart:
+    """Render a second of samples once. The viewport pans by subpixels."""
+    origin=(393,365)
+    width,height=816,177
+    step=815/60
+
+    def __init__(self,m,top):
+        self.start=m.data['t']
+        self.strip=Image.new('RGB',(self.width+16,self.height),PANEL)
+        d=ImageDraw.Draw(self.strip)
+        for j in range(5):
+            d.line((0,6+j*41,self.width+15,6+j*41),EDGE)
+        ys=[]
+        for k,col in enumerate((TEAL,BLUE)):
+            points=[(round(815+(1-i)*self.step),round(170-v[k]*164/top))
+                    for i,v in enumerate(reversed(m.hist))]
+            ys.extend(y for x,y in points)
+            if len(points)>1:
+                d.line(points,col,3,joint='curve')
+            if points:
+                x,y=points[0]
+                d.ellipse((x-3,y-3,x+3,y+3),col)
+        self.y0=min(ys,default=170)-4
+        self.strip=self.strip.crop((0,self.y0,self.width+16,max(ys,default=170)+5))
+        self.height=self.strip.height
+        self.origin=(393,365+self.y0)
+        self.phase=None
+
+    def frame(self,now):
+        phase=min(1.,max(0.,now-self.start))*self.step
+        if phase==self.phase:
+            return None
+        self.phase=phase
+        a=int(phase)
+        one=self.strip.crop((a,0,a+self.width,self.height))
+        two=self.strip.crop((a+1,0,a+1+self.width,self.height))
+        return Image.blend(one,two,phase-a)
+
+
+@lru_cache(maxsize=256)
+def glyph(text,size,bold,side):
+    f=font(size,bold)
+    anchor=side+'m'
+    l,t,r,b=f.getbbox(text,anchor=anchor)
+    mask=Image.new('L',(max(1,r-l),max(1,b-t)))
+    ImageDraw.Draw(mask).text((-l,-t),text,font=f,fill=255,anchor=anchor)
+    return mask,l,t
+
+
 def draw(m):
     image = Image.new('RGB',(W,H),'#0a111e')
     d = ImageDraw.Draw(image)
     def label(x,y,t,size=18,c=FG,b=False,side='l'):
-        d.text((x,y),str(t),font=font(size,b),fill=c,anchor=side+'m')
+        if m.page==3:
+            d.text((x,y),str(t),font=font(size,b),fill=c,anchor=side+'m')
+        else:
+            mask,l,top=glyph(str(t),size,b,side)
+            image.paste(c,(x+l,y+top,x+l+mask.width,y+top+mask.height),mask)
     def card(x,y,r,z,c=PANEL,edge=EDGE):
         d.rounded_rectangle((x,y,r,z),15,c,edge,width=1)
     def bar(x,y,w,value,color):
@@ -141,6 +229,7 @@ def draw(m):
         if value>0:
             d.rounded_rectangle((x,y,x+max(6,int(w*min(value,1))),y+7),4,color)
     m.boxes=[]
+    m.chart=None
     s=m.data
     active=m.states.count('active')
     health = active==len(UNITS)
@@ -202,13 +291,8 @@ def draw(m):
             y=371+j*41
             d.line((393,y,1208,y),EDGE)
             label(374,y,f'{top*(4-j)/4:.0f}',13,MUTED,False,'r')
-        for k,col in enumerate((TEAL,BLUE)):
-            points=[(1208-i*815/60,535-v[k]*164/top) for i,v in enumerate(reversed(m.hist))]
-            if len(points)>1:
-                d.line(points,col,3,joint='curve')
-            if points:
-                x,y=points[0]
-                d.ellipse((x-4,y-4,x+4,y+4),col)
+        m.chart=Chart(m,top)
+        image.paste(m.chart.frame(time.monotonic()),m.chart.origin)
         label(315,561,'Мбит/с',13,MUTED)
         label(393,561,'Вход',14,TEAL,True)
         label(461,561,'Выход',14,BLUE,True)
@@ -330,6 +414,17 @@ class Surface:
             cursor(img,0,0)
         self.blit(img,x,y)
 
+    def animate(self,chart,now):
+        patch=chart.frame(now)
+        if patch is None:
+            return
+        x,y=chart.origin
+        self.last.paste(patch,(x,y))
+        self.blit(patch,x,y)
+        px,py=self.position
+        if px<x+patch.width and px+21>x and py<y+patch.height and py+30>y:
+            self.tile(px,py,True)
+
     def present(self,base,x,y):
         changed=base is not self.last
         if not changed and self.position==(x,y):
@@ -368,17 +463,20 @@ def gui():
         signal.signal(sig,end)
     screen=mmap.mmap(fb,W*H*4)
     surface=Surface(screen)
+    worker=Poller()
     try:
         # Keep the VT in text mode so even a hard kill leaves a usable console.
         tty.setraw(0)
         os.write(1,b'\x1b[?25l\x1b[2J\x1b[H')
         x,y=W//2,H//2
-        base=None
+        base=model.chart=None
         due=0
         dirty=True
-        paint=0
+        paint=frame=time.monotonic()
         while active():
             timeout=min(due,paint) if dirty else due
+            if model.chart is not None or worker.pending:
+                timeout=min(timeout,frame)
             ready,_,_=select.select([0,*devices],[],[],max(0,min(.25,timeout-time.monotonic())))
             clicks=[]
             for fd in ready:
@@ -410,17 +508,26 @@ def gui():
                 if index in (4,5):
                     due=0
             if time.monotonic()>=due:
-                model.tick()
-                due=time.monotonic()+1
+                model.tick(worker)
+                due=due+1 if due>model.data['t']-.1 else model.data['t']+1
+                base=None
+            if worker.collect(model):
                 base=None
             if base is None:
                 base=draw(model)
                 dirty=True
+                paint=0
             if dirty and time.monotonic()>=paint and active():
                 surface.present(base,x,y)
                 dirty=False
                 paint=time.monotonic()+1/60
+            now=time.monotonic()
+            if now>=frame:
+                if model.chart is not None and base is surface.last and active():
+                    surface.animate(model.chart,now)
+                frame+= (1+int((now-frame)*FPS))/FPS
     finally:
+        worker.pool.shutdown(wait=False,cancel_futures=True)
         termios.tcsetattr(0,termios.TCSAFLUSH,old)
         os.write(1,b'\x1b[0m\x1b[?25h\x1b[2J\x1b[H')
         screen.close()
@@ -477,6 +584,15 @@ def selftest():
             expect=base.copy()
             cursor(expect,x,y)
             assert screen==expect.tobytes('raw','BGRX')
+    m.hist=deque([(i*11%131,i*23%117) for i in range(61)],maxlen=61)
+    m.data['t']=time.monotonic()
+    base=draw(m)
+    surface.present(base,657,430)
+    for i in range(FPS):
+        surface.animate(m.chart,m.data['t']+(i+1)/FPS)
+        expect=base.copy()
+        cursor(expect,657,430)
+        assert screen==expect.tobytes('raw','BGRX')
     surface.written=0
     start=time.monotonic()
     for i in range(1000):
