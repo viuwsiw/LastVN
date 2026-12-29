@@ -185,6 +185,9 @@ def run_all(ws):
     tune = compare_ws and os.environ.get('BUFFER_AB')=='1'
     memory_ab = tune and os.environ.get('TCP_POOL_AB')=='1'
     proxy_ab = memory_ab and os.environ.get('PROXY_AB')=='1'
+    latency_ab = proxy_ab and os.environ.get('DE_LATENCY_AB')=='1'
+    # Keep the remote receiver and simulated WAN fixed. Change DE only.
+    trials = [('fq_codel',64),('fq',64),('fq',16),('fq_codel',16)]
     if tune:
         cases = [(1,2000),(16,2000),(16,2000),(1,2000)]
     series=[('ws2_old',5400,None),('ws2_new',5400,None),('ws1',5300,None)]
@@ -192,9 +195,17 @@ def run_all(ws):
         series=[(name,port,kib) for name,port in [('ws2_new',5400),('ws1',5300)]
                 for kib in ((1024,) if memory_ab else (1024,128))]
     if proxy_ab:
-        series = series * 3
+        series = series * (len(trials) if latency_ab else 3)
     for step,(profile,port,initial) in enumerate(series):
-        if proxy_ab:
+        if latency_ab:
+            os.environ['LAB_PROXY_KIB']='64'
+            qdisc,ceiling = trials[step//2]
+            ws.run(ws.de,'tc','qdisc','replace','dev','edge','root',qdisc)
+            ws.run(ws.de,'sysctl','-qw','net.ipv4.tcp_congestion_control=bbr',
+                   'net.ipv4.tcp_notsent_lowat=131072','net.ipv4.tcp_limit_output_bytes=4194304')
+            assert ws.run(ws.de,'sysctl','-n','net.ipv4.tcp_congestion_control')=='bbr'
+            assert ws.run(ws.de,'tc','qdisc','show','dev','edge').startswith('qdisc '+qdisc+' ')
+        elif proxy_ab:
             os.environ['LAB_PROXY_KIB'] = str((4,16,64)[step//2])
         if SMART and profile!='ws2_new' and not (compare_ws and port==5300):
             continue
@@ -221,13 +232,16 @@ def run_all(ws):
                 if proxy_ab:
                     cases = [(1,2000),(16,2000)]
                     variants = [(4,64)]
+                if latency_ab:
+                    cases = [(1,2000),(16,250),(16,2000)]
                 if os.environ.get('WINDOWS') == '1':
                     variants = [(1,16),(1,32),(4,16),(4,32)]
                 for count,rate,streams,buffer in [(n,r,s,b) for n,r in cases for s,b in variants]:
                     for ns,field in [(ws.de,'wmem'),(ws.cli,'rmem')]:
                         param = 'net.ipv4.tcp_'+field
                         parts = ws.run(ns,'sysctl','-n',param).split()
-                        ws.run(ns,'sysctl','-qw',param+'='+' '.join([*parts[:2],str(buffer<<20)]))
+                        cap=ceiling if latency_ab and ns==ws.de else buffer
+                        ws.run(ns,'sysctl','-qw',param+'='+' '.join([*parts[:2],str(cap<<20)]))
                     os.environ.update(STREAMS=str(streams),BUFFER=str(buffer))
                     time.sleep(.6)
                     for ns in (ws.de,ws.cli):
@@ -256,6 +270,8 @@ def run_all(ws):
                         if proxy_ab:
                             extra.update(proxy_kib=int(os.environ['LAB_PROXY_KIB']),
                                          retrans=ws.retrans(procs['nginx'])-retrans)
+                            if latency_ab:
+                                extra.update(qdisc=qdisc,de_wmem_mib=ceiling,cc='bbr')
                     spent = {k:round((v-cpu[k])*100/elapsed,1) for k,v in ws.cpu(procs).items()}
                     billed = ws.accounted(procs['meter'])-base
                     if port==5400:

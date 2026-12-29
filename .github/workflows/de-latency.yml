@@ -1,0 +1,34 @@
+name: LastVN DE latency and TCP queues on isolated Ubuntu
+on:
+  push:
+    branches: [lab/performance-v2]
+    paths: ['.github/workflows/de-latency.yml']
+permissions:
+  contents: read
+jobs:
+  ws:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends iproute2 iputils-ping iperf3 nginx openssl util-linux procps
+          (cd core-routing && /usr/bin/python3 -B -c 'from pathlib import Path; import os,stable_core; stable_core.fetch(Path(os.environ["RUNNER_TEMP"]))')
+      - name: Test BBR with two queue types and two send ceilings
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(getconf PAGE_SIZE)" = 4096
+          sudo modprobe tcp_bbr || grep -w bbr /proc/sys/net/ipv4/tcp_available_congestion_control
+          old=$(sysctl -n net.ipv4.tcp_mem)
+          trap 'sudo sysctl -qw "net.ipv4.tcp_mem=$old"' EXIT
+          for pair in "393216 524288"; do
+            sudo sysctl -w "net.ipv4.tcp_mem=98304 $pair"
+            sudo env RUNNER_TEMP="$RUNNER_TEMP" CROWD=1 EARLY=1 SMART=1 COMPARE_WS=1 BUFFER_AB=1 TCP_POOL_AB=1 PROXY_AB=1 DE_LATENCY_AB=1 bash lab/qos26/ws.sh
+          done
