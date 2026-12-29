@@ -1,0 +1,21 @@
+name: LastOS isolated subscriber process scaling
+on:
+  push:
+    branches: [lab/performance-v2]
+    paths: ['.github/workflows/lastos-shards.yml', 'lab/qos26/shards.py', 'lab/qos26/meter.py']
+permissions:
+  contents: read
+jobs:
+  shards:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          echo "$PRETTY_NAME kernel $(uname -r)"
+          sudo unshare -n bash -ec 'ip link set lo up
+            exec runuser -u "$SUDO_USER" -- /usr/bin/python3 -IBu lab/qos26/shards.py'

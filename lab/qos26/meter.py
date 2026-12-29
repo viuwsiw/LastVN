@@ -196,7 +196,7 @@ def by_account(counts, users, flows):
     return [sum(counts[i:i+flows]) for i in range(0,len(counts),flows)]
 
 
-def trial(listener, ports, pipe, mode, users, flows, direction, observer=None):
+def trial(listener, ports, pipe, mode, users, flows, direction, observer=None, *, source=sender):
     direct = mode == 'direct'
     baseline = rpc(pipe, mode)
     with contextlib.ExitStack() as stack:
@@ -215,7 +215,7 @@ def trial(listener, ports, pipe, mode, users, flows, direction, observer=None):
         ping = pair(0)
         samples = []
         done = threading.Event()
-        with worker(sender, tx) as writer:
+        with worker(source, tx) as writer:
             if writer.recv() != 'ready':
                 raise RuntimeError('sender not ready')
             start = time.monotonic() + WARMUP
