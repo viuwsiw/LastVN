@@ -18,6 +18,8 @@ import tty
 from PIL import Image, ImageDraw, ImageFont, ImageChops
 
 BASE = Path(__file__).resolve().parent
+import runpy
+people_ui = runpy.run_path(str(BASE/'people.py'))
 W,H = 1280,800
 FG, MUTED, TEAL, BLUE, ORANGE = '#f1f5fb','#9baec4','#50e2bc','#7facff','#ffbf71'
 PANEL,EDGE = '#131f31','#26364b'
@@ -26,7 +28,7 @@ UNITS = [('Xray','xray'),('LastOS','lastos-limits'),('Smart QoS','lastvn-hq'),
          ('HAProxy','haproxy'),('Подписки','lastvn-subscription'),('Портал','lastvn-portal'),
          ('Docker','docker')]
 BUTTONS = [(24,156,221,210),(24,222,221,276),(24,288,221,342),
-           (24,698,221,756),(1060,36,1238,82)]
+           (24,698,221,756),(1060,36,1238,82),(24,354,221,408)]
 EVENT = struct.Struct('@llHHi')
 
 
@@ -70,6 +72,12 @@ class Model:
         self.states = services()
         self.next = time.monotonic()+5
         self.page = 0
+        self.people=[]
+        self.person=None
+        self.offset=0
+        self.fresh=False
+        self.refresh_people=0
+        self.boxes=[]
 
     def tick(self):
         old = self.data
@@ -78,14 +86,32 @@ class Model:
         self.hist.append([max(0,s[k]-old[k])*8e-6/dt for k in ('rx','tx')])
         self.cpu = max(0,min(100,100*(1-(s['idle']-old['idle'])/max(1,s['cpu']-old['cpu']))))
         self.prev,self.data = old,s
+        if self.page==3 and s['t']>=self.refresh_people:
+            try:
+                self.people,self.fresh=people_ui['accounts']()
+            except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                self.people,self.fresh=[],False
+            self.refresh_people=s['t']+3
         if s['t']>=self.next:
             self.states = services()
             self.next = time.monotonic()+5
 
     def press(self,index):
-        if index in (0,1,2):
-            self.page=index
+        if index in (0,1,2,5):
+            self.page=3 if index==5 else index
+            self.refresh_people=0
+            self.person=None
+            self.offset=0
+        if isinstance(index,tuple) and index[0]=='account':
+            self.person=index[1]
+            self.offset=0
+        if index=='back':
+            self.person=None
+            self.offset=0
+        if index in ('prev','next'):
+            self.offset=max(0,self.offset+(1 if index=='next' else -1))
         if index==4:
+            self.refresh_people=0
             self.next=0
         return index!=3
 
@@ -114,6 +140,7 @@ def draw(m):
         d.rounded_rectangle((x,y,x+w,y+7),4,'#293952')
         if value>0:
             d.rounded_rectangle((x,y,x+max(6,int(w*min(value,1))),y+7),4,color)
+    m.boxes=[]
     s=m.data
     active=m.states.count('active')
     health = active==len(UNITS)
@@ -123,24 +150,26 @@ def draw(m):
     image.paste(brand(),(33,38))
     label(97,60,'LastVN',29,FG,True)
     label(34,114,'DE  /  UBUNTU 26.04',14,MUTED,True)
-    for i,title in enumerate(['Обзор','Сеть','Службы']):
-        x,y,r,z=BUTTONS[i]
+    for i,title in enumerate(['Обзор','Сеть','Службы','Пользователи']):
+        x,y,r,z=BUTTONS[i if i<3 else 5]
         if i==m.page:
             card(x,y,r,z,'#153a3e','#215454')
         label(x+20,y+27,'0'+str(i+1),14,TEAL if i==m.page else MUTED,True)
-        label(x+56,y+27,title,18,TEAL if i==m.page else FG,True)
+        label(x+51,y+27,title,16 if i==3 else 18,TEAL if i==m.page else FG,True)
     label(34,577,'Время работы',15,MUTED)
     up=s['uptime']
     label(34,612,f"{up//86400} д  {up//3600%24:02} ч  {up//60%60:02} м",19,FG,True)
     label(34,663,'Esc  ·  выход в оболочку',14,MUTED)
     card(*BUTTONS[3],'#223148','#3a4b64')
     label(122,727,'>_  Терминал',19,FG,True,'m')
-    label(286,57,['Обзор сервера','Сетевые показатели','Службы сервера'][m.page],30,FG,True)
+    label(286,57,['Обзор сервера','Сетевые показатели','Службы сервера','Пользователи'][m.page],30,FG,True)
     label(1034,60,time.strftime('%H:%M:%S UTC',time.gmtime()),17,MUTED,False,'r')
     card(*BUTTONS[4])
     label(1149,59,'Обновить',17,TEAL,True,'m')
     d.line((286,107,1238,107),EDGE)
-    if m.page==2:
+    if m.page==3:
+        people_ui['render'](m,label,card,font,FG,MUTED,TEAL,ORANGE,m.boxes)
+    elif m.page==2:
         label(286,145,'Состояние systemd   /   обновление каждые 5 секунд',17,MUTED)
         for i,((name,unit),state) in enumerate(zip(UNITS,m.states)):
             x,y=286+i%2*486,181+i//2*116
@@ -192,7 +221,7 @@ def draw(m):
         label(690,645,f'Порог нагрузки TCP      {threshold} МиБ',16,MUTED)
         label(690,685,f"Эпизоды с загрузки ОС       {s['pressure']:,}",16)
         label(690,722,f"Сбросы на приёме TCP       {s['drops']:,}",16)
-    label(287,778,'1–3   Разделы       R   Обновить       Esc   Терминал',14,MUTED)
+    label(287,778,'1–4   Разделы       R   Обновить       Esc   Терминал',14,MUTED)
     label(1238,778,'LASTVN   /   DE',14,MUTED,True,'r')
     return image
 
@@ -207,7 +236,7 @@ class Pointer:
         self.pressed=False
         self.ignore=False
 
-    def feed(self,data,axes):
+    def feed(self,data,axes,boxes=()):
         clicks=[]
         for _,_,kind,code,value in EVENT.iter_unpack(data):
             if kind==0 and code==3:
@@ -215,7 +244,12 @@ class Pointer:
                 self.pressed=False
             if kind==0 and code==0:
                 if self.pressed:
-                    clicks.append(hit(self.x,self.y))
+                    action=hit(self.x,self.y)
+                    for (l,t,r,b),target in boxes:
+                        if l<=self.x<=r and t<=self.y<=b:
+                            action=target
+                            break
+                    clicks.append(action)
                 self.pressed=self.ignore=False
             if self.ignore:
                 continue
@@ -353,6 +387,8 @@ def gui():
                     if not keys or any(k in keys for k in (3,4,27,113,81)):
                         return
                     for k in keys:
+                        if k==52:
+                            clicks.append(5)
                         if k in b'123':
                             clicks.append(k-49)
                         if k in b'rR':
@@ -364,14 +400,14 @@ def gui():
                     pointer,axes=devices[fd]
                     if not axes:
                         pointer.x,pointer.y=x,y
-                    clicks.extend(pointer.feed(events,axes))
+                    clicks.extend(pointer.feed(events,axes,model.boxes))
                     x,y=pointer.x,pointer.y
                     dirty=True
             for index in clicks:
                 if not model.press(index):
                     return
                 base=None
-                if index==4:
+                if index in (4,5):
                     due=0
             if time.monotonic()>=due:
                 model.tick()
@@ -414,6 +450,22 @@ def selftest():
             cursor(frame,800,400)
             assert len(frame.tobytes('raw','BGRX'))==W*H*4
     assert hit(0,0) is None
+    assert m.page==3
+    example=dict(time=int(time.time()),platform='Android',model='Phone',client='INCY')
+    m.people=[dict(name='Demo'+str(i),devices=[example]*5,live=dict(count=8,download=99.5,upload=7.8),ips=[],cap=0) for i in range(10)]
+    m.fresh=True
+    draw(m)
+    assert len(m.boxes)==10
+    m.press(m.boxes[0][1])
+    draw(m)
+    assert m.person=='Demo0'
+    m.press('next')
+    draw(m)
+    assert m.offset==1
+    m.press('back')
+    assert m.person is None
+    stats=[dict(email='Demo0',ips=[dict(ip=x,lastSeen=stamp) for x,stamp in [('127.0.0.1',99),('1.1.1.1',50),('8.8.8.8',99),('9.9.9.9',99)]])]
+    assert people_ui['peer_map'](stats,{'Demo0'},100,{'127.0.0.1','1.1.1.1','8.8.8.8'})=={'Demo0':['8.8.8.8']}
     screen=bytearray(W*H*4)
     surface=Surface(screen)
     for page in [0,1,2,0]:
