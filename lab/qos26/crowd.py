@@ -171,8 +171,11 @@ def run_all(ws):
                  (13,2000),(16,2000),(16,250),(1,2000)]
         if os.environ.get('WINDOWS') == '1':
             cases = [(1,2000),(2,2000),(4,2000),(8,2000),(1,2000)]
+    compare_ws = SMART and os.environ.get('COMPARE_WS') == '1'
+    if compare_ws:
+        cases = [(1,2000),(5,250),(12,2000),(16,2000),(1,2000)]
     for profile,port in [('ws2_old',5400),('ws2_new',5400),('ws1',5300)]:
-        if SMART and profile!='ws2_new':
+        if SMART and profile!='ws2_new' and not (compare_ws and port==5300):
             continue
         if EARLY and profile=='ws2_old':
             continue
@@ -182,7 +185,7 @@ def run_all(ws):
             if port==5400:
                 sp.run(ws.helper('enable'),check=True)
             try:
-                if SMART:
+                if SMART and port==5400:
                     ticker = sp.Popen(ws.helper('tick'))
                 variants = [(STREAMS,BUFFER)]
                 if os.environ.get('WINDOWS') == '1':
