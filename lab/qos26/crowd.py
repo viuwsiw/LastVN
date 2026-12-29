@@ -184,13 +184,18 @@ def run_all(ws):
         cases = [(1,2000),(5,250),(12,2000),(16,2000),(1,2000)]
     tune = compare_ws and os.environ.get('BUFFER_AB')=='1'
     memory_ab = tune and os.environ.get('TCP_POOL_AB')=='1'
+    proxy_ab = memory_ab and os.environ.get('PROXY_AB')=='1'
     if tune:
         cases = [(1,2000),(16,2000),(16,2000),(1,2000)]
     series=[('ws2_old',5400,None),('ws2_new',5400,None),('ws1',5300,None)]
     if tune:
         series=[(name,port,kib) for name,port in [('ws2_new',5400),('ws1',5300)]
                 for kib in ((1024,) if memory_ab else (1024,128))]
-    for profile,port,initial in series:
+    if proxy_ab:
+        series = series * 3
+    for step,(profile,port,initial) in enumerate(series):
+        if proxy_ab:
+            os.environ['LAB_PROXY_KIB'] = str((4,16,64)[step//2])
         if SMART and profile!='ws2_new' and not (compare_ws and port==5300):
             continue
         if EARLY and profile=='ws2_old':
@@ -213,6 +218,9 @@ def run_all(ws):
                 if memory_ab:
                     cases = [(16,2000)]
                     variants = [(4,64),(4,16),(1,64)]
+                if proxy_ab:
+                    cases = [(1,2000),(16,2000)]
+                    variants = [(4,64)]
                 if os.environ.get('WINDOWS') == '1':
                     variants = [(1,16),(1,32),(4,16),(4,32)]
                 for count,rate,streams,buffer in [(n,r,s,b) for n,r in cases for s,b in variants]:
@@ -229,6 +237,8 @@ def run_all(ws):
                     base = ws.accounted(procs['meter'])
                     cpu = ws.cpu(procs)
                     extra={}
+                    if proxy_ab:
+                        retrans = ws.retrans(procs['nginx'])
                     if tune:
                         stop=threading.Event()
                         peaks=[]
@@ -243,6 +253,9 @@ def run_all(ws):
                         sampler.join(2)
                         assert len(peaks)>20
                         extra=dict(peak_mib=round(max(peaks)/2**20,2),initial_kib=initial)
+                        if proxy_ab:
+                            extra.update(proxy_kib=int(os.environ['LAB_PROXY_KIB']),
+                                         retrans=ws.retrans(procs['nginx'])-retrans)
                     spent = {k:round((v-cpu[k])*100/elapsed,1) for k,v in ws.cpu(procs).items()}
                     billed = ws.accounted(procs['meter'])-base
                     if port==5400:

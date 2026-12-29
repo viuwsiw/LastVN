@@ -203,6 +203,8 @@ def configs():
 
 
 def nginx():
+    size = int(os.environ.get('LAB_PROXY_KIB','16'))
+    assert size in (4,16,64)
     text = '''daemon off;
 master_process off;
 pid nginx.pid;
@@ -225,8 +227,8 @@ http {
         location = /{path} {{
             proxy_pass http://{LOCAL}:{port};
             proxy_http_version 1.1;
-            proxy_buffer_size 16k;
-            proxy_buffers 4 16k;
+            proxy_buffer_size {size}k;
+            proxy_buffers 4 {size}k;
             proxy_set_header Host $host;
             proxy_set_header Upgrade $http_upgrade;
             proxy_set_header Connection "upgrade";

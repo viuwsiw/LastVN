@@ -2,7 +2,7 @@ name: LastVN TCP pool and socket ceilings on isolated Ubuntu
 on:
   push:
     branches: [lab/performance-v2]
-    paths: ['.github/workflows/ws-compare.yml', 'lab/qos26/crowd.py']
+    paths: ['.github/workflows/ws-compare.yml']
 permissions:
   contents: read
 jobs:
