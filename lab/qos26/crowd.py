@@ -19,6 +19,7 @@ EARLY = os.environ.get('EARLY') == '1'
 SMART = os.environ.get('SMART') == '1'
 STREAMS = int(os.environ.get('STREAMS','1'))
 BUFFER = int(os.environ.get('BUFFER','16'))
+DUAL = os.environ.get('DE_DUAL_WS') == '1'
 
 
 def policy(hq,ports):
@@ -98,8 +99,13 @@ def probe(port, end, samples, errors):
 def read(port, users, background):
     kind = next(k for k,v in REQUESTS.items() if v==background)
     with contextlib.ExitStack() as stack:
-        peers = [stack.enter_context(socket.create_connection(('127.0.0.1',port+i),timeout=5))
-                 for i in range(users) for _ in range(STREAMS)]
+        if DUAL:
+            assert port==5400 and STREAMS==4 and SMART
+        # Alternate profiles within each subscriber. The source still divides
+        # one account's demand by its total stream count across both routes.
+        peers = [stack.enter_context(socket.create_connection(
+                 ('127.0.0.1', (5300 if DUAL and j%2 else port)+i),timeout=5))
+                 for i in range(users) for j in range(STREAMS)]
         for i,s in enumerate(peers):
             request(s,kind if i>=STREAMS else (b'H' if SMART else b'G'))
         for s in peers:
@@ -112,6 +118,9 @@ def read(port, users, background):
         end = start+DURATION
         samples, errors, early, failed = [], [], [], []
         targets = [(port,end,samples,errors)]
+        direct, direct_errors = [], []
+        if DUAL:
+            targets.append((5300,end,direct,direct_errors))
         if EARLY:
             targets.append((port+50,end,early,failed))
         probes = [threading.Thread(target=probe,args=t,daemon=True) for t in targets]
@@ -143,6 +152,13 @@ def read(port, users, background):
                          ed_p95=round(early[math.ceil(.95*len(early))-1],1) if early else None,
                          ed_median=round(early[len(early)//2],1) if early else None,
                          median=round(samples[len(samples)//2],1))
+        if DUAL:
+            direct.sort()
+            assert direct and not direct_errors
+            extra.update(ws1_p95=round(direct[math.ceil(.95*len(direct))-1],1),
+                         ws1_samples=len(direct),ws1_errors=len(direct_errors),
+                         ws1_mbps=round(sum(totals[s] for s in peers[1::2])*8e-6/DURATION,2),
+                         ws2_mbps=round(sum(totals[s] for s in peers[::2])*8e-6/DURATION,2))
         print(json.dumps(dict(users=users,background=background if users>1 else 0,
             streams=STREAMS,buffer_mib=BUFFER,
             mbps=round(sum(rates),2), user_mbps=rates, primary=rates[0],
@@ -196,10 +212,16 @@ def run_all(ws):
                 for kib in ((1024,) if memory_ab else (1024,128))]
     if proxy_ab:
         series = series * (len(trials) if latency_ab else 3)
+    if DUAL:
+        assert latency_ab
+        series=[('dual',5400,1024)]*4
     for step,(profile,port,initial) in enumerate(series):
         if latency_ab:
             os.environ['LAB_PROXY_KIB']='64'
             qdisc,ceiling = trials[step//2]
+            if DUAL:
+                qdisc,ceiling='fq_codel',64
+                receive=(64,16,16,64)[step]
             ws.run(ws.de,'tc','qdisc','replace','dev','edge','root',qdisc)
             ws.run(ws.de,'sysctl','-qw','net.ipv4.tcp_congestion_control=bbr',
                    'net.ipv4.tcp_notsent_lowat=131072','net.ipv4.tcp_limit_output_bytes=4194304')
@@ -207,14 +229,15 @@ def run_all(ws):
             assert ws.run(ws.de,'tc','qdisc','show','dev','edge').startswith('qdisc '+qdisc+' ')
         elif proxy_ab:
             os.environ['LAB_PROXY_KIB'] = str((4,16,64)[step//2])
-        if SMART and profile!='ws2_new' and not (compare_ws and port==5300):
+        if SMART and profile not in ('ws2_new','dual') and not (compare_ws and port==5300):
             continue
         if EARLY and profile=='ws2_old':
             continue
-        os.environ['RELAY'] = '1' if profile=='ws2_new' else '0'
+        os.environ['RELAY'] = '1' if profile in ('ws2_new','dual') else '0'
         if tune:
             for field in ('rmem','wmem'):
-                ws.run(ws.de,'sysctl','-qw',f'net.ipv4.tcp_{field}=4096 {initial*1024} 67108864')
+                limit = receive<<20 if DUAL and field=='rmem' else 67108864
+                ws.run(ws.de,'sysctl','-qw',f'net.ipv4.tcp_{field}=4096 {initial*1024} {limit}')
         with ws.services() as procs:
             ticker = None
             if port==5400:
@@ -272,10 +295,12 @@ def run_all(ws):
                                          retrans=ws.retrans(procs['nginx'])-retrans)
                             if latency_ab:
                                 extra.update(qdisc=qdisc,de_wmem_mib=ceiling,cc='bbr')
+                            if DUAL:
+                                extra.update(de_rmem_mib=receive,trial=step)
                     spent = {k:round((v-cpu[k])*100/elapsed,1) for k,v in ws.cpu(procs).items()}
                     billed = ws.accounted(procs['meter'])-base
                     if port==5400:
-                        assert billed >= result['mbps']*DURATION*125000
+                        assert billed >= result.get('ws2_mbps',result['mbps'])*DURATION*125000
                         delta = [a-b for a,b in zip(counters(ws),before)]
                         assert [i for i,n in enumerate(delta) if n>100000]==list(range(count)),delta
                     else:
