@@ -157,6 +157,14 @@ def counters(ws):
     return [by_id[f'ab00:{257+2*i:x}'] for i in range(16)]
 
 
+def measure_buffers(proc, stop, peaks):
+    # Linux reports TCP pages globally. Use only a disposable isolated runner.
+    while not stop.wait(.2):
+        with open(f'/proc/{proc.pid}/net/sockstat') as f:
+            tcp=next(line.split() for line in f if line.startswith('TCP:'))
+        peaks.append(int(tcp[tcp.index('mem')+1])*os.sysconf('SC_PAGE_SIZE'))
+
+
 def run_all(ws):
     for ns,field in [(ws.de,'wmem'),(ws.cli,'rmem')]:
         param = 'net.ipv4.tcp_'+field
@@ -174,12 +182,22 @@ def run_all(ws):
     compare_ws = SMART and os.environ.get('COMPARE_WS') == '1'
     if compare_ws:
         cases = [(1,2000),(5,250),(12,2000),(16,2000),(1,2000)]
-    for profile,port in [('ws2_old',5400),('ws2_new',5400),('ws1',5300)]:
+    tune = compare_ws and os.environ.get('BUFFER_AB')=='1'
+    if tune:
+        cases = [(1,2000),(16,2000),(16,2000),(1,2000)]
+    series=[('ws2_old',5400,None),('ws2_new',5400,None),('ws1',5300,None)]
+    if tune:
+        series=[(name,port,kib) for name,port in [('ws2_new',5400),('ws1',5300)]
+                for kib in (1024,128)]
+    for profile,port,initial in series:
         if SMART and profile!='ws2_new' and not (compare_ws and port==5300):
             continue
         if EARLY and profile=='ws2_old':
             continue
         os.environ['RELAY'] = '1' if profile=='ws2_new' else '0'
+        if tune:
+            for field in ('rmem','wmem'):
+                ws.run(ws.de,'sysctl','-qw',f'net.ipv4.tcp_{field}=4096 {initial*1024} 67108864')
         with ws.services() as procs:
             ticker = None
             if port==5400:
@@ -188,6 +206,9 @@ def run_all(ws):
                 if SMART and port==5400:
                     ticker = sp.Popen(ws.helper('tick'))
                 variants = [(STREAMS,BUFFER)]
+                if tune:
+                    variants = [(1,64),(4,64)]
+                    cases = [(1,2000),(16,2000)]
                 if os.environ.get('WINDOWS') == '1':
                     variants = [(1,16),(1,32),(4,16),(4,32)]
                 for count,rate,streams,buffer in [(n,r,s,b) for n,r in cases for s,b in variants]:
@@ -203,10 +224,21 @@ def run_all(ws):
                         before = counters(ws)
                     base = ws.accounted(procs['meter'])
                     cpu = ws.cpu(procs)
+                    extra={}
+                    if tune:
+                        stop=threading.Event()
+                        peaks=[]
+                        sampler=threading.Thread(target=measure_buffers,args=(procs['meter'],stop,peaks),daemon=True)
+                        sampler.start()
                     start = time.monotonic()
                     result = json.loads(sp.check_output(ws.helper('read',str(port),str(count),str(rate)),
                                                         timeout=35,text=True))
                     elapsed = time.monotonic()-start
+                    if tune:
+                        stop.set()
+                        sampler.join(2)
+                        assert len(peaks)>20
+                        extra=dict(peak_mib=round(max(peaks)/2**20,2),initial_kib=initial)
                     spent = {k:round((v-cpu[k])*100/elapsed,1) for k,v in ws.cpu(procs).items()}
                     billed = ws.accounted(procs['meter'])-base
                     if port==5400:
@@ -216,7 +248,7 @@ def run_all(ws):
                     else:
                         assert billed==0
                     print('CROWD',json.dumps(dict(profile=profile,**result,cpu=spent,
-                                                   meter_bytes=billed)),flush=True)
+                                                   meter_bytes=billed,**extra)),flush=True)
                     if EARLY:
                         assert result['ed_samples'] and not result['ed_errors']
                     if ticker:
