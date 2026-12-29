@@ -183,12 +183,13 @@ def run_all(ws):
     if compare_ws:
         cases = [(1,2000),(5,250),(12,2000),(16,2000),(1,2000)]
     tune = compare_ws and os.environ.get('BUFFER_AB')=='1'
+    memory_ab = tune and os.environ.get('TCP_POOL_AB')=='1'
     if tune:
         cases = [(1,2000),(16,2000),(16,2000),(1,2000)]
     series=[('ws2_old',5400,None),('ws2_new',5400,None),('ws1',5300,None)]
     if tune:
         series=[(name,port,kib) for name,port in [('ws2_new',5400),('ws1',5300)]
-                for kib in (1024,128)]
+                for kib in ((1024,) if memory_ab else (1024,128))]
     for profile,port,initial in series:
         if SMART and profile!='ws2_new' and not (compare_ws and port==5300):
             continue
@@ -209,6 +210,9 @@ def run_all(ws):
                 if tune:
                     variants = [(1,64),(4,64)]
                     cases = [(1,2000),(16,2000)]
+                if memory_ab:
+                    cases = [(16,2000)]
+                    variants = [(4,64),(4,16),(1,64)]
                 if os.environ.get('WINDOWS') == '1':
                     variants = [(1,16),(1,32),(4,16),(4,32)]
                 for count,rate,streams,buffer in [(n,r,s,b) for n,r in cases for s,b in variants]:

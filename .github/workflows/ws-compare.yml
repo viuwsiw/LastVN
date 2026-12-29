@@ -1,4 +1,4 @@
-name: LastVN initial socket buffers on isolated Ubuntu
+name: LastVN TCP pool and socket ceilings on isolated Ubuntu
 on:
   push:
     branches: [lab/performance-v2]
@@ -20,4 +20,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends iproute2 iputils-ping iperf3 nginx openssl util-linux procps
           (cd core-routing && /usr/bin/python3 -B -c 'from pathlib import Path; import os,stable_core; stable_core.fetch(Path(os.environ["RUNNER_TEMP"]))')
-      - run: sudo env RUNNER_TEMP="$RUNNER_TEMP" CROWD=1 EARLY=1 SMART=1 COMPARE_WS=1 BUFFER_AB=1 bash lab/qos26/ws.sh
+      - name: Compare old and new DE TCP memory thresholds
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(getconf PAGE_SIZE)" = 4096
+          old=$(sysctl -n net.ipv4.tcp_mem)
+          trap 'sudo sysctl -qw "net.ipv4.tcp_mem=$old"' EXIT
+          for pair in "196608 262144" "393216 524288"; do
+            sudo sysctl -w "net.ipv4.tcp_mem=98304 $pair"
+            sudo env RUNNER_TEMP="$RUNNER_TEMP" CROWD=1 EARLY=1 SMART=1 COMPARE_WS=1 BUFFER_AB=1 TCP_POOL_AB=1 bash lab/qos26/ws.sh
+          done
