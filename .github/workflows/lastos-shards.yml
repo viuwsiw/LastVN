@@ -18,4 +18,5 @@ jobs:
           test "$ID:$VERSION_ID" = ubuntu:26.04
           echo "$PRETTY_NAME kernel $(uname -r)"
           sudo unshare -n bash -ec 'ip link set lo up
-            exec runuser -u "$SUDO_USER" -- /usr/bin/python3 -IBu lab/qos26/shards.py'
+            test "$(readlink /proc/self/ns/net)" != "$(readlink /proc/1/ns/net)"
+            exec runuser -u "$SUDO_USER" -- /usr/bin/python3 -IBu lab/qos26/shards.py "$(readlink /proc/self/ns/net)"'

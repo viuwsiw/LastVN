@@ -174,7 +174,7 @@ def faults(group, server):
 
 def main():
     assert sys.flags.optimize == 0 and os.geteuid()!=0
-    assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
+    assert sys.argv[1:] == [os.readlink('/proc/self/ns/net')]
     assert [name for _,name in socket.if_nameindex()] == ['lo']
     print('CORES',len(os.sched_getaffinity(0)),flush=True)
     with tempfile.TemporaryDirectory() as root, socket.create_server((meter.HOST,0)) as server:
